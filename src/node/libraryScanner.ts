@@ -1,6 +1,7 @@
 import {
   classifyExtension,
   isIgnoredDirName,
+  isWaveformSidecarFile,
   type AssetItem,
   type FolderNode,
   type LibraryRootConfig,
@@ -96,6 +97,7 @@ async function walkDir(
     }
 
     if (!entry.isFile()) continue;
+    if (isWaveformSidecarFile(entry.name)) continue;
     const ext = path.extname(entry.name);
     const kind = classifyExtension(ext);
     if (!kind) continue;

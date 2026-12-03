@@ -280,3 +280,9 @@ export function classifyExtension(ext: string): MediaKind | null {
 export function isIgnoredDirName(name: string): boolean {
   return IGNORED_DIR_NAMES.has(name.toLowerCase());
 }
+
+const WAVEFORM_SIDECAR_RE = /\.(wav|wave|mp3|aif|aiff|flac|ogg|aac|m4a)\.(png|jpe?g|webp)$/i;
+
+export function isWaveformSidecarFile(fileName: string): boolean {
+  return WAVEFORM_SIDECAR_RE.test(fileName);
+}

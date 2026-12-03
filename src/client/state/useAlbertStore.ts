@@ -21,7 +21,7 @@ import { filterAssets, scanLibraries } from '../../node/libraryScanner';
 import { PreviewGenerator } from '../../node/previewGenerator';
 import { createBricksTempFile } from '../../node/bricksBuilder';
 import { listSystemFonts } from '../../node/fontEnumerator';
-import { isNodeAvailable } from '../../node/fsBridge';
+import { getNodeModule, isNodeAvailable } from '../../node/fsBridge';
 import {
   ensureHostInitialized,
   hostApi,
@@ -83,6 +83,7 @@ interface AlbertStoreState {
 
   toggleFavorite: (itemId: string) => void;
   addFolder: () => Promise<void>;
+  addFolderPath: (folderPath: string) => Promise<boolean>;
   removeFolder: (id: string) => Promise<void>;
   updateConfig: (patch: Partial<AlbertConfig>) => void;
 
@@ -348,11 +349,23 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   addFolder: async () => {
     const folder = await pickFolderDialog();
     if (!folder) return;
+    await get().addFolderPath(folder);
+  },
+
+  addFolderPath: async (folderPath) => {
+    const trimmed = folderPath.trim().replace(/^["']|["']$/g, '');
+    if (!trimmed) return false;
     const backend = getBackend();
-    if (!backend) return;
-    const config = backend.cfg.addLibraryFolder(folder);
-    set({ config });
+    if (!backend) return false;
+    const fs = getNodeModule('fs');
+    if (!fs.existsSync(trimmed) || !fs.statSync(trimmed).isDirectory()) {
+      set({ errorMessage: `Pasta não encontrada: ${trimmed}` });
+      return false;
+    }
+    const config = backend.cfg.addLibraryFolder(trimmed);
+    set({ config, errorMessage: null });
     await get().refreshLibraries();
+    return true;
   },
 
   removeFolder: async (id) => {

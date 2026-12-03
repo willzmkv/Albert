@@ -38,7 +38,9 @@ describe('libraryScanner', () => {
     fs.writeFileSync(path.join(root, 'Titles', 'ignore_me.aep'), 'aep');
     fs.writeFileSync(path.join(root, 'Titles', 'readme.txt'), 'txt');
     fs.writeFileSync(path.join(root, 'Transitions', 'whoosh.wav'), 'wav');
+    fs.writeFileSync(path.join(root, 'Transitions', 'whoosh.wav.png'), 'wave-png');
     fs.writeFileSync(path.join(root, 'Transitions', 'glitch.mp4'), 'mp4');
+    fs.writeFileSync(path.join(root, 'Transitions', 'texture.png'), 'real-png');
     fs.writeFileSync(path.join(root, 'Transitions', '(Footage)', 'internal.png'), 'png');
     fs.writeFileSync(path.join(root, '_tools', 'helper.png'), 'png');
     fs.writeFileSync(path.join(root, '_AlbertPreviews', 'thumb.png'), 'png');
@@ -47,16 +49,16 @@ describe('libraryScanner', () => {
       { id: 'pack', name: 'My Pack', path: root, enabled: true },
     ]);
 
-    expect(result.items).toHaveLength(3);
+    expect(result.items).toHaveLength(4);
     const names = result.items.map((i) => i.fileName).sort();
-    expect(names).toEqual(['Clean Title.mogrt', 'glitch.mp4', 'whoosh.wav']);
+    expect(names).toEqual(['Clean Title.mogrt', 'glitch.mp4', 'texture.png', 'whoosh.wav']);
 
     const mogrtItem = result.items.find((i) => i.kind === 'mogrt')!;
     expect(mogrtItem.capsuleId).toBe('id-1');
     expect(mogrtItem.capsuleName).toBe('Clean Title');
     expect(result.definitions).toHaveLength(1);
 
-    expect(result.tree[0].totalCount).toBe(3);
+    expect(result.tree[0].totalCount).toBe(4);
 
     const filtered = filterAssets(result.items, {
       query: 'whoosh',
@@ -78,5 +80,6 @@ describe('libraryScanner', () => {
     expect(res.items.some((i) => i.path.includes('_tools'))).toBe(false);
     expect(res.items.some((i) => i.path.includes('(Footage)'))).toBe(false);
     expect(res.items.some((i) => i.ext === '.aep' || i.ext === '.txt')).toBe(false);
+    expect(res.items.some((i) => i.fileName.toLowerCase().endsWith('.wav.png'))).toBe(false);
   });
 });

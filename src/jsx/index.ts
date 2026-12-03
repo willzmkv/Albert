@@ -20,6 +20,7 @@ import {
 declare var $: any;
 declare var app: any;
 declare var qe: any;
+declare var Folder: any;
 declare var ExternalObject: any;
 declare var CSXSEvent: any;
 
@@ -127,5 +128,17 @@ $.albert = {
   }),
   resetCurveSegment: wrapCall(function (opts) {
     return resetCurveSegmentAction(opts);
+  }),
+  pickFolderDialog: wrapCall(function (opts) {
+    var start = opts && opts.initialPath ? new Folder(String(opts.initialPath)) : null;
+    var selected = null;
+    try {
+      if (start && start.exists && typeof start.selectDlg === 'function') {
+        selected = start.selectDlg('Selecionar pasta de assets');
+      } else {
+        selected = Folder.selectDialog('Selecionar pasta de assets');
+      }
+    } catch (e) {}
+    return { path: selected ? String(selected.fsName) : null };
   }),
 };

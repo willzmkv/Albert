@@ -108,6 +108,14 @@ export async function pickFolderDialog(initialPath = 'D:\\'): Promise<string | n
     }
     return null;
   }
+  if (isRunningInCep()) {
+    try {
+      const res = await callJsx<{ path: string | null }>('pickFolderDialog', { initialPath });
+      return res?.path ?? null;
+    } catch {
+      return null;
+    }
+  }
   const typed = window.prompt('Digite o caminho completo da pasta (ex.: D:\\MeusAssets):', initialPath);
   return typed?.trim() || null;
 }

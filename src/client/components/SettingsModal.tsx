@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { FolderPlus, Trash2, X } from 'lucide-react';
 import { useAlbertStore } from '../state/useAlbertStore';
 
@@ -8,9 +8,18 @@ export const SettingsModal: React.FC = () => {
   const config = useAlbertStore((s) => s.config);
   const updateConfig = useAlbertStore((s) => s.updateConfig);
   const addFolder = useAlbertStore((s) => s.addFolder);
+  const addFolderPath = useAlbertStore((s) => s.addFolderPath);
   const removeFolder = useAlbertStore((s) => s.removeFolder);
 
+  const [manualFolderPath, setManualFolderPath] = useState('');
+
   if (!open) return null;
+
+  const handleManualAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const ok = await addFolderPath(manualFolderPath);
+    if (ok) setManualFolderPath('');
+  };
 
   return (
     <div className="modal-backdrop" onClick={() => setOpen(false)}>
@@ -28,9 +37,24 @@ export const SettingsModal: React.FC = () => {
               <span style={{ fontWeight: 600 }}>Pastas de Assets e MOGRTs</span>
               <button type="button" className="btn-secondary" onClick={() => addFolder()}>
                 <FolderPlus size={12} style={{ verticalAlign: 'middle', marginRight: 4 }} />
-                Adicionar Pasta
+                Procurar...
               </button>
             </div>
+            <form
+              onSubmit={handleManualAdd}
+              style={{ display: 'flex', gap: 6, marginBottom: 8 }}
+            >
+              <input
+                type="text"
+                className="prop-input"
+                value={manualFolderPath}
+                placeholder="Colar caminho local (ex.: D:\MeusAssets)"
+                onChange={(e) => setManualFolderPath(e.target.value)}
+              />
+              <button type="submit" className="btn-secondary">
+                Adicionar
+              </button>
+            </form>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
               {config.libraries.map((lib) => (
                 <div
