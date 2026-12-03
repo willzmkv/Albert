@@ -6,6 +6,7 @@ export interface BricksOptions {
   durationSeconds: number;
   fpsNumerator?: number;
   fpsDenominator?: number;
+  hasVideo?: boolean;
   hasAudio?: boolean;
 }
 
@@ -27,7 +28,7 @@ export function createBricksTempFile(options: BricksOptions): string {
   const payload = {
     streams: [
       {
-        hasVideo: true,
+        hasVideo: options.hasVideo !== undefined ? Boolean(options.hasVideo) : true,
         hasAudio: Boolean(options.hasAudio),
         videoFrameRate: num,
         videoFrameRateDivisor: den,
@@ -38,4 +39,16 @@ export function createBricksTempFile(options: BricksOptions): string {
 
   fs.writeFileSync(filePath, JSON.stringify(payload), 'utf8');
   return filePath;
+}
+
+export function removeBricksTempFileSafe(filePath?: string | null): void {
+  if (!filePath) return;
+  try {
+    const fs = getNodeModule('fs');
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+    }
+  } catch {
+    // Ignore cleanup errors for locked/already-removed temp files
+  }
 }

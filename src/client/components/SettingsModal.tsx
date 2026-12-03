@@ -98,7 +98,7 @@ export const SettingsModal: React.FC = () => {
                 checked={config.bricksEnabled}
                 onChange={(e) => updateConfig({ bricksEnabled: e.target.checked })}
               />
-              <span>Habilitar Drag-and-Drop de MOGRTs (requer Albert_BricksImporter.prm compilado)</span>
+              <span>Habilitar Drag-and-Drop de MOGRTs, Efeitos e Transições (requer Albert_BricksImporter.prm compilado)</span>
             </label>
           </div>
 

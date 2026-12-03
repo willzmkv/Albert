@@ -19,12 +19,13 @@ import type {
   RawSelectedClipInfo,
   RawSelectionState,
   RgbaColor01,
+  TransitionPlacement,
 } from '../../shared/types';
 import { bakePropertySegments, type CurveTuple } from '../../shared/curvesMath';
 import { ConfigStore } from '../../node/configStore';
 import { filterAssets, scanLibraries } from '../../node/libraryScanner';
 import { PreviewGenerator } from '../../node/previewGenerator';
-import { createBricksTempFile } from '../../node/bricksBuilder';
+import { createBricksTempFile, removeBricksTempFileSafe } from '../../node/bricksBuilder';
 import { listSystemFonts } from '../../node/fontEnumerator';
 import { parseMogrtFile } from '../../node/mogrtParser';
 import { loadAllPremierePresets } from '../../node/prfpsetParser';
@@ -93,6 +94,7 @@ interface AlbertStoreState {
   effectsStatusNote: string | null;
   effectsError: string | null;
   applyingEffects: boolean;
+  transitionEdge: TransitionPlacement;
 
   initialize: () => Promise<void>;
   refreshLibraries: () => Promise<void>;
@@ -167,6 +169,19 @@ interface AlbertStoreState {
   ) => Promise<boolean>;
   removeClipEffect: (componentIndex: number) => Promise<void>;
   reorderClipEffects: (orderedComponentIndices: number[]) => Promise<void>;
+  setTransitionEdge: (edge: TransitionPlacement) => void;
+  prepareEffectBricksDrag: (opts: {
+    label: string;
+    hasVideo: boolean;
+    hasAudio: boolean;
+  }) => string | null;
+  finishEffectBricksDrop: (opts: {
+    payloadKind: 'catalog' | 'preset';
+    label: string;
+    effects?: Array<{ effectName: string; effectKind: InstalledEffectCategory }>;
+    components?: EffectPresetComponentSnapshot[];
+    tempBricksPath?: string | null;
+  }) => Promise<void>;
   setEffectFolderExpanded: (folderPath: string, expanded: boolean) => void;
   setEffectFoldersExpandedBatch: (patch: Record<string, boolean>) => void;
   setClipEffectParam: (opts: {
@@ -435,6 +450,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   effectsStatusNote: null,
   effectsError: null,
   applyingEffects: false,
+  transitionEdge: 'auto',
 
   initialize: async () => {
     if (get().initialized) return;
@@ -1236,17 +1252,25 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   },
 
   applyInstalledEffect: async (effectName, effectKind) => {
+    const edge = get().transitionEdge;
+    const isTrans = effectKind === 'videoTransition' || effectKind === 'audioTransition';
     await executeGuardedEffectsApply(set, get, async () => {
-      const res = await hostApi.applyInstalledEffect({ effectName, effectKind });
+      const res = await hostApi.applyInstalledEffect({
+        effectName,
+        effectKind,
+        ...(isTrans && edge !== 'auto' ? { transitionEdge: edge } : {}),
+      });
       return `"${effectName}" aplicado em ${res.appliedCount} clipe(s).`;
     });
   },
 
   applySelectedCatalogEffects: async (entries) => {
     if (entries.length === 0) return;
+    const edge = get().transitionEdge;
     await executeGuardedEffectsApply(set, get, async () => {
       const res = await hostApi.applyMultipleInstalledEffects({
         effects: entries.map((e) => ({ effectName: e.name, effectKind: e.kind })),
+        ...(edge !== 'auto' ? { transitionEdge: edge } : {}),
       });
       const skipMsg =
         res.skippedEffects.length > 0
@@ -1287,8 +1311,12 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       for (const c of p.components) mergedComponents.push(c);
     }
     if (mergedComponents.length === 0) return;
+    const edge = get().transitionEdge;
     await executeGuardedEffectsApply(set, get, async () => {
-      const res = await hostApi.applyEffectStackPreset({ components: mergedComponents });
+      const res = await hostApi.applyEffectStackPreset({
+        components: mergedComponents,
+        ...(edge !== 'auto' ? { transitionEdge: edge } : {}),
+      });
       const skipMsg =
         res.skippedComponents.length > 0
           ? ` | Não encontrados: ${res.skippedComponents.join(', ')}`
@@ -1351,6 +1379,43 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       });
       return `Ordem dos efeitos atualizada no Premiere (${res.reorderedCount} efeito(s)).`;
     });
+  },
+
+  setTransitionEdge: (transitionEdge) => set({ transitionEdge }),
+
+  prepareEffectBricksDrag: ({ label, hasVideo, hasAudio }) => {
+    const { config } = get();
+    if (!config.bricksEnabled) return null;
+    const backend = getBackend();
+    if (!backend) return null;
+    return createBricksTempFile({
+      tempDir: backend.cfg.getTempDir(),
+      label: label || 'AlbertFX',
+      durationSeconds: 0.08,
+      hasVideo,
+      hasAudio,
+    });
+  },
+
+  finishEffectBricksDrop: async (opts) => {
+    try {
+      await executeGuardedEffectsApply(set, get, async () => {
+        const res = await hostApi.dropBricksEffect({
+          payloadKind: opts.payloadKind,
+          effects: opts.effects,
+          components: opts.components,
+        });
+        if (!res.dropped) {
+          return get().effectsStatusNote ?? '';
+        }
+        await get().refreshSelection();
+        const skipMsg =
+          res.skipped.length > 0 ? ` | Ignorado(s): ${res.skipped.join(', ')}` : '';
+        return `"${opts.label}" aplicado via drag em "${res.clipName ?? 'clipe'}" (${res.appliedCount} item(s))${skipMsg}.`;
+      });
+    } finally {
+      removeBricksTempFileSafe(opts.tempBricksPath);
+    }
   },
 
   setEffectFolderExpanded: (folderPath, expanded) =>
@@ -1482,9 +1547,11 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   },
 
   applyEffectStackPreset: async (preset) => {
+    const edge = get().transitionEdge;
     await executeGuardedEffectsApply(set, get, async () => {
       const res = await hostApi.applyEffectStackPreset({
         components: preset.components,
+        ...(edge !== 'auto' ? { transitionEdge: edge } : {}),
       });
       const skipMsg =
         res.skippedComponents.length > 0

@@ -366,12 +366,16 @@ export interface EffectPresetParamSnapshot {
   keyframes?: ClipEffectKeyframeSpec[];
 }
 
+export type TransitionPlacement = 'auto' | 'start' | 'end' | 'both';
+
 export interface EffectPresetComponentSnapshot {
   displayName: string;
   matchName: string;
   instanceName?: string;
   mediaType: 'video' | 'audio';
   effectKind?: InstalledEffectCategory;
+  transitionDurationTicks?: number;
+  transitionEdge?: 'start' | 'end' | 'auto';
   anchorType?: number;
   hasArbitraryData?: boolean;
   params: EffectPresetParamSnapshot[];

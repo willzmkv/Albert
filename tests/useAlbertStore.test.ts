@@ -834,4 +834,114 @@ describe('useAlbertStore curves integration', () => {
       cepSpy.mockRestore();
     }
   });
+
+  it('forwards non-auto transitionEdge on apply actions and manages .albertbricks temp files for effect DnD', async () => {
+    const nodeFs = await import('node:fs');
+    const applyCatSpy = vi.spyOn(cepBridge.hostApi, 'applyInstalledEffect').mockResolvedValue({
+      appliedCount: 1,
+    });
+    const applyPresetSpy = vi.spyOn(cepBridge.hostApi, 'applyEffectStackPreset').mockResolvedValue({
+      appliedComponents: 1,
+      updatedParams: 0,
+      skippedComponents: [],
+    });
+    const dropFxSpy = vi.spyOn(cepBridge.hostApi, 'dropBricksEffect').mockResolvedValue({
+      dropped: true,
+      clipNodeId: 'clip-dnd-1',
+      clipName: 'ClipDnd.mp4',
+      appliedCount: 1,
+      updatedParams: 0,
+      skipped: [],
+    });
+    const refreshClipSpy = vi
+      .spyOn(useAlbertStore.getState(), 'refreshClipEffects')
+      .mockResolvedValue();
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(true);
+
+    const prevConfig = useAlbertStore.getState().config;
+    try {
+      // 1. Default 'auto' omits transitionEdge, explicit 'end' forwards it
+      useAlbertStore.getState().setTransitionEdge('auto');
+      await useAlbertStore.getState().applyInstalledEffect('Push', 'videoTransition');
+      expect(applyCatSpy).toHaveBeenLastCalledWith({
+        effectName: 'Push',
+        effectKind: 'videoTransition',
+      });
+
+      useAlbertStore.getState().setTransitionEdge('end');
+      await useAlbertStore.getState().applyInstalledEffect('Push', 'videoTransition');
+      expect(applyCatSpy).toHaveBeenLastCalledWith({
+        effectName: 'Push',
+        effectKind: 'videoTransition',
+        transitionEdge: 'end',
+      });
+
+      await useAlbertStore.getState().applyEffectStackPreset({
+        id: 'preset-tr-1',
+        name: 'Push UP',
+        folderPath: 'Premiere Presets',
+        source: 'prfpset',
+        createdAt: '2026-12-03',
+        components: [
+          {
+            displayName: 'Push',
+            matchName: 'AE.AE_Impact_Push',
+            mediaType: 'video',
+            effectKind: 'videoTransition',
+            transitionDurationTicks: 144086346948,
+            params: [],
+          },
+        ],
+      });
+      expect(applyPresetSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          transitionEdge: 'end',
+        }),
+      );
+
+      // 2. prepareEffectBricksDrag respects bricksEnabled flag, writes audio-only .albertbricks, and cleans temp file on finishEffectBricksDrop
+      useAlbertStore.setState({ config: { ...prevConfig, bricksEnabled: false } });
+      expect(
+        useAlbertStore.getState().prepareEffectBricksDrag({
+          label: 'Disabled',
+          hasVideo: true,
+          hasAudio: false,
+        }),
+      ).toBeNull();
+
+      useAlbertStore.setState({ config: { ...prevConfig, bricksEnabled: true } });
+      const bricksPath = useAlbertStore.getState().prepareEffectBricksDrag({
+        label: 'Constant Power',
+        hasVideo: false,
+        hasAudio: true,
+      });
+      expect(bricksPath).toBeTruthy();
+      expect(nodeFs.existsSync(bricksPath!)).toBe(true);
+      const parsed = JSON.parse(nodeFs.readFileSync(bricksPath!, 'utf8'));
+      expect(parsed.streams[0]).toMatchObject({ hasVideo: false, hasAudio: true });
+
+      refreshClipSpy.mockClear();
+      await useAlbertStore.getState().finishEffectBricksDrop({
+        payloadKind: 'catalog',
+        label: 'Constant Power',
+        effects: [{ effectName: 'Constant Power', effectKind: 'audioTransition' }],
+        tempBricksPath: bricksPath,
+      });
+      expect(dropFxSpy).toHaveBeenCalledWith({
+        payloadKind: 'catalog',
+        effects: [{ effectName: 'Constant Power', effectKind: 'audioTransition' }],
+        components: undefined,
+      });
+      expect(refreshClipSpy).toHaveBeenCalledTimes(1);
+      expect(nodeFs.existsSync(bricksPath!)).toBe(false);
+    } finally {
+      applyCatSpy.mockRestore();
+      applyPresetSpy.mockRestore();
+      dropFxSpy.mockRestore();
+      refreshClipSpy.mockRestore();
+      cepSpy.mockRestore();
+      useAlbertStore.setState({ config: prevConfig });
+      useAlbertStore.getState().setTransitionEdge('auto');
+    }
+  });
 });

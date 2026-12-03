@@ -23,6 +23,7 @@ import {
   applyInstalledEffectAction,
   applyMultipleInstalledEffectsAction,
   captureClipEffectsPresetAction,
+  dropBricksEffectAction,
   getClipEffectsStateAction,
   getInstalledEffectsAction,
   removeClipEffectAction,
@@ -85,7 +86,7 @@ function onProjectChanged(): void {
   }
 }
 
-var ALBERT_HOST_VERSION = '2026-12-03-v13';
+var ALBERT_HOST_VERSION = '2026-12-03-v14';
 
 function enableQeIfPresent(): void {
   try {
@@ -215,5 +216,8 @@ $.albert = {
   }),
   applyEffectStackPreset: wrapCall(function (opts) {
     return applyEffectStackPresetAction(opts);
+  }),
+  dropBricksEffect: wrapCall(function (opts) {
+    return dropBricksEffectAction(opts);
   }),
 };

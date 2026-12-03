@@ -216,17 +216,40 @@ export function parsePrfpsetXml(
       const anchorIn = Number(extractTagText(fpObj.body, 'AnchorInPoint') ?? '0');
       const anchorOut = Number(extractTagText(fpObj.body, 'AnchorOutPoint') ?? '0');
       const anchorType = Number(extractTagText(fpObj.body, 'Type') ?? '1');
+      const transitionDuration = Number(extractTagText(fpObj.body, 'TransitionDuration') ?? '0');
 
       const compRef = extractObjectRef(fpObj.body, 'Component');
       const compObj = compRef ? objects.get(compRef) : undefined;
       if (!compObj) continue;
 
       const mediaType: 'video' | 'audio' =
-        compObj.tag === 'AudioFilterComponent' ? 'audio' : 'video';
-      const displayName =
-        extractTagText(compObj.body, 'DisplayName') || matchName || 'Effect';
+        compObj.tag === 'AudioFilterComponent' || compObj.tag === 'AudioTransitionComponent'
+          ? 'audio'
+          : 'video';
+      const rawDisplayName = extractTagText(compObj.body, 'DisplayName') || matchName || 'Effect';
+      const displayName = rawDisplayName.trim() || rawDisplayName;
       const compMatchName = extractTagText(compObj.body, 'MatchName') || matchName;
       const instanceName = extractTagText(compObj.body, 'InstanceName') || undefined;
+
+      const isTransition =
+        compObj.tag === 'VideoTransitionComponent' ||
+        compObj.tag === 'AudioTransitionComponent' ||
+        (Number.isFinite(transitionDuration) && transitionDuration > 0);
+      const effectKind = isTransition
+        ? mediaType === 'audio'
+          ? 'audioTransition'
+          : 'videoTransition'
+        : undefined;
+      let transitionEdge: 'start' | 'end' | 'auto' | undefined;
+      if (isTransition) {
+        if (/\b(out|sa[íi]da|fim|end)\b/i.test(presetName)) {
+          transitionEdge = 'end';
+        } else if (/\b(in|entrada|in[íi]cio|start)\b/i.test(presetName)) {
+          transitionEdge = 'start';
+        } else {
+          transitionEdge = 'auto';
+        }
+      }
 
       const paramRefs = extractIndexedRefs(compObj.body, 'Params', 'Param');
       const params: EffectPresetParamSnapshot[] = [];
@@ -247,6 +270,12 @@ export function parsePrfpsetXml(
         matchName: compMatchName,
         instanceName,
         mediaType,
+        effectKind,
+        transitionDurationTicks:
+          isTransition && Number.isFinite(transitionDuration) && transitionDuration > 0
+            ? transitionDuration
+            : undefined,
+        transitionEdge,
         anchorType,
         hasArbitraryData,
         params,

@@ -1690,6 +1690,71 @@ textarea {
   cursor: default;
 }
 
+.effects-edge-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.effects-edge-label {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.effects-source-badge.transition {
+  background: rgba(61, 139, 255, 0.14);
+  border-color: rgba(61, 139, 255, 0.45);
+  color: #6bb0ff;
+}
+
+.effects-row-card[draggable='true'] {
+  cursor: grab;
+}
+
+.effects-row-card[draggable='true']:active {
+  cursor: grabbing;
+}
+
+.effects-row-grip {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  opacity: 0.65;
+}
+
+.effects-row-card:hover .effects-row-grip {
+  opacity: 1;
+}
+
+.effects-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  font-size: 10px;
+  font-weight: 600;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  cursor: grab;
+  user-select: none;
+}
+
+.effects-drag-handle:hover {
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.effects-drag-handle:active {
+  cursor: grabbing;
+}
+
 @container albert-shell (max-width: 300px) {
   .ec-timeline-header,
   .ec-param-row {

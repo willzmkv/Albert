@@ -125,4 +125,77 @@ describe('prfpsetParser', () => {
     expect(presets.length).toBeGreaterThan(50);
     expect(presets.some((p) => p.components.length > 1)).toBe(true);
   });
+
+  it('detects transition presets via TransitionDuration and trims leading spaces in display names', () => {
+    const TRANSITION_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<PremiereData Version="3">
+  <Tree ObjectID="1" ClassID="177f2841-dd5b-43bd-9d9a-79e231bd47dd" Version="1">
+    <RootBin ObjectRef="2"/>
+  </Tree>
+  <BinTreeItem ObjectID="2" ClassID="5e0f46fa-384f-4c09-bc53-0b8e2b7005b5" Version="4">
+    <TreeItemBase Version="4"><Name>Root</Name></TreeItemBase>
+    <Items Version="1"><Item Index="0" ObjectRef="10"/><Item Index="1" ObjectRef="20"/></Items>
+  </BinTreeItem>
+  <TreeItem ObjectID="10" ClassID="025f59ac-1f29-42c0-9897-ada1059bd547" Version="3">
+    <TreeItemBase Version="4">
+      <Name>Push UP</Name>
+      <Data ObjectRef="11"/>
+    </TreeItemBase>
+  </TreeItem>
+  <FilterPresetItem ObjectID="11" ClassID="e56c9ba0-91cb-4f21-9174-c1b52448c6c9" Version="2">
+    <FilterPresets Version="1"><FilterPreset Index="0" ObjectRef="12"/></FilterPresets>
+  </FilterPresetItem>
+  <FilterPreset ObjectID="12" ClassID="ee52a7d2-069e-47f7-aa30-e3e3286b65a3" Version="3">
+    <Component ObjectRef="13"/>
+    <FilterMatchName>AE.AE_Impact_Push</FilterMatchName>
+    <TransitionDuration>144086346948</TransitionDuration>
+    <Type>1</Type>
+  </FilterPreset>
+  <VideoFilterComponent ObjectID="13" ClassID="d10da199-beea-4dd1-b941-ed3a78766d50" Version="9">
+    <Component Version="7">
+      <DisplayName>Push</DisplayName>
+      <Params Version="1"/>
+    </Component>
+    <MatchName>AE.AE_Impact_Push</MatchName>
+  </VideoFilterComponent>
+  <TreeItem ObjectID="20" ClassID="025f59ac-1f29-42c0-9897-ada1059bd547" Version="3">
+    <TreeItemBase Version="4">
+      <Name>Glitch Out</Name>
+      <Data ObjectRef="21"/>
+    </TreeItemBase>
+  </TreeItem>
+  <FilterPresetItem ObjectID="21" ClassID="e56c9ba0-91cb-4f21-9174-c1b52448c6c9" Version="2">
+    <FilterPresets Version="1"><FilterPreset Index="0" ObjectRef="22"/></FilterPresets>
+  </FilterPresetItem>
+  <FilterPreset ObjectID="22" ClassID="ee52a7d2-069e-47f7-aa30-e3e3286b65a3" Version="3">
+    <Component ObjectRef="23"/>
+    <FilterMatchName>AE.BCC_VIDEOGLITCHDISSOLVE</FilterMatchName>
+    <TransitionDuration>127008000000</TransitionDuration>
+    <Type>1</Type>
+  </FilterPreset>
+  <VideoFilterComponent ObjectID="23" ClassID="d10da199-beea-4dd1-b941-ed3a78766d50" Version="9">
+    <Component Version="7">
+      <DisplayName> BCC+Video Glitch Dissolve</DisplayName>
+      <Params Version="1"/>
+    </Component>
+    <MatchName>AE.BCC_VIDEOGLITCHDISSOLVE</MatchName>
+  </VideoFilterComponent>
+</PremiereData>`;
+
+    const presets = parsePrfpsetXml(TRANSITION_XML, 'transitions.prfpset');
+    expect(presets).toHaveLength(2);
+
+    const push = presets[0];
+    expect(push.name).toBe('Push UP');
+    expect(push.components[0].effectKind).toBe('videoTransition');
+    expect(push.components[0].transitionDurationTicks).toBe(144086346948);
+    expect(push.components[0].transitionEdge).toBe('auto');
+
+    const glitchOut = presets[1];
+    expect(glitchOut.name).toBe('Glitch Out');
+    expect(glitchOut.components[0].displayName).toBe('BCC+Video Glitch Dissolve');
+    expect(glitchOut.components[0].effectKind).toBe('videoTransition');
+    expect(glitchOut.components[0].transitionDurationTicks).toBe(127008000000);
+    expect(glitchOut.components[0].transitionEdge).toBe('end');
+  });
 });

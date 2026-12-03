@@ -1,3 +1,5 @@
+import { revertBricksDropAndLocateAnchor } from './importer';
+
 declare var $: any;
 declare var app: any;
 declare var qe: any;
@@ -18,6 +20,18 @@ var MATCHNAME_ALIASES: Record<string, string[]> = {
   'AE.ADBE Mirror': ['Mirror', 'Espelhar'],
   'AE.ADBE Posterize Time': ['Posterize Time', 'Tempo de posteriza\u00e7\u00e3o'],
   'AE.ADBE Warp Stabilizer': ['Warp Stabilizer', 'Estabilizador de distor\u00e7\u00e3o'],
+  'AE.AE_Impact_Push': ['Impact Push', 'Push', 'Empurrar'],
+  'AE.ADBE Push': ['Push', 'Empurrar'],
+  'AE.BCC Damaged TV DissolvePrTr': ['BCC Damaged TV Dissolve', 'BCC Damaged TV'],
+  'AE.BCC_VIDEOGLITCHDISSOLVE': ['BCC+Video Glitch Dissolve', 'BCC Video Glitch Dissolve'],
+  'AE.ADBE Cross Dissolve New': ['Cross Dissolve', 'Dissolu\u00e7\u00e3o cruzada'],
+  'AE.ADBE Additive Dissolve': ['Additive Dissolve', 'Dissolu\u00e7\u00e3o aditiva'],
+  'AE.ADBE Dip To Black': ['Dip to Black', 'Mergulhar para preto'],
+  'AE.ADBE Dip To White': ['Dip to White', 'Mergulhar para branco'],
+  'AE.ADBE Cross Zoom': ['Cross Zoom', 'Zoom cruzado'],
+  'AE.ADBE Constant Power': ['Constant Power', 'Pot\u00eancia constante'],
+  'AE.ADBE Constant Gain': ['Constant Gain', 'Ganho constante'],
+  'AE.ADBE Exponential Fade': ['Exponential Fade', 'Fade exponencial'],
 };
 
 function ensureQeReady(): void {
@@ -249,17 +263,77 @@ function findMatchingQeClip(
   return fallbackByName;
 }
 
-function resolveQeEffect(
-  mediaType: 'video' | 'audio',
+function trimSpaces(str: string): string {
+  return String(str || '').replace(/^\s+|\s+$/g, '');
+}
+
+function normalizeLookupKey(str: string): string {
+  return trimSpaces(str).replace(/\s+/g, ' ').toLowerCase();
+}
+
+function lookupQeItemWithFallbacks(
+  getterName: string,
+  listFnName: string,
+  rawCandidates: string[],
+): any {
+  if (typeof qe === 'undefined' || !qe || !qe.project) return null;
+  var getter = qe.project[getterName];
+  if (typeof getter !== 'function') return null;
+
+  var candidates: string[] = [];
+  var seenCand: Record<string, boolean> = {};
+  for (var i = 0; i < rawCandidates.length; i++) {
+    var raw = String(rawCandidates[i] || '');
+    if (raw && !seenCand[raw]) {
+      seenCand[raw] = true;
+      candidates.push(raw);
+    }
+    var trimmed = trimSpaces(raw);
+    if (trimmed && !seenCand[trimmed]) {
+      seenCand[trimmed] = true;
+      candidates.push(trimmed);
+    }
+  }
+
+  for (var c = 0; c < candidates.length; c++) {
+    try {
+      var direct = qe.project[getterName](candidates[c]);
+      if (direct && (direct.name || typeof direct === 'object')) return direct;
+    } catch (e) {}
+  }
+
+  // Case-insensitive + whitespace-normalized scan against Premiere's installed QE list
+  if (typeof qe.project[listFnName] === 'function') {
+    try {
+      var list = toStringList(qe.project[listFnName]());
+      for (var k = 0; k < candidates.length; k++) {
+        var normCand = normalizeLookupKey(candidates[k]);
+        if (!normCand) continue;
+        for (var lIdx = 0; lIdx < list.length; lIdx++) {
+          if (normalizeLookupKey(list[lIdx]) === normCand) {
+            var matched = qe.project[getterName](list[lIdx]);
+            if (matched) return matched;
+          }
+        }
+      }
+    } catch (eList) {}
+  }
+
+  return null;
+}
+
+function buildPluginLookupCandidates(
   displayName: string,
   matchName?: string,
   instanceName?: string,
-): any {
-  var getterName = mediaType === 'audio' ? 'getAudioEffectByName' : 'getVideoEffectByName';
-  if (typeof qe === 'undefined' || !qe || !qe.project || typeof qe.project[getterName] !== 'function') return null;
-
+): string[] {
   var candidates: string[] = [];
+  var cleanDisp = trimSpaces(displayName);
+  if (matchName && matchName.indexOf('Impact') >= 0 && cleanDisp && cleanDisp.indexOf('Impact') !== 0) {
+    candidates.push('Impact ' + cleanDisp);
+  }
   if (displayName) candidates.push(displayName);
+  if (cleanDisp && cleanDisp !== displayName) candidates.push(cleanDisp);
   if (instanceName && instanceName !== displayName) candidates.push(instanceName);
   if (matchName && MATCHNAME_ALIASES[matchName]) {
     var al = MATCHNAME_ALIASES[matchName];
@@ -267,18 +341,36 @@ function resolveQeEffect(
       candidates.push(al[a]);
     }
   }
-  if (matchName) candidates.push(matchName);
-
-  for (var i = 0; i < candidates.length; i++) {
-    var nm = candidates[i];
-    if (!nm) continue;
-    try {
-      var fx = qe.project[getterName](nm);
-      if (fx && fx.name) return fx;
-      if (fx) return fx;
-    } catch (e) {}
+  if (matchName) {
+    var noAe = matchName.replace(/^AE\./, '').replace(/PrTr$/i, '').replace(/_/g, ' ');
+    candidates.push(noAe);
+    candidates.push(matchName);
   }
-  return null;
+  return candidates;
+}
+
+function resolveQeEffect(
+  mediaType: 'video' | 'audio',
+  displayName: string,
+  matchName?: string,
+  instanceName?: string,
+): any {
+  var getterName = mediaType === 'audio' ? 'getAudioEffectByName' : 'getVideoEffectByName';
+  var listFnName = mediaType === 'audio' ? 'getAudioEffectList' : 'getVideoEffectList';
+  var candidates = buildPluginLookupCandidates(displayName, matchName, instanceName);
+  return lookupQeItemWithFallbacks(getterName, listFnName, candidates);
+}
+
+function resolveQeTransition(
+  mediaType: 'video' | 'audio',
+  displayName: string,
+  matchName?: string,
+  instanceName?: string,
+): any {
+  var getterName = mediaType === 'audio' ? 'getAudioTransitionByName' : 'getVideoTransitionByName';
+  var listFnName = mediaType === 'audio' ? 'getAudioTransitionList' : 'getVideoTransitionList';
+  var candidates = buildPluginLookupCandidates(displayName, matchName, instanceName);
+  return lookupQeItemWithFallbacks(getterName, listFnName, candidates);
 }
 
 function resolveSequenceFpsForEffects(seq: any): number {
@@ -875,49 +967,335 @@ export function getClipEffectsStateAction(): Record<string, unknown> {
 function resolveCatalogQeEffect(
   effectName: string,
   effectKind: 'videoEffect' | 'audioEffect' | 'videoTransition' | 'audioTransition',
+  matchName?: string,
+  instanceName?: string,
 ): any {
-  if (typeof qe === 'undefined' || !qe || !qe.project) return null;
-  if (effectKind === 'videoEffect' && qe.project.getVideoEffectByName) {
-    return qe.project.getVideoEffectByName(effectName);
+  if (effectKind === 'videoTransition') {
+    return resolveQeTransition('video', effectName, matchName, instanceName);
   }
-  if (effectKind === 'audioEffect' && qe.project.getAudioEffectByName) {
-    return qe.project.getAudioEffectByName(effectName);
+  if (effectKind === 'audioTransition') {
+    return resolveQeTransition('audio', effectName, matchName, instanceName);
   }
-  if (effectKind === 'videoTransition' && qe.project.getVideoTransitionByName) {
-    return qe.project.getVideoTransitionByName(effectName);
+  if (effectKind === 'audioEffect') {
+    return resolveQeEffect('audio', effectName, matchName, instanceName);
   }
-  if (effectKind === 'audioTransition' && qe.project.getAudioTransitionByName) {
-    return qe.project.getAudioTransitionByName(effectName);
-  }
-  return null;
+  return resolveQeEffect('video', effectName, matchName, instanceName);
 }
 
-function applyQeFxToClipItem(
+function padTwoDigits(n: number): string {
+  var x = Math.floor(Math.max(0, n));
+  return x < 10 ? '0' + String(x) : String(x);
+}
+
+function countTransitionsCol(col: any): number {
+  if (!col) return -1;
+  if (typeof col.numItems === 'number') return col.numItems;
+  if (typeof col.numTracks === 'number') return col.numTracks;
+  if (typeof col.length === 'number') return col.length;
+  return -1;
+}
+
+function snapshotTrackTransitions(trackObj: any): any[] {
+  var list: any[] = [];
+  if (!trackObj || !trackObj.transitions) return list;
+  var col = trackObj.transitions;
+  var count = countTransitionsCol(col);
+  for (var i = 0; i < count; i++) {
+    list.push(col[i]);
+  }
+  return list;
+}
+
+function findNewlyAddedTransitionItem(beforeList: any[], trackObj: any, nearCutTicks: number): any {
+  var afterList = snapshotTrackTransitions(trackObj);
+  if (afterList.length === 0) return null;
+
+  var bestNew: any = null;
+  var bestDist = Infinity;
+  for (var i = 0; i < afterList.length; i++) {
+    var tr = afterList[i];
+    var seenBefore = false;
+    for (var b = 0; b < beforeList.length; b++) {
+      if (beforeList[b] === tr) {
+        seenBefore = true;
+        break;
+      }
+      if (beforeList[b] && tr && beforeList[b].nodeId && tr.nodeId && beforeList[b].nodeId === tr.nodeId) {
+        seenBefore = true;
+        break;
+      }
+    }
+    if (!seenBefore) {
+      var sTicks = tr && tr.start && tr.start.ticks != null ? Number(tr.start.ticks) : nearCutTicks;
+      var dist = Math.abs(sTicks - nearCutTicks);
+      if (!bestNew || dist < bestDist) {
+        bestNew = tr;
+        bestDist = dist;
+      }
+    }
+  }
+  if (bestNew) return bestNew;
+  return afterList[afterList.length - 1];
+}
+
+function formatTransitionDurationTimecodes(
+  seq: any,
+  clip: any,
+  durationTicks?: number,
+): { primaryTc: string; altTc: string; framesStr: string } {
+  var fps = resolveSequenceFpsForEffects(seq);
+  var safeFps = Math.max(1, Math.round(fps));
+
+  var durSec = durationTicks && durationTicks > 0 ? Number(durationTicks) / EFFECT_TICKS_PER_SEC : 1.0;
+  var totalFrames = Math.max(1, Math.round(durSec * safeFps));
+
+  // Clamp to clip duration so short clips don't reject 1s default transitions
+  try {
+    var clipStartSec = clip && clip.start ? Number(clip.start.seconds) : 0;
+    var clipEndSec = clip && clip.end ? Number(clip.end.seconds) : 0;
+    var clipSec = clipEndSec - clipStartSec;
+    if (isFinite(clipSec) && clipSec > 0) {
+      var maxClipFrames = Math.max(1, Math.floor(clipSec * safeFps));
+      if (totalFrames > maxClipFrames) totalFrames = maxClipFrames;
+    }
+  } catch (eDur) {}
+
+  var ff = totalFrames % safeFps;
+  var totalSec = Math.floor(totalFrames / safeFps);
+  var ss = totalSec % 60;
+  var mm = Math.floor(totalSec / 60) % 60;
+  var hh = Math.floor(totalSec / 3600);
+
+  var colonTc = padTwoDigits(hh) + ':' + padTwoDigits(mm) + ':' + padTwoDigits(ss) + ':' + padTwoDigits(ff);
+  var semiTc = padTwoDigits(hh) + ';' + padTwoDigits(mm) + ';' + padTwoDigits(ss) + ';' + padTwoDigits(ff);
+  var framesStr = String(totalFrames);
+
+  var useSemi = false;
+  try {
+    var s = seq && seq.getSettings ? seq.getSettings() : null;
+    if (s && s.videoDisplayFormat && String(s.videoDisplayFormat).indexOf('Drop') >= 0) {
+      useSemi = true;
+    }
+  } catch (eFmt) {}
+
+  return {
+    primaryTc: useSemi ? semiTc : colonTc,
+    altTc: useSemi ? colonTc : semiTc,
+    framesStr: framesStr,
+  };
+}
+
+function invokeAddTransitionVariant(
   qeItem: any,
   fxObj: any,
-  effectKind: 'videoEffect' | 'audioEffect' | 'videoTransition' | 'audioTransition',
-): boolean {
-  if (!qeItem || !fxObj) return false;
+  insertAtStart: boolean,
+  variantIndex: number,
+  tcs: { primaryTc: string; altTc: string; framesStr: string },
+): { called: boolean; ret: unknown } {
   try {
-    if (effectKind === 'videoEffect' && qeItem.addVideoEffect) {
-      qeItem.addVideoEffect(fxObj);
-      return true;
+    var res: unknown = undefined;
+    if (variantIndex === 0) {
+      res = qeItem.addTransition(fxObj, insertAtStart, tcs.primaryTc, '0', 0.5);
+    } else if (variantIndex === 1) {
+      res = qeItem.addTransition(fxObj, insertAtStart, tcs.altTc, '0', 0.5);
+    } else if (variantIndex === 2) {
+      res = qeItem.addTransition(fxObj, insertAtStart, tcs.framesStr, '0', 0.5);
+    } else if (variantIndex === 3) {
+      res = qeItem.addTransition(fxObj, insertAtStart, tcs.primaryTc);
+    } else {
+      res = qeItem.addTransition(fxObj, insertAtStart);
     }
-    if (effectKind === 'audioEffect' && qeItem.addAudioEffect) {
-      qeItem.addAudioEffect(fxObj);
-      return true;
+    return { called: true, ret: res };
+  } catch (e) {
+    return { called: false, ret: false };
+  }
+}
+
+function applyTransitionToClipMatch(
+  seq: any,
+  qeSeq: any,
+  clipInfo: { clip: any; trackType: 'video' | 'audio'; trackIndex: number },
+  fxObj: any,
+  edgeMode?: 'auto' | 'start' | 'end' | 'both',
+  durationTicks?: number,
+  specForParams?: { matchName: string; params: Array<Record<string, unknown>> },
+): { applied: number; updatedParams: number } {
+  if (!fxObj || !clipInfo || !clipInfo.clip) return { applied: 0, updatedParams: 0 };
+  var domClip = clipInfo.clip;
+  var qeItem = findMatchingQeClip(qeSeq, domClip, clipInfo.trackType, clipInfo.trackIndex);
+  if (!qeItem || typeof qeItem.addTransition !== 'function') {
+    return { applied: 0, updatedParams: 0 };
+  }
+
+  var insertFlags: boolean[] = [];
+  if (edgeMode === 'both') {
+    insertFlags = [true, false];
+  } else if (edgeMode === 'start') {
+    insertFlags = [true];
+  } else if (edgeMode === 'end') {
+    insertFlags = [false];
+  } else {
+    var insertAtStart = true;
+    try {
+      var clipStartTicks = domClip.start && domClip.start.ticks != null ? Number(domClip.start.ticks) : 0;
+      var clipEndTicks = domClip.end && domClip.end.ticks != null ? Number(domClip.end.ticks) : clipStartTicks;
+      var midTicks = (clipStartTicks + clipEndTicks) / 2;
+      var pos = seq && seq.getPlayerPosition ? seq.getPlayerPosition() : null;
+      if (pos && pos.ticks != null && clipEndTicks > clipStartTicks) {
+        insertAtStart = Number(pos.ticks) <= midTicks;
+      }
+    } catch (eEdge) {}
+    insertFlags = [insertAtStart];
+  }
+
+  var domTrack: any = null;
+  if (clipInfo.trackType === 'audio' && seq.audioTracks) {
+    domTrack = seq.audioTracks[clipInfo.trackIndex];
+  } else if (clipInfo.trackType === 'video' && seq.videoTracks) {
+    domTrack = seq.videoTracks[clipInfo.trackIndex];
+  }
+
+  var tcs = formatTransitionDurationTimecodes(seq, domClip, durationTicks);
+  var applied = 0;
+  var updatedParams = 0;
+
+  for (var i = 0; i < insertFlags.length; i++) {
+    var atStart = insertFlags[i];
+    var beforeTrans = snapshotTrackTransitions(domTrack);
+    var hasTransitionsApi = Boolean(domTrack && domTrack.transitions);
+    var countBefore = hasTransitionsApi ? countTransitionsCol(domTrack.transitions) : -1;
+
+    var addedOk = false;
+    for (var v = 0; v < 5; v++) {
+      var inv = invokeAddTransitionVariant(qeItem, fxObj, atStart, v, tcs);
+      if (!inv.called) continue;
+
+      if (hasTransitionsApi) {
+        var countAfter = countTransitionsCol(domTrack.transitions);
+        if (countAfter > countBefore) {
+          addedOk = true;
+          break;
+        }
+      } else if (inv.ret !== false) {
+        addedOk = true;
+        break;
+      }
     }
-    if ((effectKind === 'videoTransition' || effectKind === 'audioTransition') && qeItem.addTransition) {
-      qeItem.addTransition(fxObj);
-      return true;
+
+    if (addedOk) {
+      applied++;
+      if (
+        specForParams &&
+        specForParams.params &&
+        specForParams.params.length > 0 &&
+        hasTransitionsApi
+      ) {
+        var targetCutTicks = 0;
+        if (atStart && domClip.start && domClip.start.ticks != null) {
+          targetCutTicks = Number(domClip.start.ticks);
+        } else if (!atStart && domClip.end && domClip.end.ticks != null) {
+          targetCutTicks = Number(domClip.end.ticks);
+        }
+        var newTr = findNewlyAddedTransitionItem(beforeTrans, domTrack, targetCutTicks);
+        if (newTr && newTr.components && newTr.components.numItems > 0) {
+          updatedParams += applyCapturedParamsToComponent(
+            seq,
+            newTr,
+            newTr.components[0],
+            specForParams,
+          );
+        }
+      }
     }
-  } catch (e) {}
-  return false;
+  }
+
+  return { applied: applied, updatedParams: updatedParams };
+}
+
+function applyCatalogListToMatches(
+  seq: any,
+  qeSeq: any,
+  clips: Array<{ clip: any; trackType: 'video' | 'audio'; trackIndex: number }>,
+  items: Array<{
+    effectName: string;
+    effectKind: 'videoEffect' | 'audioEffect' | 'videoTransition' | 'audioTransition';
+  }>,
+  transitionEdge?: 'auto' | 'start' | 'end' | 'both',
+): {
+  appliedEffects: number;
+  appliedOperations: number;
+  skippedEffects: string[];
+} {
+  var appliedEffects = 0;
+  var appliedOperations = 0;
+  var skippedEffects: string[] = [];
+
+  for (var eIdx = 0; eIdx < items.length; eIdx++) {
+    var entry = items[eIdx];
+    var wantMedia: 'video' | 'audio' =
+      entry.effectKind === 'audioEffect' || entry.effectKind === 'audioTransition' ? 'audio' : 'video';
+    var fxObj = resolveCatalogQeEffect(entry.effectName, entry.effectKind);
+    if (!fxObj) {
+      skippedEffects.push(entry.effectName);
+      continue;
+    }
+
+    var hitsForThisEffect = 0;
+    var isTransition =
+      entry.effectKind === 'videoTransition' || entry.effectKind === 'audioTransition';
+    for (var cIdx = 0; cIdx < clips.length; cIdx++) {
+      if (clips[cIdx].trackType !== wantMedia) continue;
+      if (isTransition) {
+        var tRes = applyTransitionToClipMatch(
+          seq,
+          qeSeq,
+          clips[cIdx],
+          fxObj,
+          transitionEdge,
+          undefined,
+          undefined,
+        );
+        if (tRes.applied > 0) {
+          hitsForThisEffect += tRes.applied;
+          appliedOperations += tRes.applied;
+        }
+      } else {
+        var addedCat = addQeEffectAndFindDomTarget(
+          seq,
+          qeSeq,
+          clips[cIdx].clip,
+          clips[cIdx].trackType,
+          clips[cIdx].trackIndex,
+          fxObj,
+          '',
+          entry.effectName,
+        );
+        if (addedCat.domClip) clips[cIdx].clip = addedCat.domClip;
+        if (addedCat.targetComp) {
+          hitsForThisEffect++;
+          appliedOperations++;
+        }
+      }
+    }
+
+    if (hitsForThisEffect > 0) {
+      appliedEffects++;
+    } else {
+      skippedEffects.push(entry.effectName);
+    }
+  }
+
+  return {
+    appliedEffects: appliedEffects,
+    appliedOperations: appliedOperations,
+    skippedEffects: skippedEffects,
+  };
 }
 
 export function applyInstalledEffectAction(opts: {
   effectName: string;
   effectKind: 'videoEffect' | 'audioEffect' | 'videoTransition' | 'audioTransition';
+  transitionEdge?: 'auto' | 'start' | 'end' | 'both';
 }): { appliedCount: number } {
   ensureQeReady();
   var seq = app.project ? app.project.activeSequence : null;
@@ -940,35 +1318,27 @@ export function applyInstalledEffectAction(opts: {
     throw new Error('Efeito não encontrado no Premiere Pro: ' + opts.effectName);
   }
 
-  var appliedCount = 0;
-  var isEffect = opts.effectKind === 'videoEffect' || opts.effectKind === 'audioEffect';
-  for (var i = 0; i < clips.length; i++) {
-    if (isEffect) {
-      var added = addQeEffectAndFindDomTarget(
-        seq,
-        qeSeq,
-        clips[i].clip,
-        clips[i].trackType,
-        clips[i].trackIndex,
-        fxObj,
-        '',
-        opts.effectName,
+  var res = applyCatalogListToMatches(
+    seq,
+    qeSeq,
+    clips,
+    [{ effectName: opts.effectName, effectKind: opts.effectKind }],
+    opts.transitionEdge,
+  );
+  if (res.appliedOperations === 0) {
+    var isTrans =
+      opts.effectKind === 'videoTransition' || opts.effectKind === 'audioTransition';
+    if (isTrans) {
+      throw new Error(
+        'Não foi possível aplicar a transição "' +
+          opts.effectName +
+          '". Verifique se o clipe tem sobra/espaço suficiente na borda selecionada.',
       );
-      if (added.domClip) clips[i].clip = added.domClip;
-      if (added.targetComp) appliedCount++;
-    } else {
-      var qeItem = findMatchingQeClip(qeSeq, clips[i].clip, clips[i].trackType, clips[i].trackIndex);
-      if (applyQeFxToClipItem(qeItem, fxObj, opts.effectKind)) {
-        appliedCount++;
-      }
     }
-  }
-
-  if (appliedCount === 0) {
     throw new Error('Não foi possível aplicar "' + opts.effectName + '" nos clipes selecionados.');
   }
 
-  return { appliedCount: appliedCount };
+  return { appliedCount: res.appliedOperations };
 }
 
 export function applyMultipleInstalledEffectsAction(opts: {
@@ -976,6 +1346,7 @@ export function applyMultipleInstalledEffectsAction(opts: {
     effectName: string;
     effectKind: 'videoEffect' | 'audioEffect' | 'videoTransition' | 'audioTransition';
   }>;
+  transitionEdge?: 'auto' | 'start' | 'end' | 'both';
 }): {
   appliedEffects: number;
   appliedOperations: number;
@@ -996,67 +1367,14 @@ export function applyMultipleInstalledEffectsAction(opts: {
     throw new Error('Selecione pelo menos um clipe na timeline para aplicar os efeitos.');
   }
 
-  var appliedEffects = 0;
-  var appliedOperations = 0;
-  var skippedEffects: string[] = [];
-
-  for (var eIdx = 0; eIdx < items.length; eIdx++) {
-    var entry = items[eIdx];
-    var wantMedia: 'video' | 'audio' =
-      entry.effectKind === 'audioEffect' || entry.effectKind === 'audioTransition' ? 'audio' : 'video';
-    var fxObj = resolveCatalogQeEffect(entry.effectName, entry.effectKind);
-    if (!fxObj) {
-      skippedEffects.push(entry.effectName);
-      continue;
-    }
-
-    var hitsForThisEffect = 0;
-    var isCatalogEffect = entry.effectKind === 'videoEffect' || entry.effectKind === 'audioEffect';
-    for (var cIdx = 0; cIdx < clips.length; cIdx++) {
-      if (clips[cIdx].trackType !== wantMedia) continue;
-      if (isCatalogEffect) {
-        var addedCat = addQeEffectAndFindDomTarget(
-          seq,
-          qeSeq,
-          clips[cIdx].clip,
-          clips[cIdx].trackType,
-          clips[cIdx].trackIndex,
-          fxObj,
-          '',
-          entry.effectName,
-        );
-        if (addedCat.domClip) clips[cIdx].clip = addedCat.domClip;
-        if (addedCat.targetComp) {
-          hitsForThisEffect++;
-          appliedOperations++;
-        }
-      } else {
-        var qeItem = findMatchingQeClip(qeSeq, clips[cIdx].clip, clips[cIdx].trackType, clips[cIdx].trackIndex);
-        if (applyQeFxToClipItem(qeItem, fxObj, entry.effectKind)) {
-          hitsForThisEffect++;
-          appliedOperations++;
-        }
-      }
-    }
-
-    if (hitsForThisEffect > 0) {
-      appliedEffects++;
-    } else {
-      skippedEffects.push(entry.effectName);
-    }
-  }
-
-  if (appliedEffects === 0 && skippedEffects.length > 0) {
+  var res = applyCatalogListToMatches(seq, qeSeq, clips, items, opts.transitionEdge);
+  if (res.appliedEffects === 0 && res.skippedEffects.length > 0) {
     throw new Error(
-      'Nenhum efeito pôde ser aplicado nos clipes selecionados (' + skippedEffects.join(', ') + ').',
+      'Nenhum efeito pôde ser aplicado nos clipes selecionados (' + res.skippedEffects.join(', ') + ').',
     );
   }
 
-  return {
-    appliedEffects: appliedEffects,
-    appliedOperations: appliedOperations,
-    skippedEffects: skippedEffects,
-  };
+  return res;
 }
 
 function findExistingKeyNearTicks(
@@ -1757,38 +2075,36 @@ export function reorderClipEffectsAction(opts: {
   return { ok: true, reorderedCount: specsToRestore.length };
 }
 
-export function applyEffectStackPresetAction(opts: {
-  components: Array<{
+interface StackComponentInput {
+  displayName: string;
+  matchName: string;
+  instanceName?: string;
+  mediaType: 'video' | 'audio';
+  effectKind?: 'videoEffect' | 'audioEffect' | 'videoTransition' | 'audioTransition';
+  transitionDurationTicks?: number;
+  transitionEdge?: 'start' | 'end' | 'auto';
+  params: Array<{
+    paramIndex: number;
     displayName: string;
-    matchName: string;
-    instanceName?: string;
-    mediaType: 'video' | 'audio';
-    effectKind?: 'videoEffect' | 'audioEffect' | 'videoTransition' | 'audioTransition';
-    params: Array<{
-      paramIndex: number;
-      displayName: string;
-      kind: string;
-      value: unknown;
-      colorValue?: number[];
-      isTimeVarying?: boolean;
-      keyframes?: Array<{ offsetRatio: number; relSeconds: number; value: unknown; interp: number }>;
-    }>;
+    kind: string;
+    value: unknown;
+    colorValue?: number[];
+    isTimeVarying?: boolean;
+    keyframes?: Array<{ offsetRatio: number; relSeconds: number; value: unknown; interp: number }>;
   }>;
-}): {
+}
+
+function applyStackSpecsToMatches(
+  seq: any,
+  qeSeq: any,
+  clips: Array<{ clip: any; trackType: 'video' | 'audio'; trackIndex: number }>,
+  components: StackComponentInput[],
+  explicitTransitionEdge?: 'auto' | 'start' | 'end' | 'both',
+): {
   appliedComponents: number;
   skippedComponents: string[];
   updatedParams: number;
 } {
-  ensureQeReady();
-  var seq = app.project ? app.project.activeSequence : null;
-  var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
-  if (!seq || !qeSeq) throw new Error('Nenhuma sequencia ativa.');
-
-  var clips = getAllSelectedClipMatches(seq, 'any');
-  if (clips.length === 0) {
-    throw new Error('Selecione pelo menos um clipe na timeline para aplicar o preset.');
-  }
-
   var appliedComponents = 0;
   var updatedParams = 0;
   var skippedComponents: string[] = [];
@@ -1798,17 +2114,38 @@ export function applyEffectStackPresetAction(opts: {
     var domClip = clipInfo.clip;
     var qeItem = findMatchingQeClip(qeSeq, domClip, clipInfo.trackType, clipInfo.trackIndex);
 
-    for (var sIdx = 0; sIdx < opts.components.length; sIdx++) {
-      var spec = opts.components[sIdx];
+    for (var sIdx = 0; sIdx < components.length; sIdx++) {
+      var spec = components[sIdx];
       if (spec.mediaType !== clipInfo.trackType) continue;
 
       if (
         spec.effectKind === 'videoTransition' ||
         spec.effectKind === 'audioTransition'
       ) {
-        var transFx = resolveCatalogQeEffect(spec.displayName, spec.effectKind);
-        if (applyQeFxToClipItem(qeItem, transFx, spec.effectKind)) {
-          appliedComponents++;
+        var transFx = resolveCatalogQeEffect(
+          spec.displayName,
+          spec.effectKind,
+          spec.matchName,
+          spec.instanceName,
+        );
+        var resolvedEdge: 'auto' | 'start' | 'end' | 'both' = 'auto';
+        if (explicitTransitionEdge && explicitTransitionEdge !== 'auto') {
+          resolvedEdge = explicitTransitionEdge;
+        } else if (spec.transitionEdge) {
+          resolvedEdge = spec.transitionEdge;
+        }
+        var tRes = applyTransitionToClipMatch(
+          seq,
+          qeSeq,
+          { clip: domClip, trackType: clipInfo.trackType, trackIndex: clipInfo.trackIndex },
+          transFx,
+          resolvedEdge,
+          spec.transitionDurationTicks,
+          spec,
+        );
+        if (tRes.applied > 0) {
+          appliedComponents += tRes.applied;
+          updatedParams += tRes.updatedParams;
         } else {
           skippedComponents.push(spec.displayName || spec.matchName);
         }
@@ -1857,5 +2194,176 @@ export function applyEffectStackPresetAction(opts: {
     appliedComponents: appliedComponents,
     skippedComponents: skippedComponents,
     updatedParams: updatedParams,
+  };
+}
+
+export function applyEffectStackPresetAction(opts: {
+  components: StackComponentInput[];
+  transitionEdge?: 'auto' | 'start' | 'end' | 'both';
+}): {
+  appliedComponents: number;
+  skippedComponents: string[];
+  updatedParams: number;
+} {
+  ensureQeReady();
+  var seq = app.project ? app.project.activeSequence : null;
+  var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
+  if (!seq || !qeSeq) throw new Error('Nenhuma sequencia ativa.');
+
+  var clips = getAllSelectedClipMatches(seq, 'any');
+  if (clips.length === 0) {
+    throw new Error('Selecione pelo menos um clipe na timeline para aplicar o preset.');
+  }
+
+  return applyStackSpecsToMatches(seq, qeSeq, clips, opts.components, opts.transitionEdge);
+}
+
+function findTrackClipAtTicks(
+  tracksObj: any,
+  trackIndex: number,
+  dropTicks: number,
+): any {
+  if (!tracksObj || trackIndex < 0 || trackIndex >= tracksObj.numTracks) return null;
+  var track = tracksObj[trackIndex];
+  if (!track || !track.clips) return null;
+
+  var snapTolTicks = 0.6 * EFFECT_TICKS_PER_SEC;
+  var nearestClip: any = null;
+  var nearestDist = Infinity;
+
+  for (var i = 0; i < track.clips.numItems; i++) {
+    var cl = track.clips[i];
+    if (!cl || !cl.start || !cl.end) continue;
+    var sTicks = Number(cl.start.ticks);
+    var eTicks = Number(cl.end.ticks);
+    if (dropTicks >= sTicks - 2000 && dropTicks <= eTicks + 2000) {
+      return cl;
+    }
+    var dist = 0;
+    if (dropTicks < sTicks) dist = sTicks - dropTicks;
+    else if (dropTicks > eTicks) dist = dropTicks - eTicks;
+    if (dist <= snapTolTicks && dist < nearestDist) {
+      nearestDist = dist;
+      nearestClip = cl;
+    }
+  }
+  return nearestClip;
+}
+
+export function dropBricksEffectAction(opts: {
+  payloadKind: 'catalog' | 'preset';
+  effects?: Array<{
+    effectName: string;
+    effectKind: 'videoEffect' | 'audioEffect' | 'videoTransition' | 'audioTransition';
+  }>;
+  components?: StackComponentInput[];
+}): {
+  dropped: boolean;
+  clipNodeId: string | null;
+  clipName: string | null;
+  appliedCount: number;
+  updatedParams: number;
+  skipped: string[];
+} {
+  ensureQeReady();
+  var seq = app.project ? app.project.activeSequence : null;
+  var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
+  if (!seq || !qeSeq) {
+    return {
+      dropped: false,
+      clipNodeId: null,
+      clipName: null,
+      appliedCount: 0,
+      updatedParams: 0,
+      skipped: [],
+    };
+  }
+
+  var anchor = revertBricksDropAndLocateAnchor(seq);
+  if (!anchor) {
+    return {
+      dropped: false,
+      clipNodeId: null,
+      clipName: null,
+      appliedCount: 0,
+      updatedParams: 0,
+      skipped: [],
+    };
+  }
+
+  var dropMatches: Array<{ clip: any; trackType: 'video' | 'audio'; trackIndex: number }> = [];
+  if (anchor.hasVideoHit && seq.videoTracks) {
+    var vClip = findTrackClipAtTicks(seq.videoTracks, anchor.foundVTrack, anchor.dropCenterTicks);
+    if (vClip) {
+      dropMatches.push({ clip: vClip, trackType: 'video', trackIndex: anchor.foundVTrack });
+    }
+  }
+  if (anchor.hasAudioHit && seq.audioTracks) {
+    var aClip = findTrackClipAtTicks(seq.audioTracks, anchor.foundATrack, anchor.dropCenterTicks);
+    if (aClip) {
+      dropMatches.push({ clip: aClip, trackType: 'audio', trackIndex: anchor.foundATrack });
+    }
+  }
+
+  if (dropMatches.length === 0) {
+    throw new Error('Solte o efeito diretamente sobre um clipe existente na timeline.');
+  }
+
+  var primaryMatch = dropMatches[0];
+  var cStart =
+    primaryMatch.clip.start && primaryMatch.clip.start.ticks != null
+      ? Number(primaryMatch.clip.start.ticks)
+      : anchor.dropCenterTicks;
+  var cEnd =
+    primaryMatch.clip.end && primaryMatch.clip.end.ticks != null
+      ? Number(primaryMatch.clip.end.ticks)
+      : cStart;
+  var dropEdge: 'start' | 'end' =
+    anchor.dropCenterTicks <= (cStart + cEnd) / 2 ? 'start' : 'end';
+
+  try {
+    seq.setSelection([primaryMatch.clip]);
+  } catch (eSel) {}
+
+  if (opts.payloadKind === 'catalog') {
+    var catItems = opts.effects || [];
+    var catRes = applyCatalogListToMatches(seq, qeSeq, dropMatches, catItems, dropEdge);
+    if (catRes.appliedOperations === 0 && catRes.skippedEffects.length > 0) {
+      throw new Error(
+        'Não foi possível aplicar no clipe "' +
+          String(primaryMatch.clip.name || 'Clip') +
+          '" (' +
+          catRes.skippedEffects.join(', ') +
+          ').',
+      );
+    }
+    return {
+      dropped: true,
+      clipNodeId: String(primaryMatch.clip.nodeId || '') || null,
+      clipName: String(primaryMatch.clip.name || 'Clip'),
+      appliedCount: catRes.appliedOperations,
+      updatedParams: 0,
+      skipped: catRes.skippedEffects,
+    };
+  }
+
+  var comps = opts.components || [];
+  var stRes = applyStackSpecsToMatches(seq, qeSeq, dropMatches, comps, dropEdge);
+  if (stRes.appliedComponents === 0 && stRes.skippedComponents.length > 0) {
+    throw new Error(
+      'Nenhum componente do preset pôde ser aplicado em "' +
+        String(primaryMatch.clip.name || 'Clip') +
+        '" (' +
+        stRes.skippedComponents.join(', ') +
+        ').',
+    );
+  }
+  return {
+    dropped: true,
+    clipNodeId: String(primaryMatch.clip.nodeId || '') || null,
+    clipName: String(primaryMatch.clip.name || 'Clip'),
+    appliedCount: stRes.appliedComponents,
+    updatedParams: stRes.updatedParams,
+    skipped: stRes.skippedComponents,
   };
 }

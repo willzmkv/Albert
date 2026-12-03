@@ -9,6 +9,7 @@ import type {
   InstalledEffectCategory,
   InstalledEffectsCatalog,
   RawSelectionState,
+  TransitionPlacement,
 } from '../shared/types';
 import { getNodeModule, isNodeAvailable } from '../node/fsBridge';
 
@@ -47,7 +48,7 @@ export function filePathToUrl(filePath: string): string {
   return encodeURI(`file://${normalized}`).replace(/#/g, '%23');
 }
 
-const EXPECTED_HOST_VERSION = '2026-12-03-v13';
+const EXPECTED_HOST_VERSION = '2026-12-03-v14';
 let jsxReloadPromise: Promise<string | null> | null = null;
 let hostInitPromise: Promise<void> | null = null;
 
@@ -332,10 +333,14 @@ export const hostApi = {
   }) => callJsx<{ ok: boolean; totalKeys: number }>('resetCurveSegment', payload),
   getInstalledEffects: () => callJsx<InstalledEffectsCatalog>('getInstalledEffects'),
   getClipEffectsState: () => callJsx<ClipEffectsSelectionState>('getClipEffectsState'),
-  applyInstalledEffect: (payload: { effectName: string; effectKind: InstalledEffectCategory }) =>
-    callJsx<{ appliedCount: number }>('applyInstalledEffect', payload),
+  applyInstalledEffect: (payload: {
+    effectName: string;
+    effectKind: InstalledEffectCategory;
+    transitionEdge?: TransitionPlacement;
+  }) => callJsx<{ appliedCount: number }>('applyInstalledEffect', payload),
   applyMultipleInstalledEffects: (payload: {
     effects: Array<{ effectName: string; effectKind: InstalledEffectCategory }>;
+    transitionEdge?: TransitionPlacement;
   }) =>
     callJsx<{
       appliedEffects: number;
@@ -358,9 +363,25 @@ export const hostApi = {
     callJsx<{ ok: boolean; reorderedCount: number }>('reorderClipEffects', payload),
   captureClipEffectsPreset: (payload: { clipNodeId?: string; componentIndices: number[] }) =>
     callJsx<{ components: EffectPresetComponentSnapshot[] }>('captureClipEffectsPreset', payload),
-  applyEffectStackPreset: (payload: { components: EffectStackPreset['components'] }) =>
+  applyEffectStackPreset: (payload: {
+    components: EffectStackPreset['components'];
+    transitionEdge?: TransitionPlacement;
+  }) =>
     callJsx<{ appliedComponents: number; skippedComponents: string[]; updatedParams: number }>(
       'applyEffectStackPreset',
       payload,
     ),
+  dropBricksEffect: (payload: {
+    payloadKind: 'catalog' | 'preset';
+    effects?: Array<{ effectName: string; effectKind: InstalledEffectCategory }>;
+    components?: EffectStackPreset['components'];
+  }) =>
+    callJsx<{
+      dropped: boolean;
+      clipNodeId: string | null;
+      clipName: string | null;
+      appliedCount: number;
+      updatedParams: number;
+      skipped: string[];
+    }>('dropBricksEffect', payload),
 };

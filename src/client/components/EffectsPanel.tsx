@@ -32,13 +32,60 @@ import {
 import type {
   ClipEffectComponentInfo,
   ClipEffectParamInfo,
+  EffectPresetComponentSnapshot,
   EffectStackPreset,
   InstalledEffectCategory,
+  TransitionPlacement,
 } from '../../shared/types';
 import { useAlbertStore } from '../state/useAlbertStore';
 
 type EffectsSubView = 'presets' | 'catalog' | 'controls';
 type KindFilter = 'all' | InstalledEffectCategory | 'favorites';
+
+interface EffectDragPayload {
+  payloadKind: 'catalog' | 'preset';
+  label: string;
+  hasVideo: boolean;
+  hasAudio: boolean;
+  effects?: Array<{ effectName: string; effectKind: InstalledEffectCategory }>;
+  components?: EffectPresetComponentSnapshot[];
+}
+
+function buildCatalogDragPayload(entries: CatalogEffectEntry[]): EffectDragPayload {
+  const hasAudio = entries.some((e) => e.kind === 'audioEffect' || e.kind === 'audioTransition');
+  const hasVideo = entries.some((e) => e.kind === 'videoEffect' || e.kind === 'videoTransition') || !hasAudio;
+  return {
+    payloadKind: 'catalog',
+    label: entries.length === 1 ? entries[0].name : `${entries.length} efeitos`,
+    hasVideo,
+    hasAudio,
+    effects: entries.map((e) => ({ effectName: e.name, effectKind: e.kind })),
+  };
+}
+
+function buildPresetDragPayload(presets: EffectStackPreset[]): EffectDragPayload {
+  const components = presets.flatMap((p) => p.components);
+  const hasAudio = components.some((c) => c.mediaType === 'audio');
+  const hasVideo = components.some((c) => c.mediaType !== 'audio') || !hasAudio;
+  return {
+    payloadKind: 'preset',
+    label: presets.length === 1 ? presets[0].name : `${presets.length} presets`,
+    hasVideo,
+    hasAudio,
+    components,
+  };
+}
+
+const TRANSITION_EDGE_OPTIONS: ReadonlyArray<{
+  id: TransitionPlacement;
+  label: string;
+  title: string;
+}> = [
+  { id: 'auto', label: 'Auto', title: 'Detecta pelo nome do preset (In/Out) ou aplica no início' },
+  { id: 'start', label: 'Início', title: 'Aplica transições na entrada (início) do clipe' },
+  { id: 'end', label: 'Fim', title: 'Aplica transições na saída (fim) do clipe' },
+  { id: 'both', label: 'In + Fim', title: 'Aplica transições na entrada e na saída do clipe' },
+];
 
 function rgba255ToHex(rgba?: [number, number, number, number]): string {
   if (!rgba) return '#ffffff';
@@ -92,6 +139,11 @@ export const EffectsPanel: React.FC = () => {
   const deleteEffectPreset = useAlbertStore((s) => s.deleteEffectPreset);
   const toggleFavoriteEffect = useAlbertStore((s) => s.toggleFavoriteEffect);
   const importPrfpsetFile = useAlbertStore((s) => s.importPrfpsetFile);
+  const bricksEnabled = useAlbertStore((s) => s.config.bricksEnabled);
+  const transitionEdge = useAlbertStore((s) => s.transitionEdge);
+  const setTransitionEdge = useAlbertStore((s) => s.setTransitionEdge);
+  const prepareEffectBricksDrag = useAlbertStore((s) => s.prepareEffectBricksDrag);
+  const finishEffectBricksDrop = useAlbertStore((s) => s.finishEffectBricksDrop);
   const setActiveTab = useAlbertStore((s) => s.setActiveTab);
 
   const [subView, setSubView] = useState<EffectsSubView>('presets');
@@ -252,6 +304,49 @@ export const EffectsPanel: React.FC = () => {
   };
 
   const lastClipIdRef = useRef<string | null>(null);
+  const activeDragRef = useRef<{ payload: EffectDragPayload; tempBricksPath: string } | null>(null);
+
+  const handleEffectDragStart = (e: React.DragEvent, payload: EffectDragPayload) => {
+    if (!bricksEnabled || applyingEffects) {
+      e.preventDefault();
+      return;
+    }
+    const bricksPath = prepareEffectBricksDrag({
+      label: payload.label,
+      hasVideo: payload.hasVideo,
+      hasAudio: payload.hasAudio,
+    });
+    if (!bricksPath) {
+      e.preventDefault();
+      return;
+    }
+    activeDragRef.current = { payload, tempBricksPath: bricksPath };
+    e.dataTransfer.setData('com.adobe.cep.dnd.file.0', bricksPath);
+    e.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleEffectDragEnd = () => {
+    const current = activeDragRef.current;
+    activeDragRef.current = null;
+    if (!current) return;
+    void finishEffectBricksDrop({
+      payloadKind: current.payload.payloadKind,
+      label: current.payload.label,
+      effects: current.payload.effects,
+      components: current.payload.components,
+      tempBricksPath: current.tempBricksPath,
+    }).catch(() => {});
+  };
+
+  const getCatalogRowDragPayload = (entry: CatalogEffectEntry): EffectDragPayload =>
+    selectedCatalogEntries.length > 1 && selectedCatalogKeySet.has(entry.key)
+      ? buildCatalogDragPayload(selectedCatalogEntries)
+      : buildCatalogDragPayload([entry]);
+
+  const getPresetRowDragPayload = (preset: EffectStackPreset): EffectDragPayload =>
+    selectedPresetItems.length > 1 && selectedPresetIdSet.has(preset.id)
+      ? buildPresetDragPayload(selectedPresetItems)
+      : buildPresetDragPayload([preset]);
 
   // Reset expanded/selected effects when switching timeline clips; preserve user toggles on same clip
   useEffect(() => {
@@ -498,6 +593,8 @@ export const EffectsPanel: React.FC = () => {
                 </div>
               )}
             </div>
+
+            <TransitionEdgePicker value={transitionEdge} onChange={setTransitionEdge} />
           </div>
 
           {selectedCatalogEntries.length > 0 ? (
@@ -509,6 +606,9 @@ export const EffectsPanel: React.FC = () => {
               savePlaceholder="Nome do preset..."
               saveLabel="Salvar"
               applying={applyingEffects}
+              bricksEnabled={bricksEnabled}
+              onDragStart={(e) => handleEffectDragStart(e, buildCatalogDragPayload(selectedCatalogEntries))}
+              onDragEnd={handleEffectDragEnd}
               onPresetNameChange={setCatalogPresetName}
               onApplySelected={() => void applySelectedCatalogEffects(selectedCatalogEntries)}
               onClearSelection={clearSelectedCatalogEffects}
@@ -516,7 +616,9 @@ export const EffectsPanel: React.FC = () => {
             />
           ) : (
             <div className="effects-catalog-hint">
-              Marque múltiplos efeitos abaixo para aplicar juntos ou salvar como Preset.
+              {bricksEnabled
+                ? 'Marque múltiplos abaixo para aplicar em lote ou arraste direto para um clipe da timeline.'
+                : 'Marque múltiplos efeitos abaixo para aplicar juntos ou salvar como Preset.'}
             </div>
           )}
 
@@ -544,6 +646,9 @@ export const EffectsPanel: React.FC = () => {
                     selectedKeySet={selectedCatalogKeySet}
                     favoriteEffects={favoriteEffects}
                     applying={applyingEffects}
+                    bricksEnabled={bricksEnabled}
+                    onDragStartEntry={(e, entry) => handleEffectDragStart(e, getCatalogRowDragPayload(entry))}
+                    onDragEnd={handleEffectDragEnd}
                     onToggleSelect={toggleSelectedCatalogEffect}
                     onToggleFavorite={toggleFavoriteEffect}
                     onApplySingle={(entry) => void applyInstalledEffect(entry.name, entry.kind)}
@@ -561,6 +666,9 @@ export const EffectsPanel: React.FC = () => {
                       selected={selectedCatalogKeySet.has(item.key)}
                       isFavorite={favoriteEffects.has(item.key)}
                       applying={applyingEffects}
+                      bricksEnabled={bricksEnabled}
+                      onDragStart={(e) => handleEffectDragStart(e, getCatalogRowDragPayload(item))}
+                      onDragEnd={handleEffectDragEnd}
                       onToggleSelect={() => toggleSelectedCatalogEffect(item.key)}
                       onToggleFavorite={() => toggleFavoriteEffect(item.key)}
                       onApplySingle={() => void applyInstalledEffect(item.name, item.kind)}
@@ -665,6 +773,8 @@ export const EffectsPanel: React.FC = () => {
                 </button>
               </div>
             </div>
+
+            <TransitionEdgePicker value={transitionEdge} onChange={setTransitionEdge} />
           </div>
 
           {selectedPresetItems.length > 0 ? (
@@ -676,6 +786,9 @@ export const EffectsPanel: React.FC = () => {
               savePlaceholder="Nome do Stack..."
               saveLabel="Salvar Stack"
               applying={applyingEffects}
+              bricksEnabled={bricksEnabled}
+              onDragStart={(e) => handleEffectDragStart(e, buildPresetDragPayload(selectedPresetItems))}
+              onDragEnd={handleEffectDragEnd}
               onPresetNameChange={setPresetStackName}
               onApplySelected={() => void applySelectedEffectPresets(selectedPresetItems)}
               onClearSelection={clearSelectedPresets}
@@ -683,7 +796,9 @@ export const EffectsPanel: React.FC = () => {
             />
           ) : (
             <div className="effects-catalog-hint">
-              Marque múltiplos presets abaixo para aplicar em lote ou salvar como Stack.
+              {bricksEnabled
+                ? 'Marque múltiplos presets para lote ou arraste direto para um clipe/corte na timeline.'
+                : 'Marque múltiplos presets abaixo para aplicar em lote ou salvar como Stack.'}
             </div>
           )}
 
@@ -727,6 +842,9 @@ export const EffectsPanel: React.FC = () => {
                               preset={preset}
                               selected={selectedPresetIdSet.has(preset.id)}
                               applying={applyingEffects}
+                              bricksEnabled={bricksEnabled}
+                              onDragStart={(e) => handleEffectDragStart(e, getPresetRowDragPayload(preset))}
+                              onDragEnd={handleEffectDragEnd}
                               onToggleSelect={() => toggleSelectedPreset(preset.id)}
                               onApply={() => void applyEffectStackPreset(preset)}
                               onDelete={() => deleteEffectPreset(preset.id)}
@@ -747,6 +865,9 @@ export const EffectsPanel: React.FC = () => {
                       preset={preset}
                       selected={selectedPresetIdSet.has(preset.id)}
                       applying={applyingEffects}
+                      bricksEnabled={bricksEnabled}
+                      onDragStart={(e) => handleEffectDragStart(e, getPresetRowDragPayload(preset))}
+                      onDragEnd={handleEffectDragEnd}
                       onToggleSelect={() => toggleSelectedPreset(preset.id)}
                       onApply={() => void applyEffectStackPreset(preset)}
                       onDelete={() => deleteEffectPreset(preset.id)}
@@ -950,10 +1071,40 @@ export const EffectsPanel: React.FC = () => {
   );
 };
 
+const TransitionEdgePicker: React.FC<{
+  value: TransitionPlacement;
+  onChange: (next: TransitionPlacement) => void;
+}> = ({ value, onChange }) => (
+  <div className="effects-edge-bar">
+    <span
+      className="effects-edge-label"
+      title="Onde aplicar transições ao usar o botão Aplicar (arrastar na timeline usa a posição do mouse no clipe)"
+    >
+      Transição:
+    </span>
+    <div className="chip-group">
+      {TRANSITION_EDGE_OPTIONS.map((opt) => (
+        <button
+          key={opt.id}
+          type="button"
+          className={`chip-btn ${value === opt.id ? 'active' : ''}`}
+          title={opt.title}
+          onClick={() => onChange(opt.id)}
+        >
+          {opt.label}
+        </button>
+      ))}
+    </div>
+  </div>
+);
+
 interface PresetRowCardProps {
   preset: EffectStackPreset;
   selected: boolean;
   applying: boolean;
+  bricksEnabled: boolean;
+  onDragStart: (e: React.DragEvent) => void;
+  onDragEnd: () => void;
   onToggleSelect: () => void;
   onApply: () => void;
   onDelete: () => void;
@@ -963,59 +1114,85 @@ const PresetRowCard: React.FC<PresetRowCardProps> = ({
   preset,
   selected,
   applying,
+  bricksEnabled,
+  onDragStart,
+  onDragEnd,
   onToggleSelect,
   onApply,
   onDelete,
-}) => (
-  <div className={`effects-row-card ${selected ? 'selected' : ''}`}>
-    <label
-      className="effects-catalog-check"
-      title="Selecionar para aplicar em lote ou salvar como Stack"
-      onClick={(e) => e.stopPropagation()}
-    >
-      <input type="checkbox" checked={selected} onChange={onToggleSelect} />
-    </label>
+}) => {
+  const hasTransition = preset.components.some(
+    (c) =>
+      c.effectKind === 'videoTransition' ||
+      c.effectKind === 'audioTransition' ||
+      (c.transitionDurationTicks ?? 0) > 0,
+  );
+
+  return (
     <div
-      className="effects-row-meta"
-      style={{ cursor: 'pointer' }}
-      onClick={onToggleSelect}
-      title="Clique para selecionar/desmarcar"
+      className={`effects-row-card ${selected ? 'selected' : ''}`}
+      draggable={bricksEnabled && !applying}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+      title={bricksEnabled ? 'Arraste para um clipe na timeline ou clique para selecionar' : undefined}
     >
-      <div className="effects-row-title">
-        <span>{preset.name}</span>
-        <span className={`effects-source-badge ${preset.source}`}>
-          {preset.source === 'albert' ? 'Albert Stack' : '.prfpset'}
+      {bricksEnabled && (
+        <span className="effects-row-grip" aria-hidden="true">
+          <GripVertical size={11} />
         </span>
-      </div>
-      <div className="effects-row-sub">
-        {preset.folderPath} · {preset.components.length} efeito(s):{' '}
-        {preset.components.map((c) => c.displayName).join(' + ')}
-      </div>
-    </div>
-    <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-      <button
-        type="button"
-        className="effects-apply-chip"
-        disabled={applying}
-        title="Aplicar todos os efeitos deste preset no clipe selecionado"
-        onClick={onApply}
+      )}
+      <label
+        className="effects-catalog-check"
+        title="Selecionar para aplicar em lote ou salvar como Stack"
+        onClick={(e) => e.stopPropagation()}
       >
-        <Sparkles size={11} />
-        <span>Aplicar</span>
-      </button>
-      {preset.source === 'albert' && (
+        <input type="checkbox" checked={selected} onChange={onToggleSelect} />
+      </label>
+      <div
+        className="effects-row-meta"
+        style={{ cursor: 'pointer' }}
+        onClick={onToggleSelect}
+        title="Clique para selecionar/desmarcar"
+      >
+        <div className="effects-row-title">
+          <span>{preset.name}</span>
+          <span className={`effects-source-badge ${preset.source}`}>
+            {preset.source === 'albert' ? 'Albert Stack' : '.prfpset'}
+          </span>
+          {hasTransition && (
+            <span className="effects-source-badge transition">Transição</span>
+          )}
+        </div>
+        <div className="effects-row-sub">
+          {preset.folderPath} · {preset.components.length} efeito(s):{' '}
+          {preset.components.map((c) => c.displayName).join(' + ')}
+        </div>
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
         <button
           type="button"
-          className="icon-btn"
-          title="Excluir preset Albert"
-          onClick={onDelete}
+          className="effects-apply-chip"
+          disabled={applying}
+          title="Aplicar todos os efeitos deste preset no clipe selecionado"
+          onClick={onApply}
         >
-          <Trash2 size={12} />
+          <Sparkles size={11} />
+          <span>Aplicar</span>
         </button>
-      )}
+        {preset.source === 'albert' && (
+          <button
+            type="button"
+            className="icon-btn"
+            title="Excluir preset Albert"
+            onClick={onDelete}
+          >
+            <Trash2 size={12} />
+          </button>
+        )}
+      </div>
     </div>
-  </div>
-);
+  );
+};
 
 function inferEffectParamBounds(
   name: string,
@@ -1621,6 +1798,9 @@ interface CatalogEffectRowProps {
   selected: boolean;
   isFavorite: boolean;
   applying: boolean;
+  bricksEnabled: boolean;
+  onDragStart: (e: React.DragEvent) => void;
+  onDragEnd: () => void;
   onToggleSelect: () => void;
   onToggleFavorite: () => void;
   onApplySingle: () => void;
@@ -1632,11 +1812,25 @@ const CatalogEffectRow: React.FC<CatalogEffectRowProps> = ({
   selected,
   isFavorite,
   applying,
+  bricksEnabled,
+  onDragStart,
+  onDragEnd,
   onToggleSelect,
   onToggleFavorite,
   onApplySingle,
 }) => (
-  <div className={`effects-row-card ${selected ? 'selected' : ''}`}>
+  <div
+    className={`effects-row-card ${selected ? 'selected' : ''}`}
+    draggable={bricksEnabled && !applying}
+    onDragStart={onDragStart}
+    onDragEnd={onDragEnd}
+    title={bricksEnabled ? 'Arraste para um clipe na timeline ou clique para selecionar' : undefined}
+  >
+    {bricksEnabled && (
+      <span className="effects-row-grip" aria-hidden="true">
+        <GripVertical size={11} />
+      </span>
+    )}
     <label
       className="effects-catalog-check"
       title="Selecionar para aplicar em lote ou salvar Preset"
@@ -1686,6 +1880,9 @@ interface CatalogFolderBranchProps {
   selectedKeySet: Set<string>;
   favoriteEffects: Set<string>;
   applying: boolean;
+  bricksEnabled: boolean;
+  onDragStartEntry: (e: React.DragEvent, entry: CatalogEffectEntry) => void;
+  onDragEnd: () => void;
   onToggleSelect: (key: string) => void;
   onToggleFavorite: (key: string) => void;
   onApplySingle: (entry: CatalogEffectEntry) => void;
@@ -1701,6 +1898,9 @@ const CatalogFolderBranch: React.FC<CatalogFolderBranchProps> = ({
   selectedKeySet,
   favoriteEffects,
   applying,
+  bricksEnabled,
+  onDragStartEntry,
+  onDragEnd,
   onToggleSelect,
   onToggleFavorite,
   onApplySingle,
@@ -1741,6 +1941,9 @@ const CatalogFolderBranch: React.FC<CatalogFolderBranchProps> = ({
               selectedKeySet={selectedKeySet}
               favoriteEffects={favoriteEffects}
               applying={applying}
+              bricksEnabled={bricksEnabled}
+              onDragStartEntry={onDragStartEntry}
+              onDragEnd={onDragEnd}
               onToggleSelect={onToggleSelect}
               onToggleFavorite={onToggleFavorite}
               onApplySingle={onApplySingle}
@@ -1755,6 +1958,9 @@ const CatalogFolderBranch: React.FC<CatalogFolderBranchProps> = ({
                   selected={selectedKeySet.has(item.key)}
                   isFavorite={favoriteEffects.has(item.key)}
                   applying={applying}
+                  bricksEnabled={bricksEnabled}
+                  onDragStart={(e) => onDragStartEntry(e, item)}
+                  onDragEnd={onDragEnd}
                   onToggleSelect={() => onToggleSelect(item.key)}
                   onToggleFavorite={() => onToggleFavorite(item.key)}
                   onApplySingle={() => onApplySingle(item)}
@@ -1776,6 +1982,9 @@ interface BatchSelectionBarProps {
   savePlaceholder: string;
   saveLabel: string;
   applying: boolean;
+  bricksEnabled?: boolean;
+  onDragStart?: (e: React.DragEvent) => void;
+  onDragEnd?: () => void;
   onPresetNameChange: (val: string) => void;
   onApplySelected: () => void;
   onClearSelection: () => void;
@@ -1790,6 +1999,9 @@ const BatchSelectionBar: React.FC<BatchSelectionBarProps> = ({
   savePlaceholder,
   saveLabel,
   applying,
+  bricksEnabled,
+  onDragStart,
+  onDragEnd,
   onPresetNameChange,
   onApplySelected,
   onClearSelection,
@@ -1800,6 +2012,18 @@ const BatchSelectionBar: React.FC<BatchSelectionBarProps> = ({
       <span style={{ fontWeight: 600, fontSize: 11 }}>
         {count} {unitLabel} selecionado(s)
       </span>
+      {bricksEnabled && onDragStart && (
+        <span
+          className="effects-drag-handle"
+          draggable={!applying}
+          onDragStart={onDragStart}
+          onDragEnd={onDragEnd}
+          title="Arraste todos os selecionados para um clipe na timeline"
+        >
+          <GripVertical size={11} />
+          <span>Arrastar ({count})</span>
+        </span>
+      )}
     </div>
     <div className="effects-row-sub" title={orderSummary}>
       {orderSummary}

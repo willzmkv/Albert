@@ -321,8 +321,8 @@ function safeClipMediaPath(clip: any): string {
   return '';
 }
 
-function findBricksClips(seq: any): Array<{ clip: any; trackIndex: number; startTicks: string; isAudio: boolean }> {
-  var hits: Array<{ clip: any; trackIndex: number; startTicks: string; isAudio: boolean }> = [];
+function findBricksClips(seq: any): Array<{ clip: any; trackIndex: number; startTicks: string; endTicks: string; isAudio: boolean }> {
+  var hits: Array<{ clip: any; trackIndex: number; startTicks: string; endTicks: string; isAudio: boolean }> = [];
   if (seq.videoTracks) {
     for (var v = 0; v < seq.videoTracks.numTracks; v++) {
       var vTr = seq.videoTracks[v];
@@ -330,7 +330,13 @@ function findBricksClips(seq: any): Array<{ clip: any; trackIndex: number; start
         var vClip = vTr.clips[vc];
         var mPath = safeClipMediaPath(vClip);
         if (/\.albertbricks$/i.test(mPath) || /\.albertbricks$/i.test(String(vClip.name || ''))) {
-          hits.push({ clip: vClip, trackIndex: v, startTicks: String(vClip.start.ticks), isAudio: false });
+          hits.push({
+            clip: vClip,
+            trackIndex: v,
+            startTicks: String(vClip.start.ticks),
+            endTicks: String(vClip.end ? vClip.end.ticks : vClip.start.ticks),
+            isAudio: false,
+          });
         }
       }
     }
@@ -342,7 +348,13 @@ function findBricksClips(seq: any): Array<{ clip: any; trackIndex: number; start
         var aClip = aTr.clips[ac];
         var aPath = safeClipMediaPath(aClip);
         if (/\.albertbricks$/i.test(aPath) || /\.albertbricks$/i.test(String(aClip.name || ''))) {
-          hits.push({ clip: aClip, trackIndex: a, startTicks: String(aClip.start.ticks), isAudio: true });
+          hits.push({
+            clip: aClip,
+            trackIndex: a,
+            startTicks: String(aClip.start.ticks),
+            endTicks: String(aClip.end ? aClip.end.ticks : aClip.start.ticks),
+            isAudio: true,
+          });
         }
       }
     }
@@ -350,32 +362,42 @@ function findBricksClips(seq: any): Array<{ clip: any; trackIndex: number; start
   return hits;
 }
 
-export function dropBricksMogrtAction(opts: {
-  mogrtPath: string;
-  withAudio?: boolean;
-}): { ok: boolean; clipNodeId?: string | null } {
-  var seq = app.project ? app.project.activeSequence : null;
-  if (!seq) return { ok: false, clipNodeId: null };
-
+export function revertBricksDropAndLocateAnchor(seq: any): {
+  hits: Array<{ clip: any; trackIndex: number; startTicks: string; endTicks: string; isAudio: boolean }>;
+  foundVTrack: number;
+  foundATrack: number;
+  foundStartTicks: string;
+  dropCenterTicks: number;
+  hasVideoHit: boolean;
+  hasAudioHit: boolean;
+} | null {
   var hits = findBricksClips(seq);
-  if (hits.length === 0) {
-    return { ok: false, clipNodeId: null };
-  }
+  if (hits.length === 0) return null;
 
   var foundStartTicks: string = hits[0].startTicks;
+  var foundEndTicks: string = hits[0].endTicks;
   var foundVTrack = 0;
   var foundATrack = 0;
+  var hasVideoHit = false;
+  var hasAudioHit = false;
   for (var h = 0; h < hits.length; h++) {
     if (!hits[h].isAudio) {
       foundVTrack = hits[h].trackIndex;
       foundStartTicks = hits[h].startTicks;
+      foundEndTicks = hits[h].endTicks;
+      hasVideoHit = true;
     } else {
       foundATrack = hits[h].trackIndex;
+      if (!hasVideoHit) {
+        foundStartTicks = hits[h].startTicks;
+        foundEndTicks = hits[h].endTicks;
+      }
+      hasAudioHit = true;
     }
   }
 
-  var prevVCount = seq.videoTracks.numTracks;
-  var prevACount = seq.audioTracks.numTracks;
+  var prevVCount = seq.videoTracks ? seq.videoTracks.numTracks : 0;
+  var prevACount = seq.audioTracks ? seq.audioTracks.numTracks : 0;
   enableQeSafe();
   try {
     if (typeof qe !== 'undefined' && qe && qe.project && qe.project.undo) {
@@ -393,13 +415,43 @@ export function dropBricksMogrtAction(opts: {
     } catch (eRemClip) {}
   }
 
-  var lostV = Math.max(0, prevVCount - seq.videoTracks.numTracks);
-  var lostA = Math.max(0, prevACount - seq.audioTracks.numTracks);
+  var curV = seq.videoTracks ? seq.videoTracks.numTracks : 0;
+  var curA = seq.audioTracks ? seq.audioTracks.numTracks : 0;
+  var lostV = Math.max(0, prevVCount - curV);
+  var lostA = Math.max(0, prevACount - curA);
   if (lostV > 0 || lostA > 0) {
     try {
       ensureTracks(seq, lostV, lostA);
     } catch (eTrk) {}
   }
+
+  var dropCenterTicks = (Number(foundStartTicks) + Number(foundEndTicks)) / 2;
+  return {
+    hits: hits,
+    foundVTrack: foundVTrack,
+    foundATrack: foundATrack,
+    foundStartTicks: foundStartTicks,
+    dropCenterTicks: dropCenterTicks,
+    hasVideoHit: hasVideoHit,
+    hasAudioHit: hasAudioHit,
+  };
+}
+
+export function dropBricksMogrtAction(opts: {
+  mogrtPath: string;
+  withAudio?: boolean;
+}): { ok: boolean; clipNodeId?: string | null } {
+  var seq = app.project ? app.project.activeSequence : null;
+  if (!seq) return { ok: false, clipNodeId: null };
+
+  var anchor = revertBricksDropAndLocateAnchor(seq);
+  if (!anchor) {
+    return { ok: false, clipNodeId: null };
+  }
+
+  var foundStartTicks = anchor.foundStartTicks;
+  var foundVTrack = anchor.foundVTrack;
+  var foundATrack = anchor.foundATrack;
 
   var clip: any = null;
   if (opts.withAudio !== false) {

@@ -814,4 +814,258 @@ describe('effectsHost ExtendScript bundle', () => {
       'Drop Shadow',
     ]);
   });
+
+  it('applies transition presets with 5-arg addTransition, restores transition params, resolves aliases, and handles Bricks timeline drops', () => {
+    const jsxCode = fs.readFileSync(
+      path.resolve(import.meta.dirname, '..', 'dist', 'jsx', 'albert-ppro.jsx'),
+      'utf8',
+    );
+    const TICKS = 254016000000;
+
+    const addTransitionCalls: Array<{
+      name: string;
+      atStart: boolean;
+      tc: string | undefined;
+      extra0: unknown;
+      align: unknown;
+    }> = [];
+    const slideProp = createFakeProp('Slide', 0);
+
+    const pushTrTemplate = {
+      name: 'Push',
+      matchName: 'AE.ADBE Push',
+    };
+    const glitchTrTemplate = {
+      name: 'BCC+Video Glitch Dissolve',
+      matchName: 'AE.BCC_VIDEOGLITCHDISSOLVE',
+    };
+
+    const clipA: any = {
+      nodeId: 'clip-a',
+      name: 'ClipA.mp4',
+      start: { ticks: '0', seconds: 0 },
+      end: { ticks: String(4 * TICKS), seconds: 4 },
+      inPoint: { ticks: '0', seconds: 0 },
+      outPoint: { ticks: String(4 * TICKS), seconds: 4 },
+      projectItem: { name: 'ClipA.mp4', getMediaPath: () => 'C:\\Media\\ClipA.mp4' },
+      components: Object.assign(
+        [
+          {
+            displayName: 'Motion',
+            matchName: 'AE.ADBE Motion',
+            properties: Object.assign([], { numItems: 0 }),
+          },
+        ],
+        { numItems: 1 },
+      ),
+    };
+
+    const bricksClip: any = {
+      nodeId: 'clip-bricks-1',
+      name: 'albert_fx_1.albertbricks',
+      start: { ticks: String(Math.round(2.96 * TICKS)), seconds: 2.96 },
+      end: { ticks: String(Math.round(3.04 * TICKS)), seconds: 3.04 },
+      inPoint: { ticks: '0', seconds: 0 },
+      outPoint: { ticks: String(Math.round(0.08 * TICKS)), seconds: 0.08 },
+      projectItem: {
+        name: 'albert_fx_1.albertbricks',
+        getMediaPath: () => 'C:\\Temp\\albert_fx_1.albertbricks',
+      },
+    };
+
+    let trackClips: any[] = [clipA];
+    const trackTransitions: any = Object.assign([], { numItems: 0 });
+    const vTrack0: any = {
+      get clips() {
+        return Object.assign(trackClips, { numItems: trackClips.length });
+      },
+      transitions: trackTransitions,
+    };
+
+    let currentSelection: any[] = [clipA];
+    let undoCalls = 0;
+    let blockTransitions = false;
+
+    const qeClipA = {
+      name: 'ClipA.mp4',
+      start: clipA.start,
+      addTransition: (
+        fx: { name: string },
+        atStart: boolean,
+        tc?: string,
+        extra0?: unknown,
+        align?: unknown,
+      ) => {
+        addTransitionCalls.push({ name: fx.name, atStart, tc, extra0, align });
+        // Reject 1-arg calls or non-5-arg calls to match Premiere behavior where wrong signature fails silently
+        if (blockTransitions || tc === undefined || align === undefined) {
+          return false;
+        }
+        const cutTicks = atStart ? Number(clipA.start.ticks) : Number(clipA.end.ticks);
+        trackTransitions.push({
+          name: fx.name,
+          start: { ticks: String(atStart ? cutTicks : cutTicks - TICKS), seconds: 0 },
+          end: { ticks: String(atStart ? cutTicks + TICKS : cutTicks), seconds: 1 },
+          components: Object.assign(
+            [
+              {
+                displayName: fx.name,
+                matchName: fx.name === 'Push' ? 'AE.ADBE Push' : 'AE.BCC_VIDEOGLITCHDISSOLVE',
+                properties: Object.assign([slideProp], { numItems: 1 }),
+              },
+            ],
+            { numItems: 1 },
+          ),
+        });
+        trackTransitions.numItems = trackTransitions.length;
+        return true;
+      },
+    };
+
+    const seq: any = {
+      frameSizeHorizontal: 1920,
+      frameSizeVertical: 1080,
+      getSettings: () => ({ videoFrameRate: { ticks: String(Math.round(TICKS / 30)) } }),
+      getPlayerPosition: () => ({ ticks: String(Math.round(0.5 * TICKS)), seconds: 0.5 }),
+      getSelection: () => currentSelection,
+      setSelection: (next: any[]) => {
+        currentSelection = next;
+      },
+      videoTracks: Object.assign([vTrack0], { numTracks: 1 }),
+      audioTracks: Object.assign([], { numTracks: 0 }),
+    };
+
+    const sandbox: Record<string, unknown> = {
+      $: {},
+      Time: class {
+        ticks = '0';
+        seconds = 0;
+      },
+      app: {
+        enableQE: () => {},
+        project: { activeSequence: seq },
+      },
+      qe: {
+        project: {
+          undo: () => {
+            undoCalls++;
+            trackClips = [clipA];
+          },
+          getVideoTransitionList: () => ['Push', 'BCC+Video Glitch Dissolve'],
+          getVideoTransitionByName: (name: string) => {
+            if (name === 'Push') return pushTrTemplate;
+            if (name === 'BCC+Video Glitch Dissolve') return glitchTrTemplate;
+            return null;
+          },
+          getActiveSequence: () => ({
+            numVideoTracks: 1,
+            numAudioTracks: 0,
+            getVideoTrackAt: () => ({ numItems: 1, getItemAt: () => qeClipA }),
+            getAudioTrackAt: () => null,
+          }),
+        },
+      },
+      ExternalObject: class {},
+      CSXSEvent: class {
+        dispatch() {}
+      },
+    };
+
+    vm.runInNewContext(jsxCode, sandbox);
+    const albert = (sandbox.$ as { albert: Record<string, (arg?: string) => string> }).albert;
+
+    // 1. Apply transition stack preset using AE.AE_Impact_Push alias + trimmed glitch dissolve + param restore
+    const presetRes = JSON.parse(
+      albert.applyEffectStackPreset(
+        JSON.stringify({
+          transitionEdge: 'end',
+          components: [
+            {
+              displayName: 'Push',
+              matchName: 'AE.AE_Impact_Push',
+              mediaType: 'video',
+              effectKind: 'videoTransition',
+              transitionDurationTicks: TICKS,
+              params: [{ paramIndex: 0, displayName: 'Slide', kind: 'number', value: 1 }],
+            },
+          ],
+        }),
+      ),
+    ).result;
+
+    expect(presetRes.appliedComponents).toBe(1);
+    expect(presetRes.updatedParams).toBe(1);
+    expect(slideProp.getValue()).toBe(1);
+    expect(trackTransitions.numItems).toBe(1);
+    expect(addTransitionCalls[0]).toEqual({
+      name: 'Push',
+      atStart: false,
+      tc: '00:00:01:00',
+      extra0: '0',
+      align: 0.5,
+    });
+
+    // 2. Apply transition from catalog with leading space via getVideoTransitionList normalized match
+    const catRes = JSON.parse(
+      albert.applyInstalledEffect(
+        JSON.stringify({
+          effectName: ' BCC+Video Glitch Dissolve',
+          effectKind: 'videoTransition',
+          transitionEdge: 'start',
+        }),
+      ),
+    ).result;
+    expect(catRes.appliedCount).toBe(1);
+    expect(trackTransitions.numItems).toBe(2);
+    expect(addTransitionCalls[1].name).toBe('BCC+Video Glitch Dissolve');
+    expect(addTransitionCalls[1].atStart).toBe(true);
+
+    // 3. Report clear error when addTransition fails to insert anything onto track
+    blockTransitions = true;
+    const failRes = JSON.parse(
+      albert.applyInstalledEffect(
+        JSON.stringify({
+          effectName: 'Push',
+          effectKind: 'videoTransition',
+          transitionEdge: 'start',
+        }),
+      ),
+    );
+    expect(failRes.error).toContain('Não foi possível aplicar a transição');
+    blockTransitions = false;
+
+    // 4. Bricks Drop without .albertbricks clip on timeline silently returns dropped: false
+    const noDrop = JSON.parse(
+      albert.dropBricksEffect(
+        JSON.stringify({
+          payloadKind: 'catalog',
+          effects: [{ effectName: 'Push', effectKind: 'videoTransition' }],
+        }),
+      ),
+    ).result;
+    expect(noDrop.dropped).toBe(false);
+
+    // 5. Bricks Drop over right half of ClipA (3.0s > midpoint 2.0s) undoes .albertbricks, selects ClipA, applies at 'end'
+    currentSelection = [];
+    trackClips = [clipA, bricksClip];
+    const dropRes = JSON.parse(
+      albert.dropBricksEffect(
+        JSON.stringify({
+          payloadKind: 'catalog',
+          effects: [{ effectName: 'Push', effectKind: 'videoTransition' }],
+        }),
+      ),
+    ).result;
+    expect(undoCalls).toBe(1);
+    expect(dropRes).toEqual({
+      dropped: true,
+      clipNodeId: 'clip-a',
+      clipName: 'ClipA.mp4',
+      appliedCount: 1,
+      updatedParams: 0,
+      skipped: [],
+    });
+    expect(currentSelection).toEqual([clipA]);
+    expect(addTransitionCalls[addTransitionCalls.length - 1].atStart).toBe(false);
+  });
 });
