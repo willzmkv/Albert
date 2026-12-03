@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { ChevronDown, ChevronRight, Folder, FolderOpen, Layers } from 'lucide-react';
 import type { FolderNode } from '../../shared/types';
 import { useAlbertStore } from '../state/useAlbertStore';
@@ -7,9 +7,14 @@ const TreeBranch: React.FC<{
   node: FolderNode;
   depth: number;
   selectedPath: string | null;
+  expandedFolders: Record<string, boolean>;
   onSelect: (p: string) => void;
-}> = ({ node, depth, selectedPath, onSelect }) => {
-  const [expanded, setExpanded] = useState(depth === 0);
+  onToggleExpand: (p: string, nextState: boolean) => void;
+}> = ({ node, depth, selectedPath, expandedFolders, onSelect, onToggleExpand }) => {
+  const expanded =
+    Object.prototype.hasOwnProperty.call(expandedFolders, node.path)
+      ? Boolean(expandedFolders[node.path])
+      : depth === 0;
   const isSelected = selectedPath === node.path;
   const hasChildren = node.children.length > 0;
 
@@ -19,18 +24,15 @@ const TreeBranch: React.FC<{
         type="button"
         className={`tree-row ${isSelected ? 'selected' : ''}`}
         style={{ paddingLeft: `${6 + depth * 12}px` }}
-        onClick={() => {
-          onSelect(node.path);
-          if (hasChildren && !expanded) setExpanded(true);
-        }}
+        onClick={() => onSelect(node.path)}
       >
         <span
           onClick={(e) => {
             if (!hasChildren) return;
             e.stopPropagation();
-            setExpanded(!expanded);
+            onToggleExpand(node.path, !expanded);
           }}
-          style={{ display: 'inline-flex', width: 14, justifyContent: 'center' }}
+          style={{ display: 'inline-flex', width: 14, justifyContent: 'center', flexShrink: 0 }}
         >
           {hasChildren ? expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} /> : null}
         </span>
@@ -48,7 +50,9 @@ const TreeBranch: React.FC<{
             node={ch}
             depth={depth + 1}
             selectedPath={selectedPath}
+            expandedFolders={expandedFolders}
             onSelect={onSelect}
+            onToggleExpand={onToggleExpand}
           />
         ))}
     </div>
@@ -59,7 +63,9 @@ export const FolderTree: React.FC = () => {
   const tree = useAlbertStore((s) => s.tree);
   const items = useAlbertStore((s) => s.items);
   const selectedFolderPath = useAlbertStore((s) => s.selectedFolderPath);
+  const expandedFolders = useAlbertStore((s) => s.expandedFolders);
   const setSelectedFolder = useAlbertStore((s) => s.setSelectedFolder);
+  const setFolderExpanded = useAlbertStore((s) => s.setFolderExpanded);
 
   return (
     <aside className="sidebar">
@@ -82,7 +88,9 @@ export const FolderTree: React.FC = () => {
             node={root}
             depth={0}
             selectedPath={selectedFolderPath}
+            expandedFolders={expandedFolders}
             onSelect={(p) => setSelectedFolder(p)}
+            onToggleExpand={setFolderExpanded}
           />
         ))}
       </div>

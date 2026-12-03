@@ -36,20 +36,74 @@ function resolveSequenceFps(seq: any): { fps: number; ticksPerFrame: number } {
   return { fps: fps, ticksPerFrame: ticksPerFrame };
 }
 
+function curvesColLen(col: any): number {
+  if (!col) return 0;
+  if (typeof col.numItems === 'number') return col.numItems;
+  if (typeof col.length === 'number') return col.length;
+  return 0;
+}
+
+function normalizeKeyValue(val: unknown): unknown {
+  if (val && typeof val === 'object' && typeof (val as any).length === 'number') {
+    var arr: number[] = [];
+    for (var i = 0; i < (val as any).length; i++) {
+      arr.push(Number((val as any)[i]));
+    }
+    return arr;
+  }
+  return val;
+}
+
+function clipHasAnimatedKeys(clip: any): boolean {
+  if (!clip || !clip.components) return false;
+  for (var c = 0; c < curvesColLen(clip.components); c++) {
+    var comp = clip.components[c];
+    if (!comp || !comp.properties) continue;
+    for (var p = 0; p < curvesColLen(comp.properties); p++) {
+      try {
+        var prop = comp.properties[p];
+        if (prop && prop.isTimeVarying && prop.isTimeVarying() && prop.getKeys) {
+          var ks = prop.getKeys();
+          if (ks && ks.length >= 2) return true;
+        }
+      } catch (e) {}
+    }
+  }
+  return false;
+}
+
 function findClipByIdOrFirst(seq: any, clipNodeId?: string): any {
   var sel = seq.getSelection ? seq.getSelection() : [];
   if (clipNodeId) {
     for (var i = 0; i < sel.length; i++) {
       if (String(sel[i].nodeId || '') === clipNodeId) return sel[i];
     }
-    for (var v = 0; v < seq.videoTracks.numTracks; v++) {
-      var tr = seq.videoTracks[v];
-      for (var c = 0; c < tr.clips.numItems; c++) {
-        if (String(tr.clips[c].nodeId || '') === clipNodeId) return tr.clips[c];
+    if (seq.videoTracks) {
+      for (var v = 0; v < seq.videoTracks.numTracks; v++) {
+        var tr = seq.videoTracks[v];
+        for (var c = 0; c < tr.clips.numItems; c++) {
+          if (String(tr.clips[c].nodeId || '') === clipNodeId) return tr.clips[c];
+        }
+      }
+    }
+    if (seq.audioTracks) {
+      for (var a = 0; a < seq.audioTracks.numTracks; a++) {
+        var atr = seq.audioTracks[a];
+        for (var ac = 0; ac < atr.clips.numItems; ac++) {
+          if (String(atr.clips[ac].nodeId || '') === clipNodeId) return atr.clips[ac];
+        }
       }
     }
   }
-  return sel.length > 0 ? sel[0] : null;
+  if (!sel || sel.length === 0) return null;
+  // Prefer a selected clip that actually has animated keyframes (handles linked Video+Audio selections)
+  for (var sIdx = 0; sIdx < sel.length; sIdx++) {
+    if (clipHasAnimatedKeys(sel[sIdx])) return sel[sIdx];
+  }
+  for (var vIdx = 0; vIdx < sel.length; vIdx++) {
+    if (String(sel[vIdx].mediaType || '').toLowerCase() !== 'audio') return sel[vIdx];
+  }
+  return sel[0];
 }
 
 function getInterpSafe(prop: any, keyTime: any): number {
@@ -89,65 +143,71 @@ export function getAnimatedPropertiesAction(): Record<string, unknown> {
   }
 
   var propsOut: Record<string, unknown>[] = [];
-  for (var c = 0; c < clip.components.numItems; c++) {
+  for (var c = 0; c < curvesColLen(clip.components); c++) {
     var comp = clip.components[c];
     if (!comp || !comp.properties) continue;
     var compName = String(comp.displayName || comp.matchName || 'Component ' + c);
 
-    for (var p = 0; p < comp.properties.length; p++) {
-      var prop = comp.properties[p];
-      if (!prop || !prop.isTimeVarying || !prop.getKeys) continue;
-      if (!prop.isTimeVarying()) continue;
-      var rawKeys = prop.getKeys();
-      if (!rawKeys || rawKeys.length < 2) continue;
+    for (var p = 0; p < curvesColLen(comp.properties); p++) {
+      try {
+        var prop = comp.properties[p];
+        if (!prop || !prop.isTimeVarying || !prop.getKeys) continue;
+        if (!prop.isTimeVarying()) continue;
+        var rawKeys = prop.getKeys();
+        if (!rawKeys || rawKeys.length < 2) continue;
 
-      var keys: Record<string, unknown>[] = [];
-      var readable = true;
-      for (var k = 0; k < rawKeys.length; k++) {
-        var kt = rawKeys[k];
-        var val: unknown;
-        try {
-          val = prop.getValueAtKey(kt);
-        } catch (e) {
-          readable = false;
-          break;
+        var keys: Record<string, unknown>[] = [];
+        var readable = true;
+        for (var k = 0; k < rawKeys.length; k++) {
+          var kt = rawKeys[k];
+          var val: unknown;
+          try {
+            val = prop.getValueAtKey ? prop.getValueAtKey(kt) : prop.getValueAtTime(kt);
+          } catch (eVal) {
+            try {
+              val = prop.getValueAtTime(kt);
+            } catch (eVal2) {
+              readable = false;
+              break;
+            }
+          }
+          var tNum = Number(kt.ticks);
+          keys.push({
+            ticks: String(kt.ticks),
+            ticksNum: tNum,
+            seconds: Number(kt.seconds),
+            timecode: ticksToTc(tNum, timing.fps),
+            value: normalizeKeyValue(val),
+            interp: getInterpSafe(prop, kt),
+          });
         }
-        var tNum = Number(kt.ticks);
-        keys.push({
-          ticks: String(kt.ticks),
-          ticksNum: tNum,
-          seconds: Number(kt.seconds),
-          timecode: ticksToTc(tNum, timing.fps),
-          value: val,
-          interp: getInterpSafe(prop, kt),
+        if (!readable || keys.length < 2) continue;
+
+        keys.sort(function (a, b) {
+          return (a.ticksNum as number) - (b.ticksNum as number);
         });
-      }
-      if (!readable || keys.length < 2) continue;
 
-      keys.sort(function (a, b) {
-        return (a.ticksNum as number) - (b.ticksNum as number);
-      });
+        var segments: Record<string, unknown>[] = [];
+        for (var s = 0; s < keys.length - 1; s++) {
+          segments.push({
+            index: s,
+            startTicks: keys[s].ticks,
+            endTicks: keys[s + 1].ticks,
+            startTimecode: keys[s].timecode,
+            endTimecode: keys[s + 1].timecode,
+          });
+        }
 
-      var segments: Record<string, unknown>[] = [];
-      for (var s = 0; s < keys.length - 1; s++) {
-        segments.push({
-          index: s,
-          startTicks: keys[s].ticks,
-          endTicks: keys[s + 1].ticks,
-          startTimecode: keys[s].timecode,
-          endTimecode: keys[s + 1].timecode,
+        propsOut.push({
+          componentIndex: c,
+          componentName: compName,
+          paramIndex: p,
+          displayName: String(prop.displayName || 'Param ' + p),
+          keyCount: keys.length,
+          keys: keys,
+          segments: segments,
         });
-      }
-
-      propsOut.push({
-        componentIndex: c,
-        componentName: compName,
-        paramIndex: p,
-        displayName: String(prop.displayName || 'Param ' + p),
-        keyCount: keys.length,
-        keys: keys,
-        segments: segments,
-      });
+      } catch (ePropRead) {}
     }
   }
 
@@ -197,7 +257,7 @@ export function applyBakedCurveAction(opts: {
     if (kt >= minT && kt <= maxT) {
       originalKeys.push({
         ticks: String(k.ticks),
-        value: prop.getValueAtKey(k),
+        value: normalizeKeyValue(prop.getValueAtKey(k)),
         interp: getInterpSafe(prop, k),
       });
       if (kt > innerMin && kt < innerMax) {

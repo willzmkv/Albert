@@ -77,7 +77,13 @@ function onProjectChanged(): void {
   dispatchCepEvent('com.albert.selectionChanged', {});
 }
 
-export var ALBERT_HOST_VERSION = '2026-12-03-v5';
+export var ALBERT_HOST_VERSION = '2026-12-03-v6';
+
+function enableQeIfPresent(): void {
+  try {
+    if (app && typeof app.enableQE === 'function') app.enableQE();
+  } catch (e) {}
+}
 
 export function initializeHost(): { ok: boolean; hostVersion: string } {
   try {
@@ -123,11 +129,13 @@ $.albert = {
     return dropBricksMogrtAction(opts);
   }),
   undo: wrapCall(function () {
-    if (qe && qe.project && qe.project.undo) qe.project.undo();
+    enableQeIfPresent();
+    if (typeof qe !== 'undefined' && qe && qe.project && qe.project.undo) qe.project.undo();
     return { ok: true };
   }),
   redo: wrapCall(function () {
-    if (qe && qe.project && qe.project.redo) qe.project.redo();
+    enableQeIfPresent();
+    if (typeof qe !== 'undefined' && qe && qe.project && qe.project.redo) qe.project.redo();
     return { ok: true };
   }),
   getAnimatedProperties: wrapCall(function () {

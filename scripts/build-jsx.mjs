@@ -17,6 +17,33 @@ const moduleNames = [
   'index',
 ];
 
+function stripTrailingCommasEs3(code) {
+  let current = code;
+  for (let pass = 0; pass < 16; pass++) {
+    const sf = ts.createSourceFile('bundle.jsx', current, ts.ScriptTarget.ES3, true);
+    const commaPositions = [];
+    function visit(node) {
+      if (ts.isObjectLiteralExpression(node) && node.properties.hasTrailingComma) {
+        let p = node.properties.end - 1;
+        while (p >= 0 && /\s/.test(current[p])) p--;
+        if (current[p] === ',') commaPositions.push(p);
+      } else if (ts.isArrayLiteralExpression(node) && node.elements.hasTrailingComma) {
+        let p = node.elements.end - 1;
+        while (p >= 0 && /\s/.test(current[p])) p--;
+        if (current[p] === ',') commaPositions.push(p);
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(sf);
+    if (commaPositions.length === 0) return current;
+    const uniqueSorted = [...new Set(commaPositions)].sort((a, b) => b - a);
+    for (const pos of uniqueSorted) {
+      current = current.slice(0, pos) + current.slice(pos + 1);
+    }
+  }
+  return current;
+}
+
 function compileModule(name) {
   const filePath = path.join(jsxSrcDir, `${name}.ts`);
   const source = fs.readFileSync(filePath, 'utf8');
@@ -44,10 +71,11 @@ function compileModule(name) {
 const chunks = [];
 chunks.push('(function () {');
 chunks.push('  var __modules__ = {');
-for (const mod of moduleNames) {
+moduleNames.forEach((mod, i) => {
   const compiled = compileModule(mod);
-  chunks.push(`    "./${mod}": function(exports, require, module) {\n${compiled}\n    },`);
-}
+  const sep = i < moduleNames.length - 1 ? ',' : '';
+  chunks.push(`    "./${mod}": function(exports, require, module) {\n${compiled}\n    }${sep}`);
+});
 chunks.push('  };');
 chunks.push('  var __cache__ = {};');
 chunks.push('  function __require__(id) {');
@@ -60,6 +88,26 @@ chunks.push('  }');
 chunks.push('  __require__("./index");');
 chunks.push('})();');
 
+const rawBundle = chunks.join('\n');
+const finalBundle = stripTrailingCommasEs3(rawBundle);
+
+// Assert zero remaining trailing commas via AST
+const verifySf = ts.createSourceFile('albert-ppro.jsx', finalBundle, ts.ScriptTarget.ES3, true);
+let remainingCommas = 0;
+function checkNode(node) {
+  if (
+    (ts.isObjectLiteralExpression(node) && node.properties.hasTrailingComma) ||
+    (ts.isArrayLiteralExpression(node) && node.elements.hasTrailingComma)
+  ) {
+    remainingCommas++;
+  }
+  ts.forEachChild(node, checkNode);
+}
+checkNode(verifySf);
+if (remainingCommas > 0) {
+  throw new Error(`ES3 build failed: ${remainingCommas} trailing commas remain in bundle.`);
+}
+
 fs.mkdirSync(path.dirname(outFile), { recursive: true });
-fs.writeFileSync(outFile, chunks.join('\n'), 'utf8');
+fs.writeFileSync(outFile, finalBundle, 'utf8');
 console.log(`Built ES3 ExtendScript bundle: ${outFile}`);

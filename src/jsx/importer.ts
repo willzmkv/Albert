@@ -26,9 +26,23 @@ function collectTrackIntervals(tracksObj: any): ClipInterval[][] {
   return result;
 }
 
+function colLen(col: any): number {
+  if (!col) return 0;
+  if (typeof col.numItems === 'number') return col.numItems;
+  if (typeof col.length === 'number') return col.length;
+  return 0;
+}
+
+function enableQeSafe(): void {
+  try {
+    if (app && typeof app.enableQE === 'function') app.enableQE();
+  } catch (e) {}
+}
+
 function ensureTracks(sequence: any, vNeeded: number, aNeeded: number): void {
   if (vNeeded <= 0 && aNeeded <= 0) return;
-  var qeSeq = qe.project.getActiveSequence();
+  enableQeSafe();
+  var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
   if (!qeSeq) throw new Error('Active QE sequence unavailable');
   qeSeq.addTracks(vNeeded, sequence.videoTracks.numTracks, aNeeded, 1, sequence.audioTracks.numTracks, 0, 0);
 }
@@ -130,10 +144,13 @@ export function insertMogrtAction(opts: {
     try {
       clip = seq.importMGT(opts.mogrtPath, startTime.ticks, free.videoTrackIndex, tempAIdx);
     } finally {
-      var qeSeq = qe.project.getActiveSequence();
-      if (qeSeq && qeSeq.removeAudioTrack) {
-        qeSeq.removeAudioTrack(tempAIdx);
-      }
+      try {
+        enableQeSafe();
+        var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
+        if (qeSeq && qeSeq.removeAudioTrack) {
+          qeSeq.removeAudioTrack(tempAIdx);
+        }
+      } catch (eRem) {}
     }
   }
 
@@ -181,21 +198,23 @@ export function replaceSelectedMogrtAction(opts: {
   var savedTexts: Record<string, string> = {};
   var savedColors: Record<string, number[]> = {};
   var mgt = target.getMGTComponent();
-  for (var p = 0; p < mgt.properties.length; p++) {
-    var prop = mgt.properties[p];
-    if (opts.keepColors && isColorProp(prop)) {
-      savedColors[prop.displayName] = prop.getColorValue();
-    } else if (opts.keepTexts) {
-      var rawVal = prop.getValue();
-      if (isTextJsonString(rawVal)) {
-        savedTexts[prop.displayName] = rawVal;
+  for (var p = 0; p < colLen(mgt.properties); p++) {
+    try {
+      var prop = mgt.properties[p];
+      if (opts.keepColors && isColorProp(prop)) {
+        savedColors[prop.displayName] = prop.getColorValue();
+      } else if (opts.keepTexts) {
+        var rawVal = prop.getValue();
+        if (isTextJsonString(rawVal)) {
+          savedTexts[prop.displayName] = rawVal;
+        }
       }
-    }
+    } catch (eProp) {}
   }
 
   var savedMotionScale: number | null = null;
   if (opts.keepTransform && target.components) {
-    for (var cm = 0; cm < target.components.numItems; cm++) {
+    for (var cm = 0; cm < colLen(target.components); cm++) {
       if (target.components[cm].matchName === 'AE.ADBE Motion') {
         savedMotionScale = target.components[cm].properties[1].getValue();
       }
@@ -216,22 +235,27 @@ export function replaceSelectedMogrtAction(opts: {
     try {
       newClip = seq.importMGT(opts.mogrtPath, startTicks, targetTrack, tempA);
     } finally {
-      var qeSeq = qe.project.getActiveSequence();
-      if (qeSeq && qeSeq.removeAudioTrack) qeSeq.removeAudioTrack(tempA);
+      try {
+        enableQeSafe();
+        var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
+        if (qeSeq && qeSeq.removeAudioTrack) qeSeq.removeAudioTrack(tempA);
+      } catch (eRem2) {}
     }
   }
 
   if (!newClip) throw new Error('Falha ao importar MOGRT substituto');
   var newMgt = newClip.getMGTComponent();
   if (newMgt) {
-    for (var np = 0; np < newMgt.properties.length; np++) {
-      var nProp = newMgt.properties[np];
-      if (opts.keepColors && savedColors[nProp.displayName] && isColorProp(nProp)) {
-        var cArr = savedColors[nProp.displayName];
-        nProp.setColorValue(1, cArr[1], cArr[2], cArr[3], true);
-      } else if (opts.keepTexts && savedTexts[nProp.displayName]) {
-        nProp.setValue(savedTexts[nProp.displayName], true);
-      }
+    for (var np = 0; np < colLen(newMgt.properties); np++) {
+      try {
+        var nProp = newMgt.properties[np];
+        if (opts.keepColors && savedColors[nProp.displayName] && isColorProp(nProp)) {
+          var cArr = savedColors[nProp.displayName];
+          nProp.setColorValue(1, cArr[1], cArr[2], cArr[3], true);
+        } else if (opts.keepTexts && savedTexts[nProp.displayName]) {
+          nProp.setValue(savedTexts[nProp.displayName], true);
+        }
+      } catch (eRestore) {}
     }
   }
 
@@ -278,6 +302,44 @@ export function insertMediaAction(opts: {
   return { ok: true };
 }
 
+function safeClipMediaPath(clip: any): string {
+  try {
+    if (clip && clip.projectItem && typeof clip.projectItem.getMediaPath === 'function') {
+      return String(clip.projectItem.getMediaPath() || '');
+    }
+  } catch (e) {}
+  return '';
+}
+
+function findBricksClips(seq: any): Array<{ clip: any; trackIndex: number; startTicks: string; isAudio: boolean }> {
+  var hits: Array<{ clip: any; trackIndex: number; startTicks: string; isAudio: boolean }> = [];
+  if (seq.videoTracks) {
+    for (var v = 0; v < seq.videoTracks.numTracks; v++) {
+      var vTr = seq.videoTracks[v];
+      for (var vc = 0; vc < vTr.clips.numItems; vc++) {
+        var vClip = vTr.clips[vc];
+        var mPath = safeClipMediaPath(vClip);
+        if (/\.albertbricks$/i.test(mPath) || /\.albertbricks$/i.test(String(vClip.name || ''))) {
+          hits.push({ clip: vClip, trackIndex: v, startTicks: String(vClip.start.ticks), isAudio: false });
+        }
+      }
+    }
+  }
+  if (seq.audioTracks) {
+    for (var a = 0; a < seq.audioTracks.numTracks; a++) {
+      var aTr = seq.audioTracks[a];
+      for (var ac = 0; ac < aTr.clips.numItems; ac++) {
+        var aClip = aTr.clips[ac];
+        var aPath = safeClipMediaPath(aClip);
+        if (/\.albertbricks$/i.test(aPath) || /\.albertbricks$/i.test(String(aClip.name || ''))) {
+          hits.push({ clip: aClip, trackIndex: a, startTicks: String(aClip.start.ticks), isAudio: true });
+        }
+      }
+    }
+  }
+  return hits;
+}
+
 export function dropBricksMogrtAction(opts: {
   mogrtPath: string;
   withAudio?: boolean;
@@ -285,49 +347,70 @@ export function dropBricksMogrtAction(opts: {
   var seq = app.project ? app.project.activeSequence : null;
   if (!seq) return { ok: false };
 
-  var foundStartTicks: string | null = null;
+  var hits = findBricksClips(seq);
+  if (hits.length === 0) {
+    return { ok: false };
+  }
+
+  var foundStartTicks: string = hits[0].startTicks;
   var foundVTrack = 0;
   var foundATrack = 0;
-
-  for (var v = 0; v < seq.videoTracks.numTracks; v++) {
-    var vTr = seq.videoTracks[v];
-    for (var vc = 0; vc < vTr.clips.numItems; vc++) {
-      var vClip = vTr.clips[vc];
-      if (vClip.projectItem && /\.albertbricks$/i.test(vClip.projectItem.getMediaPath())) {
-        foundStartTicks = vClip.start.ticks;
-        foundVTrack = v;
-        break;
-      }
+  for (var h = 0; h < hits.length; h++) {
+    if (!hits[h].isAudio) {
+      foundVTrack = hits[h].trackIndex;
+      foundStartTicks = hits[h].startTicks;
+    } else {
+      foundATrack = hits[h].trackIndex;
     }
-    if (foundStartTicks !== null) break;
-  }
-
-  for (var a = 0; a < seq.audioTracks.numTracks; a++) {
-    var aTr = seq.audioTracks[a];
-    for (var ac = 0; ac < aTr.clips.numItems; ac++) {
-      var aClip = aTr.clips[ac];
-      if (aClip.projectItem && /\.albertbricks$/i.test(aClip.projectItem.getMediaPath())) {
-        foundATrack = a;
-        if (foundStartTicks === null) foundStartTicks = aClip.start.ticks;
-        break;
-      }
-    }
-  }
-
-  if (foundStartTicks === null) {
-    return { ok: false };
   }
 
   var prevVCount = seq.videoTracks.numTracks;
   var prevACount = seq.audioTracks.numTracks;
-  qe.project.undo();
+  enableQeSafe();
+  try {
+    if (typeof qe !== 'undefined' && qe && qe.project && qe.project.undo) {
+      qe.project.undo();
+    }
+  } catch (eUndo) {}
+
+  // Ensure no leftover .albertbricks placeholder remains if undo didn't clear it
+  var leftover = findBricksClips(seq);
+  for (var lf = leftover.length - 1; lf >= 0; lf--) {
+    try {
+      if (leftover[lf].clip && leftover[lf].clip.remove) {
+        leftover[lf].clip.remove(false, false);
+      }
+    } catch (eRemClip) {}
+  }
 
   var lostV = Math.max(0, prevVCount - seq.videoTracks.numTracks);
   var lostA = Math.max(0, prevACount - seq.audioTracks.numTracks);
-  ensureTracks(seq, lostV, lostA);
+  if (lostV > 0 || lostA > 0) {
+    try {
+      ensureTracks(seq, lostV, lostA);
+    } catch (eTrk) {}
+  }
 
-  var clip = seq.importMGT(opts.mogrtPath, foundStartTicks, foundVTrack, foundATrack);
+  var clip: any = null;
+  if (opts.withAudio !== false) {
+    clip = seq.importMGT(opts.mogrtPath, foundStartTicks, foundVTrack, foundATrack);
+  } else {
+    var tempAIdx = seq.audioTracks.numTracks;
+    try {
+      ensureTracks(seq, 0, 1);
+      clip = seq.importMGT(opts.mogrtPath, foundStartTicks, foundVTrack, tempAIdx);
+    } catch (eImp) {
+      clip = seq.importMGT(opts.mogrtPath, foundStartTicks, foundVTrack, foundATrack);
+    }
+    try {
+      var qeSeq2 = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
+      if (qeSeq2 && qeSeq2.removeAudioTrack) qeSeq2.removeAudioTrack(tempAIdx);
+    } catch (eCleanA) {}
+  }
   if (!clip) throw new Error('Falha ao substituir .albertbricks por MOGRT');
   fixMogrtScale(clip);
+  try {
+    seq.setSelection([clip]);
+  } catch (eSel) {}
   return { ok: true };
 }

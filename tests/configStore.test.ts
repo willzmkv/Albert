@@ -119,4 +119,29 @@ describe('ConfigStore', () => {
     expect(store.findDefinition('cap-1')).toMatchObject({ capsuleName: 'Test Title' });
     expect(store.findDefinitionByName('Test Title')).toMatchObject({ capsuleId: 'cap-1' });
   });
+
+  it('persists expanded folder tree state across reloads', () => {
+    const dataDir = path.join(tmpDir, 'data');
+    const store = new ConfigStore({
+      dataDir,
+      defaultLibraryCandidates: [],
+    });
+
+    expect(store.getExpandedFolders()).toEqual({});
+    store.saveExpandedFolders({
+      'lib-1::': true,
+      'lib-1::MOGRT': false,
+      'lib-1::MOGRT/Titles': true,
+    });
+
+    const reloaded = new ConfigStore({
+      dataDir,
+      defaultLibraryCandidates: [],
+    });
+    expect(reloaded.getExpandedFolders()).toEqual({
+      'lib-1::': true,
+      'lib-1::MOGRT': false,
+      'lib-1::MOGRT/Titles': true,
+    });
+  });
 });

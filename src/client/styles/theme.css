@@ -723,6 +723,7 @@ textarea {
 
 .curves-min-stage {
   width: 100%;
+  padding: 4px;
   background: var(--bg-input);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);

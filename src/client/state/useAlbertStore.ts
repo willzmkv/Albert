@@ -64,6 +64,7 @@ interface AlbertStoreState {
   fonts: string[];
 
   selectedFolderPath: string | null;
+  expandedFolders: Record<string, boolean>;
   searchQuery: string;
   kindFilter: MediaKind | 'all';
   favoritesOnly: boolean;
@@ -90,6 +91,7 @@ interface AlbertStoreState {
   refreshLibraries: () => Promise<void>;
   setActiveTab: (tab: ActiveTab) => void;
   setSelectedFolder: (folderPath: string | null) => void;
+  setFolderExpanded: (folderPath: string, expanded: boolean) => void;
   setSearchQuery: (q: string) => void;
   setKindFilter: (kind: MediaKind | 'all') => void;
   setFavoritesOnly: (val: boolean) => void;
@@ -240,6 +242,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   fonts: [],
 
   selectedFolderPath: null,
+  expandedFolders: {},
   searchQuery: '',
   kindFilter: 'all',
   favoritesOnly: false,
@@ -286,6 +289,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       ];
       const premiereEffectPresets = loadAllPremierePresets(extraPrfpsets);
       const favoriteEffects = new Set(backend.cfg.getFavoriteEffects());
+      const expandedFolders = backend.cfg.getExpandedFolders();
 
       const cachedItems = cachedIndex?.items ?? [];
       const cachedTree = cachedIndex?.tree ?? [];
@@ -316,6 +320,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         albertEffectPresets,
         premiereEffectPresets,
         favoriteEffects,
+        expandedFolders,
         statusMessage:
           cachedItems.length > 0 ? `${cachedItems.length} itens (atualizando...)` : 'Indexando pastas...',
       });
@@ -429,6 +434,14 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       selectedFolderPath,
       filteredItems: recomputeFiltered({ ...s, selectedFolderPath }),
     })),
+
+  setFolderExpanded: (folderPath, expanded) =>
+    set((s) => {
+      const next = { ...s.expandedFolders, [folderPath]: expanded };
+      const backend = getBackend();
+      if (backend) backend.cfg.saveExpandedFolders(next);
+      return { expandedFolders: next };
+    }),
 
   setSearchQuery: (searchQuery) =>
     set((s) => ({

@@ -80,8 +80,15 @@ function findDomClipWithTrack(seq: any, clipNodeId?: string): {
   try {
     var sel = seq.getSelection ? seq.getSelection() : [];
     if (!targetId && sel.length > 0) {
-      targetId = String(sel[0].nodeId || '');
+      // Prefer video track item if both linked video + audio are selected
       firstSelected = sel[0];
+      for (var s = 0; s < sel.length; s++) {
+        if (String(sel[s].mediaType || '').toLowerCase() !== 'audio') {
+          firstSelected = sel[s];
+          break;
+        }
+      }
+      targetId = String(firstSelected.nodeId || '');
     }
   } catch (e) {}
 
@@ -191,7 +198,7 @@ function resolveQeEffect(
   instanceName?: string,
 ): any {
   var getterName = mediaType === 'audio' ? 'getAudioEffectByName' : 'getVideoEffectByName';
-  if (!qe || !qe.project || typeof qe.project[getterName] !== 'function') return null;
+  if (typeof qe === 'undefined' || !qe || !qe.project || typeof qe.project[getterName] !== 'function') return null;
 
   var candidates: string[] = [];
   if (displayName) candidates.push(displayName);
@@ -276,7 +283,7 @@ function readParamSnapshot(prop: any, paramIndex: number): Record<string, unknow
 
 export function getInstalledEffectsAction(): Record<string, unknown> {
   ensureQeReady();
-  var proj = qe && qe.project ? qe.project : null;
+  var proj = typeof qe !== 'undefined' && qe && qe.project ? qe.project : null;
   if (!proj) {
     return {
       videoEffects: [],
@@ -286,10 +293,22 @@ export function getInstalledEffectsAction(): Record<string, unknown> {
     };
   }
 
-  var ve = proj.getVideoEffectList ? toStringList(proj.getVideoEffectList()) : [];
-  var ae = proj.getAudioEffectList ? toStringList(proj.getAudioEffectList()) : [];
-  var vt = proj.getVideoTransitionList ? toStringList(proj.getVideoTransitionList()) : [];
-  var at = proj.getAudioTransitionList ? toStringList(proj.getAudioTransitionList()) : [];
+  var ve: string[] = [];
+  var ae: string[] = [];
+  var vt: string[] = [];
+  var at: string[] = [];
+  try {
+    if (proj.getVideoEffectList) ve = toStringList(proj.getVideoEffectList());
+  } catch (e1) {}
+  try {
+    if (proj.getAudioEffectList) ae = toStringList(proj.getAudioEffectList());
+  } catch (e2) {}
+  try {
+    if (proj.getVideoTransitionList) vt = toStringList(proj.getVideoTransitionList());
+  } catch (e3) {}
+  try {
+    if (proj.getAudioTransitionList) at = toStringList(proj.getAudioTransitionList());
+  } catch (e4) {}
 
   ve.sort();
   ae.sort();
@@ -378,8 +397,8 @@ export function applyInstalledEffectAction(opts: {
 }): { appliedCount: number } {
   ensureQeReady();
   var seq = app.project ? app.project.activeSequence : null;
-  var qeSeq = qe && qe.project ? qe.project.getActiveSequence() : null;
-  if (!seq || !qeSeq) throw new Error('Nenhuma sequência ativa no Premiere Pro.');
+  var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
+  if (!seq || !qeSeq) throw new Error('Nenhuma sequencia ativa no Premiere Pro.');
 
   var wantMedia: 'video' | 'audio' =
     opts.effectKind === 'audioEffect' || opts.effectKind === 'audioTransition' ? 'audio' : 'video';
@@ -638,8 +657,8 @@ export function applyEffectStackPresetAction(opts: {
 } {
   ensureQeReady();
   var seq = app.project ? app.project.activeSequence : null;
-  var qeSeq = qe && qe.project ? qe.project.getActiveSequence() : null;
-  if (!seq || !qeSeq) throw new Error('Nenhuma sequência ativa.');
+  var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
+  if (!seq || !qeSeq) throw new Error('Nenhuma sequencia ativa.');
 
   var clips = getAllSelectedClipMatches(seq, 'any');
   if (clips.length === 0) {

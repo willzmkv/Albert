@@ -47,29 +47,32 @@ export function filePathToUrl(filePath: string): string {
   return encodeURI(`file://${normalized}`).replace(/#/g, '%23');
 }
 
-const EXPECTED_HOST_VERSION = '2026-12-03-v5';
-let jsxReloadPromise: Promise<boolean> | null = null;
+const EXPECTED_HOST_VERSION = '2026-12-03-v6';
+let jsxReloadPromise: Promise<string | null> | null = null;
 
-async function forceReloadHostJsx(): Promise<boolean> {
-  if (jsxReloadPromise) return jsxReloadPromise;
-  jsxReloadPromise = (async () => {
-    const cep = getCep();
-    if (!cep?.getSystemPath || !isNodeAvailable()) return false;
-    const path = getNodeModule('path');
-    const rawExtDir = cep.getSystemPath('extension');
-    const extDir = rawExtDir.replace(/^file:\/\/\//i, '').replace(/^\/([A-Za-z]:)/, '$1');
-    const jsxFile = path.join(extDir, 'jsx', 'albert-ppro.jsx').replace(/\\/g, '/');
+async function forceReloadHostJsx(): Promise<{ ok: boolean; error?: string }> {
+  if (!jsxReloadPromise) {
+    jsxReloadPromise = (async (): Promise<string | null> => {
+      const cep = getCep();
+      if (!cep?.getSystemPath || !isNodeAvailable()) return 'CEP runtime indisponível';
+      const path = getNodeModule('path');
+      const rawExtDir = cep.getSystemPath('extension');
+      const extDir = rawExtDir.replace(/^file:\/\/\//i, '').replace(/^\/([A-Za-z]:)/, '$1');
+      const jsxFile = path.join(extDir, 'jsx', 'albert-ppro.jsx').replace(/\\/g, '/');
 
-    const evalOk = await new Promise<boolean>((resolve) => {
-      cep.evalScript(`$.evalFile(${JSON.stringify(jsxFile)})`, (res) => {
-        resolve(res !== 'EvalScript error.');
+      const diagScript = `try { var __f = new File(${JSON.stringify(jsxFile)}); if (!__f.exists) { "ERR:Missing " + __f.fsName; } else { $.evalFile(__f); typeof($.albert) === "object" ? "OK" : "ERR:albert undefined after evalFile"; } } catch (__e) { "ERR:L" + (__e.line || "?") + " " + __e.toString(); }`;
+      return await new Promise<string | null>((resolve) => {
+        cep.evalScript(diagScript, (res) => {
+          if (res === 'OK') resolve(null);
+          else resolve(res || 'EvalScript error loading albert-ppro.jsx');
+        });
       });
+    })().finally(() => {
+      jsxReloadPromise = null;
     });
-    return evalOk;
-  })().finally(() => {
-    jsxReloadPromise = null;
-  });
-  return jsxReloadPromise;
+  }
+  const err = await jsxReloadPromise;
+  return err ? { ok: false, error: err } : { ok: true };
 }
 
 function evalJsxOnce<T = unknown>(method: string, params?: unknown): Promise<{ raw: string; value?: T; evalError?: boolean }> {
@@ -106,9 +109,9 @@ export async function callJsx<T = unknown>(method: string, params?: unknown): Pr
     return first.value as T;
   }
 
-  // Host script stale or missing (e.g. Premiere kept an older engine instance in memory): reload JSX once & retry
-  const reloaded = await forceReloadHostJsx();
-  if (reloaded) {
+  // Host script stale or missing: reload JSX once with exact error reporting & retry
+  const reload = await forceReloadHostJsx();
+  if (reload.ok) {
     if (method !== 'initialize') {
       await evalJsxOnce('initialize');
     }
@@ -117,7 +120,11 @@ export async function callJsx<T = unknown>(method: string, params?: unknown): Pr
       return second.value as T;
     }
   }
-  throw new Error(`ExtendScript error em $.albert.${method}`);
+  throw new Error(
+    reload.error
+      ? `ExtendScript error em $.albert.${method} (${reload.error})`
+      : `ExtendScript error em $.albert.${method}`,
+  );
 }
 
 export async function ensureHostInitialized(): Promise<void> {
@@ -125,14 +132,14 @@ export async function ensureHostInitialized(): Promise<void> {
   try {
     const info = await evalJsxOnce<{ ok: boolean; hostVersion?: string }>('initialize');
     if (info.evalError || !info.value || info.value.hostVersion !== EXPECTED_HOST_VERSION) {
-      const reloaded = await forceReloadHostJsx();
-      if (reloaded) {
+      const reload = await forceReloadHostJsx();
+      if (reload.ok) {
         await callJsx('initialize');
       }
     }
   } catch {
-    const reloaded = await forceReloadHostJsx();
-    if (reloaded) {
+    const reload = await forceReloadHostJsx();
+    if (reload.ok) {
       await callJsx('initialize');
     }
   }

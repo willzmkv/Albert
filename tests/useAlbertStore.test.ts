@@ -330,4 +330,20 @@ describe('useAlbertStore curves integration', () => {
     applyStackSpy.mockRestore();
     nodeAvailSpy.mockRestore();
   });
+
+  it('persists expanded/collapsed library folder state in store across tab switches', () => {
+    const nodeAvailSpy = vi.spyOn(fsBridge, 'isNodeAvailable').mockReturnValue(false);
+
+    useAlbertStore.setState({ expandedFolders: { 'lib-1::': true } });
+    useAlbertStore.getState().setFolderExpanded('lib-1::MOGRT', false);
+    useAlbertStore.getState().setActiveTab('effects');
+    useAlbertStore.getState().setActiveTab('browse');
+
+    expect(useAlbertStore.getState().expandedFolders).toEqual({
+      'lib-1::': true,
+      'lib-1::MOGRT': false,
+    });
+
+    nodeAvailSpy.mockRestore();
+  });
 });

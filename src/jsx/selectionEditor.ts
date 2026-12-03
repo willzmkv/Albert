@@ -10,6 +10,13 @@ import {
 declare var app: any;
 declare var Time: any;
 
+function getPropCount(col: any): number {
+  if (!col) return 0;
+  if (typeof col.numItems === 'number') return col.numItems;
+  if (typeof col.length === 'number') return col.length;
+  return 0;
+}
+
 function checkIsColor(prop: any): boolean {
   try {
     if (typeof prop.getValue() !== 'number') return false;
@@ -78,21 +85,23 @@ export function getSelectionStateAction(): Record<string, unknown> {
 
     var loc = findClipLocation(seq, clip.nodeId);
     var params: Record<string, unknown>[] = [];
-    for (var p = 0; p < mgt.properties.length; p++) {
-      var prop = mgt.properties[p];
-      var isCol = checkIsColor(prop);
-      var val = isCol ? null : prop.getValue();
-      var colVal = isCol ? prop.getColorValue() : null;
-      var isTxt = !isCol && checkIsTextJson(val);
+    for (var p = 0; p < getPropCount(mgt.properties); p++) {
+      try {
+        var prop = mgt.properties[p];
+        var isCol = checkIsColor(prop);
+        var val = isCol ? null : prop.getValue();
+        var colVal = isCol ? prop.getColorValue() : null;
+        var isTxt = !isCol && checkIsTextJson(val);
 
-      params.push({
-        index: p,
-        displayName: String(prop.displayName || 'Param ' + p),
-        value: val,
-        colorValue: colVal,
-        isColor: isCol,
-        isTextJson: isTxt,
-      });
+        params.push({
+          index: p,
+          displayName: String(prop.displayName || 'Param ' + p),
+          value: val,
+          colorValue: colVal,
+          isColor: isCol,
+          isTextJson: isTxt,
+        });
+      } catch (eParam) {}
     }
 
     var mediaPath = '';
@@ -166,7 +175,7 @@ export function setPropertyValueAction(opts: {
     var mgt = clip.getMGTComponent();
     var prop = mgt.properties[opts.paramIndex];
     if (!prop && opts.paramName) {
-      for (var p = 0; p < mgt.properties.length; p++) {
+      for (var p = 0; p < getPropCount(mgt.properties); p++) {
         if (mgt.properties[p].displayName === opts.paramName) {
           prop = mgt.properties[p];
           break;
@@ -218,19 +227,21 @@ export function applyPresetAction(opts: {
   var clips = getTargetMgtClips(seq);
   for (var i = 0; i < clips.length; i++) {
     var mgt = clips[i].getMGTComponent();
-    for (var p = 0; p < mgt.properties.length; p++) {
-      var prop = mgt.properties[p];
-      var name = String(prop.displayName || '');
-      if (!(name in opts.valuesByParamName)) continue;
-      var val = opts.valuesByParamName[name];
-      if (checkIsColor(prop) && Object.prototype.toString.call(val) === '[object Array]') {
-        var rgba = color01ToPremiere255(val as number[]);
-        prop.setColorValue(rgba[0], rgba[1], rgba[2], rgba[3], true);
-      } else if (checkIsTextJson(prop.getValue()) && val && typeof val === 'object') {
-        prop.setValue(encodeTextParamJson(String(prop.getValue()), val as TextPatch), true);
-      } else {
-        prop.setValue(val, true);
-      }
+    for (var p = 0; p < getPropCount(mgt.properties); p++) {
+      try {
+        var prop = mgt.properties[p];
+        var name = String(prop.displayName || '');
+        if (!(name in opts.valuesByParamName)) continue;
+        var val = opts.valuesByParamName[name];
+        if (checkIsColor(prop) && Object.prototype.toString.call(val) === '[object Array]') {
+          var rgba = color01ToPremiere255(val as number[]);
+          prop.setColorValue(rgba[0], rgba[1], rgba[2], rgba[3], true);
+        } else if (checkIsTextJson(prop.getValue()) && val && typeof val === 'object') {
+          prop.setValue(encodeTextParamJson(String(prop.getValue()), val as TextPatch), true);
+        } else {
+          prop.setValue(val, true);
+        }
+      } catch (ePre) {}
     }
   }
   return { ok: true };
@@ -245,13 +256,15 @@ export function applyPaletteAction(opts: { colors: number[][] }): { ok: boolean 
   for (var i = 0; i < clips.length; i++) {
     var mgt = clips[i].getMGTComponent();
     var colorIdx = 0;
-    for (var p = 0; p < mgt.properties.length; p++) {
-      var prop = mgt.properties[p];
-      if (!checkIsColor(prop)) continue;
-      var paletteColor = opts.colors[colorIdx % opts.colors.length];
-      var rgba = color01ToPremiere255(paletteColor);
-      prop.setColorValue(rgba[0], rgba[1], rgba[2], rgba[3], true);
-      colorIdx++;
+    for (var p = 0; p < getPropCount(mgt.properties); p++) {
+      try {
+        var prop = mgt.properties[p];
+        if (!checkIsColor(prop)) continue;
+        var paletteColor = opts.colors[colorIdx % opts.colors.length];
+        var rgba = color01ToPremiere255(paletteColor);
+        prop.setColorValue(rgba[0], rgba[1], rgba[2], rgba[3], true);
+        colorIdx++;
+      } catch (ePal) {}
     }
   }
   return { ok: true };

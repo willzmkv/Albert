@@ -9,8 +9,6 @@ import {
 } from '../../shared/curvesMath';
 import { useAlbertStore } from '../state/useAlbertStore';
 
-const Y_DOMAIN: [number, number] = [-0.55, 1.65];
-
 function clampY(y: number): number {
   return Math.max(-1.5, Math.min(2.2, Number.isFinite(y) ? y : 0));
 }
@@ -44,7 +42,7 @@ export const CurvesPanel: React.FC = () => {
   const [applying, setApplying] = useState<boolean>(false);
   const [showHelp, setShowHelp] = useState<boolean>(false);
 
-  const [canvasSize, setCanvasSize] = useState<{ w: number; h: number }>({ w: 280, h: 210 });
+  const [side, setSide] = useState<number>(240);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const previewDotRef = useRef<SVGCircleElement | null>(null);
@@ -54,20 +52,19 @@ export const CurvesPanel: React.FC = () => {
 
   const properties = animatedPropsState?.properties ?? [];
 
-  // Fluid adaptive sizing following both host CEP window width and height
+  // Keep the curve plot strictly square (1:1 aspect ratio) and proportional to available viewport
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
     const updateSize = () => {
       const rect = el.getBoundingClientRect();
       if (rect.width <= 0) return;
-      const w = Math.max(160, Math.floor(rect.width));
       const maxHByViewport =
         typeof window !== 'undefined' && window.innerHeight > 0
-          ? Math.round(window.innerHeight * 0.36)
-          : 280;
-      const h = Math.max(120, Math.min(280, maxHByViewport, Math.round(w * 0.72)));
-      setCanvasSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+          ? Math.round(window.innerHeight * 0.44)
+          : 300;
+      const next = Math.max(168, Math.min(340, Math.floor(rect.width - 8), maxHByViewport));
+      setSide((prev) => (prev === next ? prev : next));
     };
     updateSize();
     const obs = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateSize) : null;
@@ -113,27 +110,36 @@ export const CurvesPanel: React.FC = () => {
     }
   }, [activeProp, segmentIndex]);
 
+  // Dynamic Y domain: tight [-0.1, 1.1] normally so unit box fills the square; expands for overshoot!
+  const yDomain = useMemo<[number, number]>(() => {
+    const minY = Math.min(0, curve[1], curve[3]);
+    const maxY = Math.max(1, curve[1], curve[3]);
+    const lo = minY < -0.02 ? Math.max(-0.85, minY - 0.14) : -0.12;
+    const hi = maxY > 1.02 ? Math.min(1.85, maxY + 0.14) : 1.12;
+    return [lo, hi];
+  }, [curve]);
+
   const pad = useMemo(() => {
-    const narrow = canvasSize.w < 220;
+    const small = side < 210;
     return {
-      top: narrow ? 18 : 22,
-      right: narrow ? 22 : 28,
-      bottom: narrow ? 18 : 22,
-      left: narrow ? 14 : 18,
+      top: small ? 14 : 18,
+      right: small ? 22 : 26,
+      bottom: small ? 14 : 18,
+      left: small ? 14 : 16,
     };
-  }, [canvasSize.w]);
+  }, [side]);
 
   const scales = useMemo(() => {
     const xScale = d3
       .scaleLinear()
       .domain([0, 1])
-      .range([pad.left, canvasSize.w - pad.right]);
+      .range([pad.left, side - pad.right]);
     const yScale = d3
       .scaleLinear()
-      .domain(Y_DOMAIN)
-      .range([canvasSize.h - pad.bottom, pad.top]);
+      .domain(yDomain)
+      .range([side - pad.bottom, pad.top]);
     return { xScale, yScale };
-  }, [canvasSize, pad]);
+  }, [side, pad, yDomain]);
 
   const curvePathD = useMemo(() => {
     const [x1, y1, x2, y2] = curve;
@@ -268,7 +274,7 @@ export const CurvesPanel: React.FC = () => {
   const unitBottom = scales.yScale(0);
   const unitLeft = scales.xScale(0);
   const unitRight = scales.xScale(1);
-  const railX = canvasSize.w - Math.max(10, Math.round(pad.right * 0.42));
+  const railX = side - Math.max(9, Math.round(pad.right * 0.42));
 
   return (
     <div className="curves-min-root">
@@ -324,43 +330,47 @@ export const CurvesPanel: React.FC = () => {
       )}
 
       <div className="curves-min-scroll">
-        {/* Adaptive minimalist curve canvas */}
+        {/* Centered 1:1 square minimalist curve canvas */}
         <div ref={stageRef} className="curves-min-stage">
           <svg
             ref={svgRef}
-            width={canvasSize.w}
-            height={canvasSize.h}
-            viewBox={`0 0 ${canvasSize.w} ${canvasSize.h}`}
+            width={side}
+            height={side}
+            viewBox={`0 0 ${side} ${side}`}
             className="curves-svg"
           >
-            {/* Clean 0..1 reference box (overshoot allowed above & below) */}
+            {/* 0..1 square reference box */}
             <rect
               x={unitLeft}
               y={unitTop}
               width={Math.max(1, unitRight - unitLeft)}
               height={Math.max(1, unitBottom - unitTop)}
-              fill="rgba(255,255,255,0.018)"
-              stroke="rgba(255,255,255,0.09)"
+              fill="rgba(255,255,255,0.02)"
+              stroke="rgba(255,255,255,0.1)"
               strokeWidth={1}
             />
 
-            {/* Minimal crosshair at 0.5 */}
-            <line
-              x1={scales.xScale(0.5)}
-              y1={unitTop}
-              x2={scales.xScale(0.5)}
-              y2={unitBottom}
-              stroke="rgba(255,255,255,0.04)"
-            />
-            <line
-              x1={unitLeft}
-              y1={scales.yScale(0.5)}
-              x2={unitRight}
-              y2={scales.yScale(0.5)}
-              stroke="rgba(255,255,255,0.04)"
-            />
+            {/* Subtle 0.25/0.5/0.75 grid */}
+            {[0.25, 0.5, 0.75].map((tick) => (
+              <g key={tick}>
+                <line
+                  x1={scales.xScale(tick)}
+                  y1={unitTop}
+                  x2={scales.xScale(tick)}
+                  y2={unitBottom}
+                  stroke="rgba(255,255,255,0.045)"
+                />
+                <line
+                  x1={unitLeft}
+                  y1={scales.yScale(tick)}
+                  x2={unitRight}
+                  y2={scales.yScale(tick)}
+                  stroke="rgba(255,255,255,0.045)"
+                />
+              </g>
+            ))}
 
-            {/* Linear diagonal */}
+            {/* Linear reference */}
             <line
               x1={p0.x}
               y1={p0.y}
@@ -376,32 +386,32 @@ export const CurvesPanel: React.FC = () => {
               y1={p0.y}
               x2={c1.x}
               y2={c1.y}
-              stroke="rgba(245, 185, 66, 0.72)"
-              strokeWidth={1.25}
+              stroke="rgba(245, 185, 66, 0.75)"
+              strokeWidth={1.3}
             />
             <line
               x1={p1.x}
               y1={p1.y}
               x2={c2.x}
               y2={c2.y}
-              stroke="rgba(76, 201, 176, 0.72)"
-              strokeWidth={1.25}
+              stroke="rgba(76, 201, 176, 0.75)"
+              strokeWidth={1.3}
             />
 
-            {/* Bezier curve */}
+            {/* Smooth bezier curve */}
             <path
               d={curvePathD}
               fill="none"
               stroke="#3d8bff"
-              strokeWidth={2.2}
+              strokeWidth={2.3}
               strokeLinecap="round"
             />
 
-            {/* Endpoint dots */}
+            {/* Anchor endpoints */}
             <circle cx={p0.x} cy={p0.y} r={3} fill="#b8b8c2" />
             <circle cx={p1.x} cy={p1.y} r={3} fill="#b8b8c2" />
 
-            {/* Animated preview dot */}
+            {/* Moving live preview dot */}
             <circle
               ref={previewDotRef}
               cx={p0.x}
@@ -412,7 +422,7 @@ export const CurvesPanel: React.FC = () => {
               strokeWidth={1.6}
             />
 
-            {/* Integrated minimalist vertical motion rail inside the same adaptive SVG */}
+            {/* Minimalist integrated motion rail */}
             <line
               x1={railX}
               y1={unitTop}
@@ -424,7 +434,7 @@ export const CurvesPanel: React.FC = () => {
             />
             <circle ref={railDotRef} cx={railX} cy={p0.y} r={3.5} fill="#3d8bff" />
 
-            {/* Draggable bezier handles (allow y outside [0,1] for overshoot) */}
+            {/* Draggable bezier handles */}
             <circle
               className="curve-handle-1 curve-handle"
               cx={c1.x}
@@ -446,7 +456,7 @@ export const CurvesPanel: React.FC = () => {
           </svg>
         </div>
 
-        {/* Presets row (fluid wrap) */}
+        {/* Presets */}
         <div className="curves-min-presets">
           {Object.values(CURVE_PRESETS).map((preset) => (
             <button
@@ -485,7 +495,7 @@ export const CurvesPanel: React.FC = () => {
           ))}
         </div>
 
-        {/* Compact samples slider */}
+        {/* Samples slider */}
         <div className="curves-min-samples">
           <span className="prop-label">Samples</span>
           <input
@@ -499,14 +509,14 @@ export const CurvesPanel: React.FC = () => {
           <span className="curves-badge">{samples}</span>
         </div>
 
-        {/* Target Property + Segment + Apply/Reset */}
+        {/* Target animated property pills + segment scope + Apply/Reset */}
         {properties.length === 0 ? (
           <div className="curves-min-empty">
-            Selecione um clipe com 2+ keyframes na timeline e clique em{' '}
+            <span>Selecione um clipe com 2+ keyframes na timeline</span>
             <button
               type="button"
               className="btn-secondary"
-              style={{ padding: '2px 6px', fontSize: 10 }}
+              style={{ padding: '2px 8px', fontSize: 10 }}
               onClick={() => void refreshAnimatedProperties()}
             >
               Atualizar
@@ -514,23 +524,27 @@ export const CurvesPanel: React.FC = () => {
           </div>
         ) : (
           <div className="curves-min-controls">
-            <select
-              className="prop-select"
-              value={activeProp ? `${activeProp.componentIndex}:${activeProp.paramIndex}` : ''}
-              onChange={(e) => {
-                setSelectedPropKey(e.target.value);
-                setSegmentIndex(null);
-              }}
-            >
+            {/* Quick clickable property chips (Position, Scale, Opacity...) */}
+            <div className="curves-min-presets">
               {properties.map((p) => {
                 const key = `${p.componentIndex}:${p.paramIndex}`;
+                const active = activeProp && `${activeProp.componentIndex}:${activeProp.paramIndex}` === key;
                 return (
-                  <option key={key} value={key}>
-                    {p.componentName} &rsaquo; {p.displayName} ({p.keyCount} keys)
-                  </option>
+                  <button
+                    key={key}
+                    type="button"
+                    className={`chip-btn ${active ? 'active' : ''}`}
+                    title={`${p.componentName} > ${p.displayName} (${p.keyCount} keys)`}
+                    onClick={() => {
+                      setSelectedPropKey(key);
+                      setSegmentIndex(null);
+                    }}
+                  >
+                    {p.displayName} ({p.keyCount})
+                  </button>
                 );
               })}
-            </select>
+            </div>
 
             <select
               className="prop-select"

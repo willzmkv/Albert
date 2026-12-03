@@ -243,6 +243,14 @@ export class ConfigStore {
     fs.writeFileSync(this.filePath('library-index.json'), JSON.stringify(index), 'utf8');
   }
 
+  public getExpandedFolders(): Record<string, boolean> {
+    return this.readJson<Record<string, boolean>>('folder-tree-state.json', {});
+  }
+
+  public saveExpandedFolders(state: Record<string, boolean>): void {
+    this.writeJson('folder-tree-state.json', state);
+  }
+
   public getDefinitionsMap(): Record<string, MogrtDefinition> {
     return this.readJson<Record<string, MogrtDefinition>>('definitions.json', {});
   }
