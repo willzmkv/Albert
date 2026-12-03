@@ -494,55 +494,18 @@ export const EffectsPanel: React.FC = () => {
           </div>
 
           {selectedCatalogEntries.length > 0 ? (
-            <div className="effects-batch-bar">
-              <div className="curves-section-head">
-                <span style={{ fontWeight: 600, fontSize: 11 }}>
-                  {selectedCatalogEntries.length} selecionado(s)
-                </span>
-                <button
-                  type="button"
-                  className="chip-btn"
-                  style={{ padding: '1px 6px', fontSize: 10 }}
-                  onClick={clearSelectedCatalogEffects}
-                >
-                  Limpar
-                </button>
-              </div>
-              <div
-                className="effects-row-sub"
-                title={selectedCatalogEntries.map((e) => e.name).join(' + ')}
-              >
-                Ordem: {selectedCatalogEntries.map((e) => e.name).join(' + ')}
-              </div>
-              <form className="effects-batch-actions" onSubmit={handleSaveCatalogPreset}>
-                <button
-                  type="button"
-                  className="curves-apply-btn"
-                  style={{ flex: '0 0 auto', padding: '0 10px', height: 26 }}
-                  onClick={() => void applySelectedCatalogEffects(selectedCatalogEntries)}
-                >
-                  <Sparkles size={11} />
-                  <span>Aplicar ({selectedCatalogEntries.length})</span>
-                </button>
-                <input
-                  type="text"
-                  className="prop-input"
-                  style={{ flex: 1, minWidth: 110, height: 26 }}
-                  value={catalogPresetName}
-                  placeholder="Nome do preset..."
-                  onChange={(e) => setCatalogPresetName(e.target.value)}
-                />
-                <button
-                  type="submit"
-                  className="btn-secondary"
-                  style={{ flex: '0 0 auto', height: 26, padding: '0 8px' }}
-                  disabled={!catalogPresetName.trim()}
-                >
-                  <BookmarkPlus size={12} />
-                  <span>Salvar</span>
-                </button>
-              </form>
-            </div>
+            <BatchSelectionBar
+              count={selectedCatalogEntries.length}
+              unitLabel="efeito(s)"
+              orderSummary={`Ordem: ${selectedCatalogEntries.map((e) => e.name).join(' + ')}`}
+              presetName={catalogPresetName}
+              savePlaceholder="Nome do preset..."
+              saveLabel="Salvar"
+              onPresetNameChange={setCatalogPresetName}
+              onApplySelected={() => void applySelectedCatalogEffects(selectedCatalogEntries)}
+              onClearSelection={clearSelectedCatalogEffects}
+              onSaveStack={handleSaveCatalogPreset}
+            />
           ) : (
             <div className="effects-catalog-hint">
               Marque múltiplos efeitos abaixo para aplicar juntos ou salvar como Preset.
@@ -695,56 +658,18 @@ export const EffectsPanel: React.FC = () => {
           </div>
 
           {selectedPresetItems.length > 0 ? (
-            <div className="effects-batch-bar">
-              <div className="curves-section-head">
-                <span style={{ fontWeight: 600, fontSize: 11 }}>
-                  {selectedPresetItems.length} preset(s) selecionado(s)
-                </span>
-                <button
-                  type="button"
-                  className="chip-btn"
-                  style={{ padding: '1px 6px', fontSize: 10 }}
-                  onClick={clearSelectedPresets}
-                >
-                  Limpar
-                </button>
-              </div>
-              <div
-                className="effects-row-sub"
-                title={selectedPresetItems.map((p) => p.name).join(' + ')}
-              >
-                Ordem: {selectedPresetItems.map((p) => p.name).join(' + ')} (
-                {selectedPresetItems.reduce((sum, p) => sum + p.components.length, 0)} efeito(s))
-              </div>
-              <form className="effects-batch-actions" onSubmit={handleSavePresetsStack}>
-                <button
-                  type="button"
-                  className="curves-apply-btn"
-                  style={{ flex: '0 0 auto', padding: '0 10px', height: 26 }}
-                  onClick={() => void applySelectedEffectPresets(selectedPresetItems)}
-                >
-                  <Sparkles size={11} />
-                  <span>Aplicar ({selectedPresetItems.length})</span>
-                </button>
-                <input
-                  type="text"
-                  className="prop-input"
-                  style={{ flex: 1, minWidth: 110, height: 26 }}
-                  value={presetStackName}
-                  placeholder="Nome do Stack..."
-                  onChange={(e) => setPresetStackName(e.target.value)}
-                />
-                <button
-                  type="submit"
-                  className="btn-secondary"
-                  style={{ flex: '0 0 auto', height: 26, padding: '0 8px' }}
-                  disabled={!presetStackName.trim()}
-                >
-                  <BookmarkPlus size={12} />
-                  <span>Salvar Stack</span>
-                </button>
-              </form>
-            </div>
+            <BatchSelectionBar
+              count={selectedPresetItems.length}
+              unitLabel="preset(s)"
+              orderSummary={`Ordem: ${selectedPresetItems.map((p) => p.name).join(' + ')} (${selectedPresetItems.reduce((sum, p) => sum + p.components.length, 0)} efeito(s))`}
+              presetName={presetStackName}
+              savePlaceholder="Nome do Stack..."
+              saveLabel="Salvar Stack"
+              onPresetNameChange={setPresetStackName}
+              onApplySelected={() => void applySelectedEffectPresets(selectedPresetItems)}
+              onClearSelection={clearSelectedPresets}
+              onSaveStack={handleSavePresetsStack}
+            />
           ) : (
             <div className="effects-catalog-hint">
               Marque múltiplos presets abaixo para aplicar em lote ou salvar como Stack.
@@ -852,10 +777,11 @@ export const EffectsPanel: React.FC = () => {
                   </span>
                   <span className="curves-badge">Marque "Preset" nos fx abaixo</span>
                 </div>
-                <div style={{ display: 'flex', gap: 6 }}>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   <input
                     type="text"
                     className="prop-input"
+                    style={{ flex: 1, minWidth: 120 }}
                     value={stackPresetName}
                     placeholder="Nome do preset combo (ex.: Look Glow + Blur)"
                     onChange={(e) => setStackPresetName(e.target.value)}
@@ -869,6 +795,37 @@ export const EffectsPanel: React.FC = () => {
                     <BookmarkPlus size={12} />
                     <span>Salvar ({selectedStackIndices.length})</span>
                   </button>
+                  {selectedStackIndices.length > 0 ? (
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ flex: '0 0 auto', padding: '0 8px' }}
+                      title="Desmarcar todos os efeitos marcados para preset"
+                      onClick={() => setSelectedForStack({})}
+                    >
+                      <X size={11} />
+                      <span>Desmarcar</span>
+                    </button>
+                  ) : (
+                    components.some((c) => !c.isIntrinsic) && (
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        style={{ flex: '0 0 auto', padding: '0 8px' }}
+                        title="Marcar todos os efeitos inseridos"
+                        onClick={() => {
+                          const allAdded: Record<number, boolean> = {};
+                          for (const c of components) {
+                            if (!c.isIntrinsic) allAdded[c.componentIndex] = true;
+                          }
+                          setSelectedForStack(allAdded);
+                        }}
+                      >
+                        <Check size={11} />
+                        <span>Marcar</span>
+                      </button>
+                    )
+                  )}
                 </div>
               </form>
 
@@ -1592,3 +1549,78 @@ const CatalogFolderBranch: React.FC<CatalogFolderBranchProps> = ({
     </div>
   );
 };
+
+interface BatchSelectionBarProps {
+  count: number;
+  unitLabel: string;
+  orderSummary: string;
+  presetName: string;
+  savePlaceholder: string;
+  saveLabel: string;
+  onPresetNameChange: (val: string) => void;
+  onApplySelected: () => void;
+  onClearSelection: () => void;
+  onSaveStack: (e: React.FormEvent) => void;
+}
+
+const BatchSelectionBar: React.FC<BatchSelectionBarProps> = ({
+  count,
+  unitLabel,
+  orderSummary,
+  presetName,
+  savePlaceholder,
+  saveLabel,
+  onPresetNameChange,
+  onApplySelected,
+  onClearSelection,
+  onSaveStack,
+}) => (
+  <div className="effects-batch-bar">
+    <div className="curves-section-head">
+      <span style={{ fontWeight: 600, fontSize: 11 }}>
+        {count} {unitLabel} selecionado(s)
+      </span>
+    </div>
+    <div className="effects-row-sub" title={orderSummary}>
+      {orderSummary}
+    </div>
+    <form className="effects-batch-actions" onSubmit={onSaveStack}>
+      <button
+        type="button"
+        className="curves-apply-btn"
+        style={{ flex: '0 0 auto', padding: '0 10px', height: 26 }}
+        onClick={onApplySelected}
+      >
+        <Sparkles size={11} />
+        <span>Aplicar ({count})</span>
+      </button>
+      <button
+        type="button"
+        className="btn-secondary"
+        style={{ flex: '0 0 auto', height: 26, padding: '0 8px' }}
+        title="Desmarcar todos os selecionados"
+        onClick={onClearSelection}
+      >
+        <X size={11} />
+        <span>Desmarcar</span>
+      </button>
+      <input
+        type="text"
+        className="prop-input"
+        style={{ flex: 1, minWidth: 110, height: 26 }}
+        value={presetName}
+        placeholder={savePlaceholder}
+        onChange={(e) => onPresetNameChange(e.target.value)}
+      />
+      <button
+        type="submit"
+        className="btn-secondary"
+        style={{ flex: '0 0 auto', height: 26, padding: '0 8px' }}
+        disabled={!presetName.trim()}
+      >
+        <BookmarkPlus size={12} />
+        <span>{saveLabel}</span>
+      </button>
+    </form>
+  </div>
+);

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as d3 from 'd3';
-import { HelpCircle, RefreshCw, RotateCcw, Sparkles } from 'lucide-react';
+import { HelpCircle, RefreshCw, RotateCcw, Sparkles, X } from 'lucide-react';
 import {
   CURVE_PRESETS,
   clampX,
@@ -608,6 +608,19 @@ export const CurvesPanel: React.FC = () => {
                       ? `Apply (${selectedProps.length})`
                       : 'Apply'}
                 </span>
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                disabled={selectedProps.length === 0 || applying}
+                title="Desmarcar todas as propriedades selecionadas"
+                onClick={() => {
+                  setSelectedPropKeys([]);
+                  setSegmentIndex(null);
+                }}
+              >
+                <X size={12} />
+                <span>Desmarcar</span>
               </button>
               <button
                 type="button"
