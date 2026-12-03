@@ -214,6 +214,7 @@ export interface AlbertConfig {
   includeAudioOnInsert: boolean;
   keepTextsOnReplace: boolean;
   keepColorsOnReplace: boolean;
+  prfpsetPaths?: string[];
 }
 
 export interface InsertMogrtPayload {
@@ -285,4 +286,92 @@ const WAVEFORM_SIDECAR_RE = /\.(wav|wave|mp3|aif|aiff|flac|ogg|aac|m4a)\.(png|jp
 
 export function isWaveformSidecarFile(fileName: string): boolean {
   return WAVEFORM_SIDECAR_RE.test(fileName);
+}
+
+// ============================================================================
+// Effects, Third-Party Plugins & Multi-Effect Stack Presets (.prfpset + Albert)
+// ============================================================================
+
+export type InstalledEffectCategory =
+  | 'videoEffect'
+  | 'audioEffect'
+  | 'videoTransition'
+  | 'audioTransition';
+
+export interface InstalledEffectsCatalog {
+  videoEffects: string[];
+  audioEffects: string[];
+  videoTransitions: string[];
+  audioTransitions: string[];
+}
+
+export type ClipEffectParamKind = 'number' | 'boolean' | 'color' | 'point2d' | 'opaque';
+
+export interface ClipEffectKeyframeSpec {
+  offsetRatio: number;
+  relSeconds: number;
+  value: unknown;
+  interp: number;
+}
+
+export interface ClipEffectParamInfo {
+  paramIndex: number;
+  displayName: string;
+  kind: ClipEffectParamKind;
+  value: unknown;
+  colorValue?: [number, number, number, number];
+  isTimeVarying: boolean;
+  keyCount: number;
+  minValue?: number;
+  maxValue?: number;
+  keyframes?: ClipEffectKeyframeSpec[];
+}
+
+export interface ClipEffectComponentInfo {
+  componentIndex: number;
+  displayName: string;
+  matchName: string;
+  mediaType: 'video' | 'audio';
+  isIntrinsic: boolean;
+  properties: ClipEffectParamInfo[];
+}
+
+export interface ClipEffectsSelectionState {
+  hasSequence: boolean;
+  clipNodeId: string | null;
+  clipName: string | null;
+  mediaType: 'video' | 'audio' | null;
+  durationSeconds: number;
+  fps: number;
+  components: ClipEffectComponentInfo[];
+}
+
+export interface EffectPresetParamSnapshot {
+  paramIndex: number;
+  displayName: string;
+  kind: ClipEffectParamKind;
+  value: unknown;
+  colorValue?: [number, number, number, number];
+  isTimeVarying?: boolean;
+  keyframes?: ClipEffectKeyframeSpec[];
+}
+
+export interface EffectPresetComponentSnapshot {
+  displayName: string;
+  matchName: string;
+  instanceName?: string;
+  mediaType: 'video' | 'audio';
+  anchorType?: number;
+  hasArbitraryData?: boolean;
+  params: EffectPresetParamSnapshot[];
+}
+
+export interface EffectStackPreset {
+  id: string;
+  name: string;
+  folderPath: string;
+  source: 'albert' | 'prfpset';
+  sourceFile?: string;
+  createdAt: string;
+  components: EffectPresetComponentSnapshot[];
 }

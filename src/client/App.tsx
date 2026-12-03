@@ -6,6 +6,7 @@ import { FolderTree } from './components/FolderTree';
 import { AssetGrid } from './components/AssetGrid';
 import { EditPanel } from './components/EditPanel';
 import { CurvesPanel } from './components/CurvesPanel';
+import { EffectsPanel } from './components/EffectsPanel';
 import { SettingsModal } from './components/SettingsModal';
 
 export const App: React.FC = () => {
@@ -46,8 +47,10 @@ export const App: React.FC = () => {
           </>
         ) : activeTab === 'edit' ? (
           <EditPanel />
-        ) : (
+        ) : activeTab === 'curves' ? (
           <CurvesPanel />
+        ) : (
+          <EffectsPanel />
         )}
       </main>
 

@@ -4,8 +4,12 @@ import type {
   AnimatedKeyframeSnapshot,
   AnimatedPropertiesState,
   AssetItem,
+  ClipEffectsSelectionState,
+  EffectStackPreset,
   EnrichedPropertyNode,
   FolderNode,
+  InstalledEffectCategory,
+  InstalledEffectsCatalog,
   MediaKind,
   MogrtDefinition,
   PaletteRecord,
@@ -21,17 +25,19 @@ import { filterAssets, scanLibraries } from '../../node/libraryScanner';
 import { PreviewGenerator } from '../../node/previewGenerator';
 import { createBricksTempFile } from '../../node/bricksBuilder';
 import { listSystemFonts } from '../../node/fontEnumerator';
+import { loadAllPremierePresets } from '../../node/prfpsetParser';
 import { getNodeModule, isNodeAvailable } from '../../node/fsBridge';
 import {
   ensureHostInitialized,
   hostApi,
   isRunningInCep,
   pickFolderDialog,
+  pickPrfpsetFileDialog,
   subscribeHostEvent,
 } from '../cepBridge';
 import { buildEnrichedPropertyTree } from './selectionEnricher';
 
-export type ActiveTab = 'browse' | 'edit' | 'curves';
+export type ActiveTab = 'browse' | 'edit' | 'curves' | 'effects';
 
 export interface CurveBackupRecord {
   rangeStartTicks: string;
@@ -71,6 +77,13 @@ interface AlbertStoreState {
   animatedPropsState: AnimatedPropertiesState | null;
   curveBackups: Record<string, CurveBackupRecord>;
   curveStatusReadout: string | null;
+
+  effectsCatalog: InstalledEffectsCatalog;
+  clipEffectsState: ClipEffectsSelectionState | null;
+  albertEffectPresets: EffectStackPreset[];
+  premiereEffectPresets: EffectStackPreset[];
+  favoriteEffects: Set<string>;
+  effectsStatusNote: string | null;
 
   initialize: () => Promise<void>;
   refreshLibraries: () => Promise<void>;
@@ -116,6 +129,26 @@ interface AlbertStoreState {
     samples: number;
   }) => Promise<void>;
   resetCurveProperty: (componentIndex: number, paramIndex: number) => Promise<void>;
+
+  refreshEffectsCatalog: () => Promise<void>;
+  refreshClipEffects: () => Promise<void>;
+  refreshEffectPresets: () => void;
+  applyInstalledEffect: (effectName: string, effectKind: InstalledEffectCategory) => Promise<void>;
+  setClipEffectParam: (opts: {
+    clipNodeId?: string;
+    componentIndex: number;
+    paramIndex: number;
+    kind: string;
+    value?: unknown;
+    colorValue?: number[];
+    setTimeVarying?: boolean;
+  }) => Promise<void>;
+  saveMultiEffectPreset: (name: string, componentIndices: number[], folderPath?: string) => Promise<boolean>;
+  applyEffectStackPreset: (preset: EffectStackPreset) => Promise<void>;
+  deleteEffectPreset: (presetId: string) => void;
+  toggleFavoriteEffect: (effectKey: string) => void;
+  importPrfpsetFile: () => Promise<void>;
+
   clearError: () => void;
 }
 
@@ -219,6 +252,18 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   curveBackups: {},
   curveStatusReadout: null,
 
+  effectsCatalog: {
+    videoEffects: [],
+    audioEffects: [],
+    videoTransitions: [],
+    audioTransitions: [],
+  },
+  clipEffectsState: null,
+  albertEffectPresets: [],
+  premiereEffectPresets: [],
+  favoriteEffects: new Set(),
+  effectsStatusNote: null,
+
   initialize: async () => {
     if (get().initialized) return;
     const inPremiere = isRunningInCep();
@@ -231,6 +276,9 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       const presets = backend.cfg.getAllPresets();
       const palettes = backend.cfg.getPalettes();
       const fonts = listSystemFonts();
+      const albertEffectPresets = backend.cfg.getEffectPresets();
+      const premiereEffectPresets = loadAllPremierePresets(config.prfpsetPaths ?? []);
+      const favoriteEffects = new Set(backend.cfg.getFavoriteEffects());
       set({
         initialized: true,
         inPremiere,
@@ -240,6 +288,9 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         presets,
         palettes,
         fonts,
+        albertEffectPresets,
+        premiereEffectPresets,
+        favoriteEffects,
       });
     } else {
       set({ initialized: true, inPremiere });
@@ -249,15 +300,19 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     subscribeHostEvent('com.albert.selectionChanged', () => {
       get().refreshSelection().catch(() => {});
       get().refreshAnimatedProperties().catch(() => {});
+      get().refreshClipEffects().catch(() => {});
     });
     subscribeHostEvent('com.albert.sequenceActivated', () => {
       get().refreshSelection().catch(() => {});
       get().refreshAnimatedProperties().catch(() => {});
+      get().refreshClipEffects().catch(() => {});
     });
 
     await get().refreshLibraries();
     await get().refreshSelection();
     await get().refreshAnimatedProperties();
+    await get().refreshEffectsCatalog();
+    await get().refreshClipEffects();
   },
 
   refreshLibraries: async () => {
@@ -585,6 +640,8 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     try {
       await hostApi.undo();
       await get().refreshSelection();
+      await get().refreshAnimatedProperties();
+      await get().refreshClipEffects();
     } catch (err) {
       set({ errorMessage: err instanceof Error ? err.message : String(err) });
     }
@@ -595,6 +652,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       await hostApi.redo();
       await get().refreshSelection();
       await get().refreshAnimatedProperties();
+      await get().refreshClipEffects();
     } catch (err) {
       set({ errorMessage: err instanceof Error ? err.message : String(err) });
     }
@@ -694,4 +752,157 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   },
 
   clearError: () => set({ errorMessage: null }),
+
+  refreshEffectsCatalog: async () => {
+    if (!isRunningInCep()) return;
+    try {
+      const effectsCatalog = await hostApi.getInstalledEffects();
+      set({ effectsCatalog });
+    } catch {
+      // ignore transient error
+    }
+  },
+
+  refreshClipEffects: async () => {
+    if (!isRunningInCep()) return;
+    try {
+      const clipEffectsState = await hostApi.getClipEffectsState();
+      set({ clipEffectsState });
+    } catch {
+      // ignore transient error
+    }
+  },
+
+  refreshEffectPresets: () => {
+    const backend = getBackend();
+    if (!backend) return;
+    const config = backend.cfg.loadConfig();
+    set({
+      albertEffectPresets: backend.cfg.getEffectPresets(),
+      premiereEffectPresets: loadAllPremierePresets(config.prfpsetPaths ?? []),
+      favoriteEffects: new Set(backend.cfg.getFavoriteEffects()),
+    });
+  },
+
+  applyInstalledEffect: async (effectName, effectKind) => {
+    set({ errorMessage: null });
+    try {
+      const res = await hostApi.applyInstalledEffect({ effectName, effectKind });
+      set({ effectsStatusNote: `"${effectName}" aplicado em ${res.appliedCount} clipe(s).` });
+      await get().refreshClipEffects();
+      await get().refreshAnimatedProperties();
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  setClipEffectParam: async (opts) => {
+    try {
+      await hostApi.setClipEffectParam(opts);
+      await get().refreshClipEffects();
+      if (opts.setTimeVarying !== undefined) {
+        await get().refreshAnimatedProperties();
+      }
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  saveMultiEffectPreset: async (name, componentIndices, folderPath = 'Albert Stacks') => {
+    const cleanName = name.trim();
+    if (!cleanName || componentIndices.length === 0) return false;
+    const { clipEffectsState } = get();
+    if (!clipEffectsState?.clipNodeId) return false;
+
+    try {
+      const captured = await hostApi.captureClipEffectsPreset({
+        clipNodeId: clipEffectsState.clipNodeId,
+        componentIndices,
+      });
+      if (!captured.components || captured.components.length === 0) return false;
+
+      const preset: EffectStackPreset = {
+        id: `albert-fx-${Date.now()}`,
+        name: cleanName,
+        folderPath,
+        source: 'albert',
+        createdAt: new Date().toISOString(),
+        components: captured.components,
+      };
+
+      const backend = getBackend();
+      if (backend) {
+        const albertEffectPresets = backend.cfg.saveEffectPreset(preset);
+        set({
+          albertEffectPresets,
+          effectsStatusNote: `Preset "${cleanName}" salvo (${preset.components.length} efeito(s)).`,
+        });
+      } else {
+        set((s) => ({
+          albertEffectPresets: [...s.albertEffectPresets, preset],
+          effectsStatusNote: `Preset "${cleanName}" salvo (${preset.components.length} efeito(s)).`,
+        }));
+      }
+      return true;
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+      return false;
+    }
+  },
+
+  applyEffectStackPreset: async (preset) => {
+    set({ errorMessage: null });
+    try {
+      const res = await hostApi.applyEffectStackPreset({
+        components: preset.components,
+      });
+      const skipMsg =
+        res.skippedComponents.length > 0
+          ? ` | Não encontrados: ${res.skippedComponents.join(', ')}`
+          : '';
+      set({
+        effectsStatusNote: `Preset "${preset.name}": ${res.appliedComponents} efeito(s) aplicado(s), ${res.updatedParams} param(s)${skipMsg}.`,
+      });
+      await get().refreshClipEffects();
+      await get().refreshAnimatedProperties();
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  deleteEffectPreset: (presetId) => {
+    const backend = getBackend();
+    if (backend) {
+      set({ albertEffectPresets: backend.cfg.deleteEffectPreset(presetId) });
+    } else {
+      set((s) => ({
+        albertEffectPresets: s.albertEffectPresets.filter((p) => p.id !== presetId),
+      }));
+    }
+  },
+
+  toggleFavoriteEffect: (effectKey) => {
+    const backend = getBackend();
+    if (backend) {
+      set({ favoriteEffects: new Set(backend.cfg.toggleFavoriteEffect(effectKey)) });
+    } else {
+      const next = new Set(get().favoriteEffects);
+      if (next.has(effectKey)) next.delete(effectKey);
+      else next.add(effectKey);
+      set({ favoriteEffects: next });
+    }
+  },
+
+  importPrfpsetFile: async () => {
+    const file = await pickPrfpsetFileDialog();
+    if (!file) return;
+    const backend = getBackend();
+    if (!backend) return;
+    const config = backend.cfg.addPrfpsetPath(file);
+    set({
+      config,
+      premiereEffectPresets: loadAllPremierePresets(config.prfpsetPaths ?? []),
+      effectsStatusNote: `Arquivo importado: ${file}`,
+    });
+  },
 }));

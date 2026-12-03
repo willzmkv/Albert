@@ -272,4 +272,59 @@ describe('useAlbertStore curves integration', () => {
     applySpy.mockRestore();
     resetSpy.mockRestore();
   });
+
+  it('captures multiple applied clip effects into one Albert stack preset and reapplies it', async () => {
+    const captureSpy = vi.spyOn(cepBridge.hostApi, 'captureClipEffectsPreset').mockResolvedValue({
+      components: [
+        {
+          displayName: 'S_Glow',
+          matchName: 'AE.S_Glow',
+          mediaType: 'video',
+          params: [{ paramIndex: 0, displayName: 'Brightness', kind: 'number', value: 2.5 }],
+        },
+        {
+          displayName: 'Gaussian Blur',
+          matchName: 'AE.ADBE Gaussian Blur 2',
+          mediaType: 'video',
+          params: [{ paramIndex: 0, displayName: 'Blurriness', kind: 'number', value: 14 }],
+        },
+      ],
+    });
+    const applyStackSpy = vi.spyOn(cepBridge.hostApi, 'applyEffectStackPreset').mockResolvedValue({
+      appliedComponents: 2,
+      skippedComponents: [],
+      updatedParams: 2,
+    });
+
+    useAlbertStore.setState({
+      clipEffectsState: {
+        hasSequence: true,
+        clipNodeId: 'clip-fx-1',
+        clipName: 'Scene.mp4',
+        mediaType: 'video',
+        durationSeconds: 3,
+        fps: 30,
+        components: [],
+      },
+      albertEffectPresets: [],
+    });
+
+    const saved = await useAlbertStore.getState().saveMultiEffectPreset('Cine Look Stack', [1, 2]);
+    expect(saved).toBe(true);
+    expect(captureSpy).toHaveBeenCalledWith({
+      clipNodeId: 'clip-fx-1',
+      componentIndices: [1, 2],
+    });
+
+    const list = useAlbertStore.getState().albertEffectPresets;
+    expect(list.some((p) => p.name === 'Cine Look Stack' && p.components.length === 2)).toBe(true);
+
+    const created = list.find((p) => p.name === 'Cine Look Stack')!;
+    await useAlbertStore.getState().applyEffectStackPreset(created);
+    expect(applyStackSpy).toHaveBeenCalledWith({ components: created.components });
+    expect(useAlbertStore.getState().effectsStatusNote).toContain('2 efeito(s) aplicado(s)');
+
+    captureSpy.mockRestore();
+    applyStackSpy.mockRestore();
+  });
 });

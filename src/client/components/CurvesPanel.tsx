@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as d3 from 'd3';
-import { Activity, Info, RefreshCw, RotateCcw, Sparkles } from 'lucide-react';
+import { HelpCircle, RefreshCw, RotateCcw, Sparkles } from 'lucide-react';
 import {
   CURVE_PRESETS,
   clampX,
@@ -9,9 +9,6 @@ import {
 } from '../../shared/curvesMath';
 import { useAlbertStore } from '../state/useAlbertStore';
 
-const SVG_WIDTH = 240;
-const SVG_HEIGHT = 240;
-const PAD = { top: 28, right: 24, bottom: 28, left: 28 };
 const Y_DOMAIN: [number, number] = [-0.55, 1.65];
 
 function clampY(y: number): number {
@@ -45,16 +42,43 @@ export const CurvesPanel: React.FC = () => {
   const [selectedPropKey, setSelectedPropKey] = useState<string>('');
   const [segmentIndex, setSegmentIndex] = useState<number | null>(null);
   const [applying, setApplying] = useState<boolean>(false);
+  const [showHelp, setShowHelp] = useState<boolean>(false);
 
+  const [canvasSize, setCanvasSize] = useState<{ w: number; h: number }>({ w: 280, h: 210 });
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const previewDotRef = useRef<SVGCircleElement | null>(null);
-  const sideBarDotRef = useRef<HTMLDivElement | null>(null);
+  const railDotRef = useRef<SVGCircleElement | null>(null);
   const curveRef = useRef<CurveTuple>(curve);
   curveRef.current = curve;
 
   const properties = animatedPropsState?.properties ?? [];
 
-  // Keep selected property synchronized when clip selection changes
+  // Fluid adaptive sizing following both host CEP window width and height
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const updateSize = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const w = Math.max(160, Math.floor(rect.width));
+      const maxHByViewport =
+        typeof window !== 'undefined' && window.innerHeight > 0
+          ? Math.round(window.innerHeight * 0.36)
+          : 280;
+      const h = Math.max(120, Math.min(280, maxHByViewport, Math.round(w * 0.72)));
+      setCanvasSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+    updateSize();
+    const obs = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateSize) : null;
+    if (obs) obs.observe(el);
+    window.addEventListener('resize', updateSize);
+    return () => {
+      obs?.disconnect();
+      window.removeEventListener('resize', updateSize);
+    };
+  }, []);
+
   useEffect(() => {
     if (properties.length === 0) {
       setSelectedPropKey('');
@@ -71,13 +95,13 @@ export const CurvesPanel: React.FC = () => {
     }
   }, [properties, selectedPropKey]);
 
-  const activeProp = useMemo(() => {
-    return (
+  const activeProp = useMemo(
+    () =>
       properties.find((p) => `${p.componentIndex}:${p.paramIndex}` === selectedPropKey) ??
       properties[0] ??
-      null
-    );
-  }, [properties, selectedPropKey]);
+      null,
+    [properties, selectedPropKey],
+  );
 
   useEffect(() => {
     if (!activeProp) {
@@ -89,17 +113,27 @@ export const CurvesPanel: React.FC = () => {
     }
   }, [activeProp, segmentIndex]);
 
+  const pad = useMemo(() => {
+    const narrow = canvasSize.w < 220;
+    return {
+      top: narrow ? 18 : 22,
+      right: narrow ? 22 : 28,
+      bottom: narrow ? 18 : 22,
+      left: narrow ? 14 : 18,
+    };
+  }, [canvasSize.w]);
+
   const scales = useMemo(() => {
     const xScale = d3
       .scaleLinear()
       .domain([0, 1])
-      .range([PAD.left, SVG_WIDTH - PAD.right]);
+      .range([pad.left, canvasSize.w - pad.right]);
     const yScale = d3
       .scaleLinear()
       .domain(Y_DOMAIN)
-      .range([SVG_HEIGHT - PAD.bottom, PAD.top]);
+      .range([canvasSize.h - pad.bottom, pad.top]);
     return { xScale, yScale };
-  }, []);
+  }, [canvasSize, pad]);
 
   const curvePathD = useMemo(() => {
     const [x1, y1, x2, y2] = curve;
@@ -113,7 +147,6 @@ export const CurvesPanel: React.FC = () => {
     return d3.line<[number, number]>()(pts) ?? '';
   }, [curve, scales]);
 
-  // Attach d3.drag behaviors to the two cubic-bezier control handles
   useEffect(() => {
     const svgEl = svgRef.current;
     if (!svgEl) return;
@@ -149,11 +182,10 @@ export const CurvesPanel: React.FC = () => {
     };
   }, [scales]);
 
-  // Live ~1.15s loop animation for preview dot + vertical track indicator
   useEffect(() => {
     let rafId = 0;
-    const loopMs = 1150;
-    const pauseMs = 250;
+    const loopMs = 1100;
+    const pauseMs = 240;
     const totalMs = loopMs + pauseMs;
     const start = performance.now();
 
@@ -162,14 +194,14 @@ export const CurvesPanel: React.FC = () => {
       const p = Math.min(1, elapsed / loopMs);
       const [x1, y1, x2, y2] = curveRef.current;
       const e = evaluateCurve(x1, y1, x2, y2, p);
+      const cy = String(scales.yScale(e));
 
       if (previewDotRef.current) {
         previewDotRef.current.setAttribute('cx', String(scales.xScale(p)));
-        previewDotRef.current.setAttribute('cy', String(scales.yScale(e)));
+        previewDotRef.current.setAttribute('cy', cy);
       }
-      if (sideBarDotRef.current) {
-        const yPx = scales.yScale(e);
-        sideBarDotRef.current.style.top = `${yPx}px`;
+      if (railDotRef.current) {
+        railDotRef.current.setAttribute('cy', cy);
       }
       rafId = requestAnimationFrame(tick);
     };
@@ -236,201 +268,200 @@ export const CurvesPanel: React.FC = () => {
   const unitBottom = scales.yScale(0);
   const unitLeft = scales.xScale(0);
   const unitRight = scales.xScale(1);
+  const railX = canvasSize.w - Math.max(10, Math.round(pad.right * 0.42));
 
   return (
-    <div className="curves-container">
-      <div className="edit-toolbar">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <Activity size={14} color="#3d8bff" />
-          <strong style={{ fontSize: 12 }}>Curves (Bezier Baker)</strong>
-          {animatedPropsState?.clipName && (
-            <span className="curves-pill">{animatedPropsState.clipName}</span>
+    <div className="curves-min-root">
+      {/* Compact minimal header */}
+      <div className="curves-min-header">
+        <div className="curves-min-title-group">
+          {animatedPropsState?.clipName ? (
+            <span className="curves-pill" title={animatedPropsState.clipName}>
+              {animatedPropsState.clipName}
+            </span>
+          ) : (
+            <span className="curves-min-muted">Curves</span>
           )}
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           {curveStatusReadout && (
             <span className="curves-readout" data-testid="curve-readout">
               {curveStatusReadout}
             </span>
           )}
+        </div>
+        <div className="curves-min-header-actions">
           <button
             type="button"
-            className="icon-btn"
-            title="Reverter última ação (Cmd/Ctrl+Z)"
-            onClick={() => void undo()}
+            className={`icon-btn ${showHelp ? 'active' : ''}`}
+            title="Sobre seleção de keyframes no Premiere"
+            onClick={() => setShowHelp((v) => !v)}
           >
-            <RotateCcw size={12} />
-            <span>Undo</span>
+            <HelpCircle size={12} />
           </button>
           <button
             type="button"
             className="icon-btn"
-            title="Atualizar propriedades animadas do clipe selecionado"
+            title="Desfazer (Ctrl/Cmd+Z)"
+            onClick={() => void undo()}
+          >
+            <RotateCcw size={12} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            title="Atualizar propriedades animadas"
             onClick={() => void refreshAnimatedProperties()}
           >
             <RefreshCw size={12} />
-            <span>Refresh</span>
           </button>
         </div>
       </div>
 
-      <div className="curves-scroll">
-        {/* Preset chips */}
-        <div className="curves-section">
-          <div className="curves-section-head">
-            <span className="prop-label">Presets</span>
-            <span className="curves-badge">
-              {activePresetId === 'custom' ? 'Custom' : CURVE_PRESETS[activePresetId]?.label}
-            </span>
-          </div>
-          <div className="curves-presets-grid">
-            {Object.values(CURVE_PRESETS).map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                className={`chip-btn ${activePresetId === preset.id ? 'active' : ''}`}
-                onClick={() => setCurve([...preset.curve] as CurveTuple)}
-              >
-                {preset.label}
-              </button>
-            ))}
-          </div>
+      {showHelp && (
+        <div className="curves-note">
+          O ExtendScript do Premiere não identifica keyframes destacados diretamente. Selecione o{' '}
+          <strong>clipe</strong> na timeline e escolha a propriedade e o segmento abaixo.
         </div>
+      )}
 
-        {/* d3 Bezier Graph + Live Vertical Motion Indicator */}
-        <div className="curves-editor-row">
-          <div className="curves-svg-wrap">
-            <svg
-              ref={svgRef}
-              viewBox={`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`}
-              width={SVG_WIDTH}
-              height={SVG_HEIGHT}
-              className="curves-svg"
-            >
-              {/* Unit [0,1]x[0,1] reference box (overshoot allowed above & below) */}
-              <rect
-                x={unitLeft}
-                y={unitTop}
-                width={unitRight - unitLeft}
-                height={unitBottom - unitTop}
-                fill="rgba(255,255,255,0.025)"
-                stroke="rgba(255,255,255,0.12)"
-                strokeWidth={1}
-              />
-
-              {/* Subtle grid lines at 0.25, 0.5, 0.75 */}
-              {[0.25, 0.5, 0.75].map((tick) => (
-                <g key={tick}>
-                  <line
-                    x1={scales.xScale(tick)}
-                    y1={unitTop}
-                    x2={scales.xScale(tick)}
-                    y2={unitBottom}
-                    stroke="rgba(255,255,255,0.05)"
-                    strokeDasharray="2 2"
-                  />
-                  <line
-                    x1={unitLeft}
-                    y1={scales.yScale(tick)}
-                    x2={unitRight}
-                    y2={scales.yScale(tick)}
-                    stroke="rgba(255,255,255,0.05)"
-                    strokeDasharray="2 2"
-                  />
-                </g>
-              ))}
-
-              {/* Diagonal linear reference */}
-              <line
-                x1={p0.x}
-                y1={p0.y}
-                x2={p1.x}
-                y2={p1.y}
-                stroke="rgba(255,255,255,0.12)"
-                strokeDasharray="3 3"
-              />
-
-              {/* Tangent lines to draggable handles */}
-              <line
-                x1={p0.x}
-                y1={p0.y}
-                x2={c1.x}
-                y2={c1.y}
-                stroke="#f5b942"
-                strokeWidth={1.25}
-                opacity={0.75}
-              />
-              <line
-                x1={p1.x}
-                y1={p1.y}
-                x2={c2.x}
-                y2={c2.y}
-                stroke="#4cc9b0"
-                strokeWidth={1.25}
-                opacity={0.75}
-              />
-
-              {/* Cubic-bezier path computed with bezier-easing */}
-              <path
-                d={curvePathD}
-                fill="none"
-                stroke="#3d8bff"
-                strokeWidth={2.4}
-                strokeLinecap="round"
-              />
-
-              {/* Endpoint anchors */}
-              <circle cx={p0.x} cy={p0.y} r={3.5} fill="#ebebef" />
-              <circle cx={p1.x} cy={p1.y} r={3.5} fill="#ebebef" />
-
-              {/* Moving live preview dot */}
-              <circle
-                ref={previewDotRef}
-                cx={p0.x}
-                cy={p0.y}
-                r={4.5}
-                fill="#ffffff"
-                stroke="#3d8bff"
-                strokeWidth={2}
-              />
-
-              {/* Draggable bezier control handles (allow y outside [0,1]) */}
-              <circle
-                className="curve-handle-1 curve-handle"
-                cx={c1.x}
-                cy={c1.y}
-                r={6}
-                fill="#f5b942"
-                stroke="#141416"
-                strokeWidth={1.5}
-              />
-              <circle
-                className="curve-handle-2 curve-handle"
-                cx={c2.x}
-                cy={c2.y}
-                r={6}
-                fill="#4cc9b0"
-                stroke="#141416"
-                strokeWidth={1.5}
-              />
-            </svg>
-          </div>
-
-          {/* Vertical motion rail mirroring overshoot live */}
-          <div className="curves-motion-rail" title="Preview vertical do valor interpolado">
-            <div
-              className="curves-motion-unit-band"
-              style={{
-                top: `${unitTop}px`,
-                height: `${unitBottom - unitTop}px`,
-              }}
+      <div className="curves-min-scroll">
+        {/* Adaptive minimalist curve canvas */}
+        <div ref={stageRef} className="curves-min-stage">
+          <svg
+            ref={svgRef}
+            width={canvasSize.w}
+            height={canvasSize.h}
+            viewBox={`0 0 ${canvasSize.w} ${canvasSize.h}`}
+            className="curves-svg"
+          >
+            {/* Clean 0..1 reference box (overshoot allowed above & below) */}
+            <rect
+              x={unitLeft}
+              y={unitTop}
+              width={Math.max(1, unitRight - unitLeft)}
+              height={Math.max(1, unitBottom - unitTop)}
+              fill="rgba(255,255,255,0.018)"
+              stroke="rgba(255,255,255,0.09)"
+              strokeWidth={1}
             />
-            <div ref={sideBarDotRef} className="curves-motion-dot" />
-          </div>
+
+            {/* Minimal crosshair at 0.5 */}
+            <line
+              x1={scales.xScale(0.5)}
+              y1={unitTop}
+              x2={scales.xScale(0.5)}
+              y2={unitBottom}
+              stroke="rgba(255,255,255,0.04)"
+            />
+            <line
+              x1={unitLeft}
+              y1={scales.yScale(0.5)}
+              x2={unitRight}
+              y2={scales.yScale(0.5)}
+              stroke="rgba(255,255,255,0.04)"
+            />
+
+            {/* Linear diagonal */}
+            <line
+              x1={p0.x}
+              y1={p0.y}
+              x2={p1.x}
+              y2={p1.y}
+              stroke="rgba(255,255,255,0.08)"
+              strokeDasharray="2 3"
+            />
+
+            {/* Tangent arms */}
+            <line
+              x1={p0.x}
+              y1={p0.y}
+              x2={c1.x}
+              y2={c1.y}
+              stroke="rgba(245, 185, 66, 0.72)"
+              strokeWidth={1.25}
+            />
+            <line
+              x1={p1.x}
+              y1={p1.y}
+              x2={c2.x}
+              y2={c2.y}
+              stroke="rgba(76, 201, 176, 0.72)"
+              strokeWidth={1.25}
+            />
+
+            {/* Bezier curve */}
+            <path
+              d={curvePathD}
+              fill="none"
+              stroke="#3d8bff"
+              strokeWidth={2.2}
+              strokeLinecap="round"
+            />
+
+            {/* Endpoint dots */}
+            <circle cx={p0.x} cy={p0.y} r={3} fill="#b8b8c2" />
+            <circle cx={p1.x} cy={p1.y} r={3} fill="#b8b8c2" />
+
+            {/* Animated preview dot */}
+            <circle
+              ref={previewDotRef}
+              cx={p0.x}
+              cy={p0.y}
+              r={3.8}
+              fill="#ffffff"
+              stroke="#3d8bff"
+              strokeWidth={1.6}
+            />
+
+            {/* Integrated minimalist vertical motion rail inside the same adaptive SVG */}
+            <line
+              x1={railX}
+              y1={unitTop}
+              x2={railX}
+              y2={unitBottom}
+              stroke="rgba(255,255,255,0.14)"
+              strokeWidth={2}
+              strokeLinecap="round"
+            />
+            <circle ref={railDotRef} cx={railX} cy={p0.y} r={3.5} fill="#3d8bff" />
+
+            {/* Draggable bezier handles (allow y outside [0,1] for overshoot) */}
+            <circle
+              className="curve-handle-1 curve-handle"
+              cx={c1.x}
+              cy={c1.y}
+              r={5.5}
+              fill="#f5b942"
+              stroke="#141416"
+              strokeWidth={1.5}
+            />
+            <circle
+              className="curve-handle-2 curve-handle"
+              cx={c2.x}
+              cy={c2.y}
+              r={5.5}
+              fill="#4cc9b0"
+              stroke="#141416"
+              strokeWidth={1.5}
+            />
+          </svg>
         </div>
 
-        {/* Numeric Bezier inputs */}
-        <div className="curves-coords-grid">
+        {/* Presets row (fluid wrap) */}
+        <div className="curves-min-presets">
+          {Object.values(CURVE_PRESETS).map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              className={`chip-btn ${activePresetId === preset.id ? 'active' : ''}`}
+              onClick={() => setCurve([...preset.curve] as CurveTuple)}
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Compact numeric bezier inputs */}
+        <div className="curves-min-coords">
           {(
             [
               ['x1', 0, '#f5b942', 0, 1],
@@ -439,15 +470,14 @@ export const CurvesPanel: React.FC = () => {
               ['y2', 3, '#4cc9b0', -1.5, 2.2],
             ] as const
           ).map(([label, idx, color, min, max]) => (
-            <label key={label} className="curves-coord-field">
+            <label key={label} className="curves-min-coord">
               <span style={{ color, fontWeight: 700, fontSize: 10 }}>{label}</span>
               <input
                 type="number"
                 step={0.01}
                 min={min}
                 max={max}
-                className="prop-input num-box"
-                style={{ width: '100%' }}
+                className="curves-min-num"
                 value={formatNum(curve[idx])}
                 onChange={(e) => updateCoord(idx, e.target.value)}
               />
@@ -455,109 +485,93 @@ export const CurvesPanel: React.FC = () => {
           ))}
         </div>
 
-        {/* Samples slider (baking density) */}
-        <div className="curves-section">
-          <div className="prop-row-head">
-            <span className="prop-label">Baking density (samples)</span>
-            <span className="curves-badge">{samples} samples</span>
-          </div>
-          <div className="slider-line">
-            <input
-              type="range"
-              min={8}
-              max={60}
-              step={1}
-              value={samples}
-              onChange={(e) => setSamples(Number(e.target.value))}
-            />
-          </div>
+        {/* Compact samples slider */}
+        <div className="curves-min-samples">
+          <span className="prop-label">Samples</span>
+          <input
+            type="range"
+            min={8}
+            max={60}
+            step={1}
+            value={samples}
+            onChange={(e) => setSamples(Number(e.target.value))}
+          />
+          <span className="curves-badge">{samples}</span>
         </div>
 
-        {/* Explicit Premiere selection note + Target Property/Scope picker */}
-        <div className="curves-section">
-          <div className="curves-note">
-            <Info size={13} style={{ flexShrink: 0, marginTop: 1 }} />
-            <span>
-              O ExtendScript do Premiere não detecta keyframes selecionados manualmente. Selecione
-              o <strong>clipe</strong> na timeline e escolha a propriedade e o segmento abaixo:
-            </span>
+        {/* Target Property + Segment + Apply/Reset */}
+        {properties.length === 0 ? (
+          <div className="curves-min-empty">
+            Selecione um clipe com 2+ keyframes na timeline e clique em{' '}
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ padding: '2px 6px', fontSize: 10 }}
+              onClick={() => void refreshAnimatedProperties()}
+            >
+              Atualizar
+            </button>
           </div>
-
-          {properties.length === 0 ? (
-            <div className="empty-state" style={{ padding: '18px 10px' }}>
-              <div style={{ fontWeight: 600 }}>Nenhuma propriedade animada com 2+ keyframes</div>
-              <div style={{ fontSize: 11 }}>
-                Selecione um clipe na sequência ativa com animação em Posição, Escala, Opacidade ou
-                efeito e clique em Refresh.
-              </div>
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <label className="prop-row">
-                <span className="prop-label">Propriedade animada</span>
-                <select
-                  className="prop-select"
-                  value={activeProp ? `${activeProp.componentIndex}:${activeProp.paramIndex}` : ''}
-                  onChange={(e) => {
-                    setSelectedPropKey(e.target.value);
-                    setSegmentIndex(null);
-                  }}
-                >
-                  {properties.map((p) => {
-                    const key = `${p.componentIndex}:${p.paramIndex}`;
-                    return (
-                      <option key={key} value={key}>
-                        {p.componentName} &rsaquo; {p.displayName} ({p.keyCount} keys)
-                      </option>
-                    );
-                  })}
-                </select>
-              </label>
-
-              <label className="prop-row">
-                <span className="prop-label">Escopo (segmentos)</span>
-                <select
-                  className="prop-select"
-                  value={segmentIndex === null ? 'all' : String(segmentIndex)}
-                  onChange={(e) =>
-                    setSegmentIndex(e.target.value === 'all' ? null : Number(e.target.value))
-                  }
-                >
-                  <option value="all">
-                    All segments ({activeProp?.segments.length ?? 0})
+        ) : (
+          <div className="curves-min-controls">
+            <select
+              className="prop-select"
+              value={activeProp ? `${activeProp.componentIndex}:${activeProp.paramIndex}` : ''}
+              onChange={(e) => {
+                setSelectedPropKey(e.target.value);
+                setSegmentIndex(null);
+              }}
+            >
+              {properties.map((p) => {
+                const key = `${p.componentIndex}:${p.paramIndex}`;
+                return (
+                  <option key={key} value={key}>
+                    {p.componentName} &rsaquo; {p.displayName} ({p.keyCount} keys)
                   </option>
-                  {(activeProp?.segments ?? []).map((seg) => (
-                    <option key={seg.index} value={String(seg.index)}>
-                      Segment #{seg.index + 1}: {seg.startTimecode} &rarr; {seg.endTimecode}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                );
+              })}
+            </select>
 
-              <div className="curves-actions">
-                <button
-                  type="button"
-                  className="curves-apply-btn"
-                  disabled={!activeProp || applying}
-                  onClick={() => void handleApply()}
-                >
-                  <Sparkles size={13} />
-                  <span>{applying ? 'Applying...' : 'Apply'}</span>
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  disabled={!hasBackup || applying}
-                  title="Restaurar keyframes originais antes do último Apply neste segmento"
-                  onClick={() => void handleReset()}
-                >
-                  <RotateCcw size={12} />
-                  <span>Reset segment</span>
-                </button>
-              </div>
+            <select
+              className="prop-select"
+              value={segmentIndex === null ? 'all' : String(segmentIndex)}
+              onChange={(e) =>
+                setSegmentIndex(e.target.value === 'all' ? null : Number(e.target.value))
+              }
+            >
+              <option value="all">
+                All segments ({activeProp?.segments.length ?? 0})
+              </option>
+              {(activeProp?.segments ?? []).map((seg) => (
+                <option key={seg.index} value={String(seg.index)}>
+                  #{seg.index + 1}: {seg.startTimecode} &rarr; {seg.endTimecode}
+                </option>
+              ))}
+            </select>
+
+            <div className="curves-actions">
+              <button
+                type="button"
+                className="curves-apply-btn"
+                disabled={!activeProp || applying}
+                onClick={() => void handleApply()}
+              >
+                <Sparkles size={13} />
+                <span>{applying ? 'Baking...' : 'Apply'}</span>
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                disabled={!hasBackup || applying}
+                title="Restaurar keyframes originais neste segmento"
+                onClick={() => void handleReset()}
+              >
+                <RotateCcw size={12} />
+                <span>Reset segment</span>
+              </button>
             </div>
-          )}
-        </div>
+          </div>
+        )}
       </div>
     </div>
   );

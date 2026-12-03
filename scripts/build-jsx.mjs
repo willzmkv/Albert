@@ -13,6 +13,7 @@ const moduleNames = [
   'importer',
   'selectionEditor',
   'curvesHost',
+  'effectsHost',
   'index',
 ];
 

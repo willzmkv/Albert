@@ -1,8 +1,13 @@
 import type {
   AnimatedKeyframeSnapshot,
   AnimatedPropertiesState,
+  ClipEffectsSelectionState,
+  EffectPresetComponentSnapshot,
+  EffectStackPreset,
   InsertMediaPayload,
   InsertMogrtPayload,
+  InstalledEffectCategory,
+  InstalledEffectsCatalog,
   RawSelectionState,
 } from '../shared/types';
 import { getNodeModule, isNodeAvailable } from '../node/fsBridge';
@@ -120,6 +125,48 @@ export async function pickFolderDialog(initialPath = 'D:\\'): Promise<string | n
   return typed?.trim() || null;
 }
 
+export async function pickPrfpsetFileDialog(): Promise<string | null> {
+  const g = globalThis as unknown as {
+    cep?: {
+      fs?: {
+        showOpenDialogEx?: (
+          allowMulti: boolean,
+          chooseDir: boolean,
+          title: string,
+          initialPath: string,
+          fileTypes?: string[],
+        ) => { err: number; data: string[] };
+      };
+    };
+  };
+  if (g.cep?.fs?.showOpenDialogEx) {
+    const res = g.cep.fs.showOpenDialogEx(
+      false,
+      false,
+      'Importar arquivo .prfpset do Premiere',
+      'C:\\',
+      ['prfpset'],
+    );
+    if (res.err === 0 && res.data && res.data.length > 0) {
+      return res.data[0];
+    }
+    return null;
+  }
+  if (isRunningInCep()) {
+    try {
+      const res = await callJsx<{ path: string | null }>('pickFileDialog', {
+        title: 'Selecionar preset .prfpset',
+        filter: 'Premiere Preset:*.prfpset',
+      });
+      return res?.path ?? null;
+    } catch {
+      return null;
+    }
+  }
+  const typed = window.prompt('Caminho completo do arquivo .prfpset:', '');
+  return typed?.trim() || null;
+}
+
 export const hostApi = {
   getSelectionState: () => callJsx<RawSelectionState>('getSelectionState'),
   setPropertyValue: (payload: {
@@ -164,4 +211,24 @@ export const hostApi = {
     rangeEndTicks: string;
     originalKeys: AnimatedKeyframeSnapshot[];
   }) => callJsx<{ ok: boolean; totalKeys: number }>('resetCurveSegment', payload),
+  getInstalledEffects: () => callJsx<InstalledEffectsCatalog>('getInstalledEffects'),
+  getClipEffectsState: () => callJsx<ClipEffectsSelectionState>('getClipEffectsState'),
+  applyInstalledEffect: (payload: { effectName: string; effectKind: InstalledEffectCategory }) =>
+    callJsx<{ appliedCount: number }>('applyInstalledEffect', payload),
+  setClipEffectParam: (payload: {
+    clipNodeId?: string;
+    componentIndex: number;
+    paramIndex: number;
+    kind: string;
+    value?: unknown;
+    colorValue?: number[];
+    setTimeVarying?: boolean;
+  }) => callJsx<{ ok: boolean }>('setClipEffectParam', payload),
+  captureClipEffectsPreset: (payload: { clipNodeId?: string; componentIndices: number[] }) =>
+    callJsx<{ components: EffectPresetComponentSnapshot[] }>('captureClipEffectsPreset', payload),
+  applyEffectStackPreset: (payload: { components: EffectStackPreset['components'] }) =>
+    callJsx<{ appliedComponents: number; skippedComponents: string[]; updatedParams: number }>(
+      'applyEffectStackPreset',
+      payload,
+    ),
 };

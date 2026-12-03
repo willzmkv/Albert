@@ -1,5 +1,6 @@
 import type {
   AlbertConfig,
+  EffectStackPreset,
   LibraryRootConfig,
   MogrtDefinition,
   PaletteRecord,
@@ -179,6 +180,48 @@ export class ConfigStore {
     return next;
   }
 
+  public getEffectPresets(): EffectStackPreset[] {
+    return this.readJson<EffectStackPreset[]>('effect-presets.json', []);
+  }
+
+  public saveEffectPreset(preset: EffectStackPreset): EffectStackPreset[] {
+    const all = this.getEffectPresets().filter((p) => p.id !== preset.id);
+    all.push(preset);
+    this.writeJson('effect-presets.json', all);
+    return all;
+  }
+
+  public deleteEffectPreset(presetId: string): EffectStackPreset[] {
+    const next = this.getEffectPresets().filter((p) => p.id !== presetId);
+    this.writeJson('effect-presets.json', next);
+    return next;
+  }
+
+  public getFavoriteEffects(): string[] {
+    return this.readJson<string[]>('favorite-effects.json', []);
+  }
+
+  public toggleFavoriteEffect(effectKey: string): string[] {
+    const current = new Set(this.getFavoriteEffects());
+    if (current.has(effectKey)) current.delete(effectKey);
+    else current.add(effectKey);
+    const next = [...current];
+    this.writeJson('favorite-effects.json', next);
+    return next;
+  }
+
+  public addPrfpsetPath(filePath: string): AlbertConfig {
+    const path = getNodeModule('path');
+    const config = this.loadConfig();
+    const resolved = path.resolve(filePath);
+    const list = config.prfpsetPaths ?? [];
+    if (!list.some((p) => p.toLowerCase() === resolved.toLowerCase())) {
+      config.prfpsetPaths = [...list, resolved];
+      this.saveConfig(config);
+    }
+    return config;
+  }
+
   public getDefinitionsMap(): Record<string, MogrtDefinition> {
     return this.readJson<Record<string, MogrtDefinition>>('definitions.json', {});
   }
@@ -237,6 +280,7 @@ export class ConfigStore {
       includeAudioOnInsert: true,
       keepTextsOnReplace: true,
       keepColorsOnReplace: true,
+      prfpsetPaths: [],
     };
   }
 

@@ -16,6 +16,14 @@ import {
   getAnimatedPropertiesAction,
   resetCurveSegmentAction,
 } from './curvesHost';
+import {
+  applyEffectStackPresetAction,
+  applyInstalledEffectAction,
+  captureClipEffectsPresetAction,
+  getClipEffectsStateAction,
+  getInstalledEffectsAction,
+  setClipEffectParamAction,
+} from './effectsHost';
 
 declare var $: any;
 declare var app: any;
@@ -140,5 +148,38 @@ $.albert = {
       }
     } catch (e) {}
     return { path: selected ? String(selected.fsName) : null };
+  }),
+  pickFileDialog: wrapCall(function (opts) {
+    var start = opts && opts.initialPath ? new Folder(String(opts.initialPath)) : null;
+    var filter = opts && opts.filter ? String(opts.filter) : '*.*';
+    var promptText = opts && opts.title ? String(opts.title) : 'Selecionar arquivo';
+    var selected = null;
+    try {
+      if (start && start.exists && typeof start.openDlg === 'function') {
+        selected = start.openDlg(promptText, filter, false);
+      } else {
+        var ExtendFile: any = File;
+        selected = ExtendFile.openDialog(promptText, filter, false);
+      }
+    } catch (e) {}
+    return { path: selected ? String(selected.fsName) : null };
+  }),
+  getInstalledEffects: wrapCall(function () {
+    return getInstalledEffectsAction();
+  }),
+  getClipEffectsState: wrapCall(function () {
+    return getClipEffectsStateAction();
+  }),
+  applyInstalledEffect: wrapCall(function (opts) {
+    return applyInstalledEffectAction(opts);
+  }),
+  setClipEffectParam: wrapCall(function (opts) {
+    return setClipEffectParamAction(opts);
+  }),
+  captureClipEffectsPreset: wrapCall(function (opts) {
+    return captureClipEffectsPresetAction(opts);
+  }),
+  applyEffectStackPreset: wrapCall(function (opts) {
+    return applyEffectStackPresetAction(opts);
   }),
 };
