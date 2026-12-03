@@ -73,7 +73,7 @@ function clipHasAnimatedKeys(clip: any): boolean {
 }
 
 function findClipByIdOrFirst(seq: any, clipNodeId?: string): any {
-  var sel = seq.getSelection ? seq.getSelection() : [];
+  var sel = seq.getSelection ? seq.getSelection() || [] : [];
   if (clipNodeId) {
     for (var i = 0; i < sel.length; i++) {
       if (String(sel[i].nodeId || '') === clipNodeId) return sel[i];
@@ -123,6 +123,21 @@ function setInterpSafe(prop: any, keyTime: any, mode: number): void {
   } catch (e) {}
 }
 
+function readKeyValueSafe(prop: any, keyTime: any): { ok: boolean; value: unknown } {
+  try {
+    return {
+      ok: true,
+      value: prop.getValueAtKey ? prop.getValueAtKey(keyTime) : prop.getValueAtTime(keyTime),
+    };
+  } catch (eVal) {
+    try {
+      return { ok: true, value: prop.getValueAtTime(keyTime) };
+    } catch (eVal2) {
+      return { ok: false, value: null };
+    }
+  }
+}
+
 export function getAnimatedPropertiesAction(): Record<string, unknown> {
   var seq = app.project ? app.project.activeSequence : null;
   if (!seq) {
@@ -160,17 +175,12 @@ export function getAnimatedPropertiesAction(): Record<string, unknown> {
         var readable = true;
         for (var k = 0; k < rawKeys.length; k++) {
           var kt = rawKeys[k];
-          var val: unknown;
-          try {
-            val = prop.getValueAtKey ? prop.getValueAtKey(kt) : prop.getValueAtTime(kt);
-          } catch (eVal) {
-            try {
-              val = prop.getValueAtTime(kt);
-            } catch (eVal2) {
-              readable = false;
-              break;
-            }
+          var kv = readKeyValueSafe(prop, kt);
+          if (!kv.ok) {
+            readable = false;
+            break;
           }
+          var val = kv.value;
           var tNum = Number(kt.ticks);
           keys.push({
             ticks: String(kt.ticks),
@@ -255,9 +265,13 @@ export function applyBakedCurveAction(opts: {
     var k = existingKeys[i];
     var kt = Number(k.ticks);
     if (kt >= minT && kt <= maxT) {
+      var origKv = readKeyValueSafe(prop, k);
+      if (!origKv.ok) {
+        throw new Error('Falha ao ler valor do keyframe original');
+      }
       originalKeys.push({
         ticks: String(k.ticks),
-        value: normalizeKeyValue(prop.getValueAtKey(k)),
+        value: normalizeKeyValue(origKv.value),
         interp: getInterpSafe(prop, k),
       });
       if (kt > innerMin && kt < innerMax) {

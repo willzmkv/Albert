@@ -113,6 +113,16 @@ function isTextJsonString(val: unknown): boolean {
   }
 }
 
+function removeTempAudioTrackSafe(tempTrackIndex: number): void {
+  try {
+    enableQeSafe();
+    var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
+    if (qeSeq && qeSeq.removeAudioTrack) {
+      qeSeq.removeAudioTrack(tempTrackIndex);
+    }
+  } catch (eRem) {}
+}
+
 export function insertMogrtAction(opts: {
   mogrtPath: string;
   withAudio?: boolean;
@@ -143,15 +153,11 @@ export function insertMogrtAction(opts: {
     ensureTracks(seq, 0, 1);
     try {
       clip = seq.importMGT(opts.mogrtPath, startTime.ticks, free.videoTrackIndex, tempAIdx);
-    } finally {
-      try {
-        enableQeSafe();
-        var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
-        if (qeSeq && qeSeq.removeAudioTrack) {
-          qeSeq.removeAudioTrack(tempAIdx);
-        }
-      } catch (eRem) {}
+    } catch (eImp) {
+      removeTempAudioTrackSafe(tempAIdx);
+      throw eImp;
     }
+    removeTempAudioTrackSafe(tempAIdx);
   }
 
   if (!clip) throw new Error('Falha ao importar MOGRT: ' + opts.mogrtPath);
@@ -173,7 +179,7 @@ export function replaceSelectedMogrtAction(opts: {
   var seq = app.project ? app.project.activeSequence : null;
   if (!seq) throw new Error('Nenhuma sequência aberta no Premiere');
 
-  var sel = seq.getSelection();
+  var sel = seq.getSelection() || [];
   var target: any = null;
   var targetTrack = 0;
 
@@ -188,7 +194,7 @@ export function replaceSelectedMogrtAction(opts: {
   for (var t = 0; t < seq.videoTracks.numTracks; t++) {
     var tr = seq.videoTracks[t];
     for (var c = 0; c < tr.clips.numItems; c++) {
-      if (tr.clips[c].nodeId === target.nodeId) {
+      if (tr.clips[c] === target || (target.nodeId && tr.clips[c].nodeId === target.nodeId)) {
         targetTrack = t;
         break;
       }
@@ -222,25 +228,27 @@ export function replaceSelectedMogrtAction(opts: {
   }
 
   var startTicks = target.start.ticks;
+  var startSec = target.start ? Number(target.start.seconds) || 0 : 0;
+  var durSec = target.end && target.start ? Math.max(0.1, Number(target.end.seconds) - startSec) : 4;
   target.remove(false, false);
 
-  var aTrack = 0;
   var withAudio = opts.withAudio !== false;
   var newClip: any = null;
   if (withAudio) {
-    newClip = seq.importMGT(opts.mogrtPath, startTicks, targetTrack, aTrack);
+    var aIntervals = collectTrackIntervals(seq.audioTracks);
+    var freeA = findFreeTracks([], aIntervals, startSec, durSec, false, true);
+    ensureTracks(seq, 0, freeA.neededAudioTracks);
+    newClip = seq.importMGT(opts.mogrtPath, startTicks, targetTrack, freeA.audioTrackIndex);
   } else {
     var tempA = seq.audioTracks.numTracks;
     ensureTracks(seq, 0, 1);
     try {
       newClip = seq.importMGT(opts.mogrtPath, startTicks, targetTrack, tempA);
-    } finally {
-      try {
-        enableQeSafe();
-        var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
-        if (qeSeq && qeSeq.removeAudioTrack) qeSeq.removeAudioTrack(tempA);
-      } catch (eRem2) {}
+    } catch (eImp2) {
+      removeTempAudioTrackSafe(tempA);
+      throw eImp2;
     }
+    removeTempAudioTrackSafe(tempA);
   }
 
   if (!newClip) throw new Error('Falha ao importar MOGRT substituto');
@@ -251,7 +259,7 @@ export function replaceSelectedMogrtAction(opts: {
         var nProp = newMgt.properties[np];
         if (opts.keepColors && savedColors[nProp.displayName] && isColorProp(nProp)) {
           var cArr = savedColors[nProp.displayName];
-          nProp.setColorValue(1, cArr[1], cArr[2], cArr[3], true);
+          nProp.setColorValue(cArr[0] != null ? cArr[0] : 255, cArr[1], cArr[2], cArr[3], true);
         } else if (opts.keepTexts && savedTexts[nProp.displayName]) {
           nProp.setValue(savedTexts[nProp.displayName], true);
         }
@@ -400,12 +408,14 @@ export function dropBricksMogrtAction(opts: {
       ensureTracks(seq, 0, 1);
       clip = seq.importMGT(opts.mogrtPath, foundStartTicks, foundVTrack, tempAIdx);
     } catch (eImp) {
-      clip = seq.importMGT(opts.mogrtPath, foundStartTicks, foundVTrack, foundATrack);
+      removeTempAudioTrackSafe(tempAIdx);
+      try {
+        clip = seq.importMGT(opts.mogrtPath, foundStartTicks, foundVTrack, foundATrack);
+      } catch (eFallbackImp) {
+        throw eFallbackImp;
+      }
     }
-    try {
-      var qeSeq2 = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
-      if (qeSeq2 && qeSeq2.removeAudioTrack) qeSeq2.removeAudioTrack(tempAIdx);
-    } catch (eCleanA) {}
+    removeTempAudioTrackSafe(tempAIdx);
   }
   if (!clip) throw new Error('Falha ao substituir .albertbricks por MOGRT');
   fixMogrtScale(clip);

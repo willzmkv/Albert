@@ -88,12 +88,27 @@ chunks.push('  }');
 chunks.push('  __require__("./index");');
 chunks.push('})();');
 
-const rawBundle = chunks.join('\n');
-const finalBundle = stripTrailingCommasEs3(rawBundle);
+function escapeNonAsciiStrings(code) {
+  let out = '';
+  for (let i = 0; i < code.length; i++) {
+    const ch = code.charCodeAt(i);
+    if (ch > 0x7e) {
+      out += '\\u' + ch.toString(16).padStart(4, '0');
+    } else {
+      out += code[i];
+    }
+  }
+  return out;
+}
 
-// Assert zero remaining trailing commas via AST
+const rawBundle = chunks.join('\n');
+const asciiBundle = escapeNonAsciiStrings(rawBundle);
+const finalBundle = stripTrailingCommasEs3(asciiBundle);
+
+// Assert zero remaining trailing commas, catchless try-finally, or non-ASCII bytes via AST
 const verifySf = ts.createSourceFile('albert-ppro.jsx', finalBundle, ts.ScriptTarget.ES3, true);
 let remainingCommas = 0;
+let catchlessFinally = 0;
 function checkNode(node) {
   if (
     (ts.isObjectLiteralExpression(node) && node.properties.hasTrailingComma) ||
@@ -101,11 +116,20 @@ function checkNode(node) {
   ) {
     remainingCommas++;
   }
+  if (ts.isTryStatement(node) && !node.catchClause && node.finallyBlock) {
+    catchlessFinally++;
+  }
   ts.forEachChild(node, checkNode);
 }
 checkNode(verifySf);
 if (remainingCommas > 0) {
   throw new Error(`ES3 build failed: ${remainingCommas} trailing commas remain in bundle.`);
+}
+if (catchlessFinally > 0) {
+  throw new Error(`ES3 build failed: ${catchlessFinally} catchless try-finally block(s) remain in bundle.`);
+}
+if (/[^\x09\x0a\x0d\x20-\x7e]/.test(finalBundle)) {
+  throw new Error('ES3 build failed: non-ASCII characters remain in bundle.');
 }
 
 fs.mkdirSync(path.dirname(outFile), { recursive: true });

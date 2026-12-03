@@ -23,9 +23,18 @@ export function clampX(x: number): number {
   return Math.max(0, Math.min(1, x));
 }
 
-export function evaluateCurve(x1: number, y1: number, x2: number, y2: number, p: number): number {
+export function createCurveEvaluator(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+): (p: number) => number {
   const ease = bezierEasing(clampX(x1), y1, clampX(x2), y2);
-  return ease(clampX(p));
+  return (p: number) => ease(clampX(p));
+}
+
+export function evaluateCurve(x1: number, y1: number, x2: number, y2: number, p: number): number {
+  return createCurveEvaluator(x1, y1, x2, y2)(p);
 }
 
 export function interpolateValue(startVal: unknown, endVal: unknown, factor: number): unknown {
@@ -70,7 +79,7 @@ export function bakeCurveSegment(opts: {
   if (span <= 0) return [];
 
   const [x1, y1, x2, y2] = curve;
-  const ease = bezierEasing(clampX(x1), y1, clampX(x2), y2);
+  const evaluate = createCurveEvaluator(x1, y1, x2, y2);
 
   const seenTicks = new Set<number>();
   const out: BakedSample[] = [];
@@ -84,7 +93,7 @@ export function bakeCurveSegment(opts: {
     seenTicks.add(snapped);
 
     const p = (snapped - startTicks) / span;
-    const e = ease(clampX(p));
+    const e = evaluate(p);
     out.push({
       ticks: snapped,
       value: interpolateValue(startValue, endValue, e),

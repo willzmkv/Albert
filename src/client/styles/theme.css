@@ -933,6 +933,36 @@ textarea {
   color: var(--accent-hover);
 }
 
+.effects-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  font-size: 11px;
+  background: rgba(226, 85, 85, 0.16);
+  border-bottom: 1px solid var(--danger);
+  color: #ffb4b4;
+  flex-shrink: 0;
+}
+
+.effects-error-close {
+  background: transparent;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  padding: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.effects-error-close:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
 .effects-status-banner {
   padding: 5px 10px;
   font-size: 11px;

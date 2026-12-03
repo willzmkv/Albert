@@ -32,14 +32,11 @@ declare var Folder: any;
 declare var ExternalObject: any;
 declare var CSXSEvent: any;
 
-var initialized = false;
-var plugPlugLoaded = false;
-
 function dispatchCepEvent(type: string, data?: unknown): void {
-  if (!plugPlugLoaded) {
+  if (!$.__albertPlugPlugLoaded) {
     try {
       new ExternalObject('lib:PlugPlugExternalObject');
-      plugPlugLoaded = true;
+      $.__albertPlugPlugLoaded = true;
     } catch (e) {
       return;
     }
@@ -66,35 +63,42 @@ function wrapCall(fn: (arg: any) => unknown): (raw?: string) => string {
 }
 
 function onSelectionChanged(): void {
-  dispatchCepEvent('com.albert.selectionChanged', {});
+  if (typeof $.__albertDispatchEvent === 'function') {
+    $.__albertDispatchEvent('com.albert.selectionChanged', {});
+  }
 }
 
 function onSequenceActivated(): void {
-  dispatchCepEvent('com.albert.sequenceActivated', {});
+  if (typeof $.__albertDispatchEvent === 'function') {
+    $.__albertDispatchEvent('com.albert.sequenceActivated', {});
+  }
 }
 
 function onProjectChanged(): void {
-  dispatchCepEvent('com.albert.selectionChanged', {});
+  if (typeof $.__albertDispatchEvent === 'function') {
+    $.__albertDispatchEvent('com.albert.selectionChanged', {});
+  }
 }
 
-export var ALBERT_HOST_VERSION = '2026-12-03-v6';
+var ALBERT_HOST_VERSION = '2026-12-03-v8';
 
 function enableQeIfPresent(): void {
   try {
-    if (app && typeof app.enableQE === 'function') app.enableQE();
+    if (typeof app !== 'undefined' && app && typeof app.enableQE === 'function') app.enableQE();
   } catch (e) {}
 }
 
 export function initializeHost(): { ok: boolean; hostVersion: string } {
-  try {
-    app.enableQE();
-  } catch (e) {}
-  if (!initialized) {
-    initialized = true;
+  enableQeIfPresent();
+  $.__albertDispatchEvent = dispatchCepEvent;
+  if (!$.__albertEventsBound) {
+    $.__albertEventsBound = true;
     try {
-      app.addEventListener('onActiveSequenceSelectionChanged', onSelectionChanged);
-      app.addEventListener('onSequenceActivated', onSequenceActivated);
-      app.addEventListener('onProjectChanged', onProjectChanged);
+      if (typeof app !== 'undefined' && app && typeof app.addEventListener === 'function') {
+        app.addEventListener('onActiveSequenceSelectionChanged', onSelectionChanged);
+        app.addEventListener('onSequenceActivated', onSequenceActivated);
+        app.addEventListener('onProjectChanged', onProjectChanged);
+      }
     } catch (e) {}
   }
   return { ok: true, hostVersion: ALBERT_HOST_VERSION };

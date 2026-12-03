@@ -4,7 +4,7 @@ import { HelpCircle, RefreshCw, RotateCcw, Sparkles } from 'lucide-react';
 import {
   CURVE_PRESETS,
   clampX,
-  evaluateCurve,
+  createCurveEvaluator,
   type CurveTuple,
 } from '../../shared/curvesMath';
 import { useAlbertStore } from '../state/useAlbertStore';
@@ -49,6 +49,12 @@ export const CurvesPanel: React.FC = () => {
   const railDotRef = useRef<SVGCircleElement | null>(null);
   const curveRef = useRef<CurveTuple>(curve);
   curveRef.current = curve;
+  const curveEvaluator = useMemo(
+    () => createCurveEvaluator(curve[0], curve[1], curve[2], curve[3]),
+    [curve],
+  );
+  const evaluatorRef = useRef(curveEvaluator);
+  evaluatorRef.current = curveEvaluator;
 
   const properties = animatedPropsState?.properties ?? [];
 
@@ -142,16 +148,15 @@ export const CurvesPanel: React.FC = () => {
   }, [side, pad, yDomain]);
 
   const curvePathD = useMemo(() => {
-    const [x1, y1, x2, y2] = curve;
     const pts: Array<[number, number]> = [];
     const steps = 64;
     for (let i = 0; i <= steps; i++) {
       const p = i / steps;
-      const e = evaluateCurve(x1, y1, x2, y2, p);
+      const e = curveEvaluator(p);
       pts.push([scales.xScale(p), scales.yScale(e)]);
     }
     return d3.line<[number, number]>()(pts) ?? '';
-  }, [curve, scales]);
+  }, [curveEvaluator, scales]);
 
   useEffect(() => {
     const svgEl = svgRef.current;
@@ -198,8 +203,7 @@ export const CurvesPanel: React.FC = () => {
     const tick = (now: number) => {
       const elapsed = (now - start) % totalMs;
       const p = Math.min(1, elapsed / loopMs);
-      const [x1, y1, x2, y2] = curveRef.current;
-      const e = evaluateCurve(x1, y1, x2, y2, p);
+      const e = evaluatorRef.current(p);
       const cy = String(scales.yScale(e));
 
       if (previewDotRef.current) {

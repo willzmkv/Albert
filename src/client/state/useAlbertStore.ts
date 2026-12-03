@@ -86,6 +86,7 @@ interface AlbertStoreState {
   premiereEffectPresets: EffectStackPreset[];
   favoriteEffects: Set<string>;
   effectsStatusNote: string | null;
+  effectsError: string | null;
 
   initialize: () => Promise<void>;
   refreshLibraries: () => Promise<void>;
@@ -152,12 +153,20 @@ interface AlbertStoreState {
   toggleFavoriteEffect: (effectKey: string) => void;
   importPrfpsetFile: () => Promise<void>;
 
+  clearEffectsError: () => void;
   clearError: () => void;
 }
 
 let storeBackend: ConfigStore | null = null;
 let previewGen: PreviewGenerator | null = null;
 let activeScanToken = 0;
+
+function collectExtraPrfpsetPaths(
+  config: Pick<AlbertConfig, 'prfpsetPaths'>,
+  cachedIndex?: { discoveredPrfpsets?: string[] } | null,
+): string[] {
+  return [...(config.prfpsetPaths ?? []), ...(cachedIndex?.discoveredPrfpsets ?? [])];
+}
 
 function getBackend(): { cfg: ConfigStore; prev: PreviewGenerator } | null {
   if (!isNodeAvailable()) return null;
@@ -268,6 +277,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   premiereEffectPresets: [],
   favoriteEffects: new Set(),
   effectsStatusNote: null,
+  effectsError: null,
 
   initialize: async () => {
     if (get().initialized) return;
@@ -283,11 +293,9 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       const fonts = listSystemFonts();
       const albertEffectPresets = backend.cfg.getEffectPresets();
       const cachedIndex = backend.cfg.getCachedLibraryIndex();
-      const extraPrfpsets = [
-        ...(config.prfpsetPaths ?? []),
-        ...(cachedIndex?.discoveredPrfpsets ?? []),
-      ];
-      const premiereEffectPresets = loadAllPremierePresets(extraPrfpsets);
+      const premiereEffectPresets = loadAllPremierePresets(
+        collectExtraPrfpsetPaths(config, cachedIndex),
+      );
       const favoriteEffects = new Set(backend.cfg.getFavoriteEffects());
       const expandedFolders = backend.cfg.getExpandedFolders();
 
@@ -328,7 +336,13 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       set({ initialized: true, inPremiere });
     }
 
-    await ensureHostInitialized();
+    let hostReady = false;
+    try {
+      await ensureHostInitialized();
+      hostReady = true;
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    }
     subscribeHostEvent('com.albert.selectionChanged', () => {
       get().refreshSelection().catch(() => {});
       get().refreshAnimatedProperties().catch(() => {});
@@ -340,13 +354,15 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       get().refreshClipEffects().catch(() => {});
     });
 
-    // Run host queries concurrently and never block Effects/Edit/Curves behind slow disk scans
-    void Promise.allSettled([
-      get().refreshSelection(),
-      get().refreshAnimatedProperties(),
-      get().refreshEffectsCatalog(),
-      get().refreshClipEffects(),
-    ]);
+    // Run host queries concurrently when host script initialized; never block disk scans on host errors
+    if (hostReady) {
+      void Promise.allSettled([
+        get().refreshSelection(),
+        get().refreshAnimatedProperties(),
+        get().refreshEffectsCatalog(),
+        get().refreshClipEffects(),
+      ]);
+    }
     void get().refreshLibraries();
   },
 
@@ -411,11 +427,10 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         updatedAt: new Date().toISOString(),
       });
 
-      const allPrfpsets = [...(config.prfpsetPaths ?? []), ...res.discoveredPrfpsets];
-      if (res.discoveredPrfpsets.length > 0) {
-        const premiereEffectPresets = loadAllPremierePresets(allPrfpsets);
-        set({ premiereEffectPresets });
-      }
+      const premiereEffectPresets = loadAllPremierePresets(
+        collectExtraPrfpsetPaths(config, res),
+      );
+      set({ premiereEffectPresets });
 
       applyScanSnapshot(res, true);
     } catch (err) {
@@ -435,13 +450,21 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       filteredItems: recomputeFiltered({ ...s, selectedFolderPath }),
     })),
 
-  setFolderExpanded: (folderPath, expanded) =>
+  setFolderExpanded: (folderPath, expanded) => {
+    let next: Record<string, boolean> = {};
     set((s) => {
-      const next = { ...s.expandedFolders, [folderPath]: expanded };
-      const backend = getBackend();
-      if (backend) backend.cfg.saveExpandedFolders(next);
+      next = { ...s.expandedFolders, [folderPath]: expanded };
       return { expandedFolders: next };
-    }),
+    });
+    const backend = getBackend();
+    if (backend) {
+      try {
+        backend.cfg.saveExpandedFolders(next);
+      } catch {
+        // Ignore persistence write errors in read-only environments
+      }
+    }
+  },
 
   setSearchQuery: (searchQuery) =>
     set((s) => ({
@@ -820,7 +843,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       set((s) => ({
         curveBackups: {
           ...s.curveBackups,
-          [backupKey]: {
+          [backupKey]: s.curveBackups[backupKey] ?? {
             rangeStartTicks,
             rangeEndTicks,
             originalKeys: res.originalKeys,
@@ -865,13 +888,15 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
 
   clearError: () => set({ errorMessage: null }),
 
+  clearEffectsError: () => set({ effectsError: null }),
+
   refreshEffectsCatalog: async () => {
     if (!isRunningInCep()) return;
     try {
       const effectsCatalog = await hostApi.getInstalledEffects();
-      set({ effectsCatalog });
+      set({ effectsCatalog, effectsError: null });
     } catch (err) {
-      set({ effectsStatusNote: err instanceof Error ? err.message : String(err) });
+      set({ effectsError: err instanceof Error ? err.message : String(err) });
     }
   },
 
@@ -879,9 +904,9 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     if (!isRunningInCep()) return;
     try {
       const clipEffectsState = await hostApi.getClipEffectsState();
-      set({ clipEffectsState });
+      set({ clipEffectsState, effectsError: null });
     } catch (err) {
-      set({ effectsStatusNote: err instanceof Error ? err.message : String(err) });
+      set({ effectsError: err instanceof Error ? err.message : String(err) });
     }
   },
 
@@ -889,9 +914,12 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     const backend = getBackend();
     if (!backend) return;
     const config = backend.cfg.loadConfig();
+    const cachedIndex = backend.cfg.getCachedLibraryIndex();
     set({
       albertEffectPresets: backend.cfg.getEffectPresets(),
-      premiereEffectPresets: loadAllPremierePresets(config.prfpsetPaths ?? []),
+      premiereEffectPresets: loadAllPremierePresets(
+        collectExtraPrfpsetPaths(config, cachedIndex),
+      ),
       favoriteEffects: new Set(backend.cfg.getFavoriteEffects()),
     });
   },
@@ -1011,9 +1039,12 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     const backend = getBackend();
     if (!backend) return;
     const config = backend.cfg.addPrfpsetPath(file);
+    const cachedIndex = backend.cfg.getCachedLibraryIndex();
     set({
       config,
-      premiereEffectPresets: loadAllPremierePresets(config.prfpsetPaths ?? []),
+      premiereEffectPresets: loadAllPremierePresets(
+        collectExtraPrfpsetPaths(config, cachedIndex),
+      ),
       effectsStatusNote: `Arquivo importado: ${file}`,
     });
   },

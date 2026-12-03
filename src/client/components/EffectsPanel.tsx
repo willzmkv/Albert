@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   BookmarkPlus,
@@ -15,6 +15,7 @@ import {
   Star,
   Trash2,
   Wand2,
+  X,
 } from 'lucide-react';
 import { flattenCatalogEffects } from '../../shared/effectsUtils';
 import type {
@@ -51,8 +52,10 @@ export const EffectsPanel: React.FC = () => {
   const premiereEffectPresets = useAlbertStore((s) => s.premiereEffectPresets);
   const favoriteEffects = useAlbertStore((s) => s.favoriteEffects);
   const effectsStatusNote = useAlbertStore((s) => s.effectsStatusNote);
+  const effectsError = useAlbertStore((s) => s.effectsError);
 
   const refreshEffectsCatalog = useAlbertStore((s) => s.refreshEffectsCatalog);
+  const clearEffectsError = useAlbertStore((s) => s.clearEffectsError);
   const refreshClipEffects = useAlbertStore((s) => s.refreshClipEffects);
   const refreshEffectPresets = useAlbertStore((s) => s.refreshEffectPresets);
   const applyInstalledEffect = useAlbertStore((s) => s.applyInstalledEffect);
@@ -127,7 +130,9 @@ export const EffectsPanel: React.FC = () => {
     });
   }, [combinedPresets, presetSourceFilter, presetFolderFilter, presetQuery]);
 
-  // Reset default checked effects when clip changes (check added non-intrinsic effects automatically)
+  const lastClipIdRef = useRef<string | null>(null);
+
+  // Reset expanded/selected effects when switching timeline clips; preserve user toggles on same clip
   useEffect(() => {
     const comps = clipEffectsState?.components ?? [];
     const nextSel: Record<number, boolean> = {};
@@ -138,8 +143,13 @@ export const EffectsPanel: React.FC = () => {
         nextExp[c.componentIndex] = true;
       }
     }
+    const currentClipId = clipEffectsState?.clipNodeId ?? null;
+    const clipChanged = lastClipIdRef.current !== currentClipId;
+    if (clipChanged) {
+      lastClipIdRef.current = currentClipId;
+    }
     setSelectedForStack(nextSel);
-    setExpandedCompIndices((prev) => (Object.keys(prev).length > 0 ? prev : nextExp));
+    setExpandedCompIndices((prev) => (clipChanged ? nextExp : { ...nextExp, ...prev }));
   }, [clipEffectsState?.clipNodeId, clipEffectsState?.components.length]);
 
   const selectedStackIndices = useMemo(
@@ -236,6 +246,19 @@ export const EffectsPanel: React.FC = () => {
         </button>
       </div>
 
+      {effectsError && (
+        <div className="effects-error-banner">
+          <span>{effectsError}</span>
+          <button
+            type="button"
+            className="effects-error-close"
+            onClick={clearEffectsError}
+            aria-label="Fechar erro"
+          >
+            <X size={12} />
+          </button>
+        </div>
+      )}
       {effectsStatusNote && <div className="effects-status-banner">{effectsStatusNote}</div>}
 
       {/* SUBVIEW 1: CATALOG (All native + third-party plugins) */}

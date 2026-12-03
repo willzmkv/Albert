@@ -346,4 +346,118 @@ describe('useAlbertStore curves integration', () => {
 
     nodeAvailSpy.mockRestore();
   });
+
+  it('preserves original keyframe backup across repeated applyCurveToProperty calls', async () => {
+    const nodeAvailSpy = vi.spyOn(fsBridge, 'isNodeAvailable').mockReturnValue(false);
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(false);
+    const applyBakedSpy = vi
+      .spyOn(cepBridge.hostApi, 'applyBakedCurve')
+      .mockResolvedValueOnce({
+        ok: true,
+        bakedCount: 8,
+        totalKeys: 10,
+        originalKeys: [
+          { ticks: '0', value: 100, interp: 0 },
+          { ticks: '84672000000', value: 150, interp: 0 },
+        ],
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        bakedCount: 8,
+        totalKeys: 10,
+        originalKeys: [
+          { ticks: '0', value: 999, interp: 1 },
+          { ticks: '84672000000', value: 999, interp: 1 },
+        ],
+      });
+
+    try {
+      useAlbertStore.setState({
+        animatedPropsState: {
+          hasSequence: true,
+          clipNodeId: 'clip-curve-1',
+          clipName: 'Scene.mp4',
+          fps: 30,
+          ticksPerFrame: 8467200000,
+          properties: [
+            {
+              componentIndex: 0,
+              componentName: 'Motion',
+              paramIndex: 1,
+              displayName: 'Scale',
+              keyCount: 2,
+              keys: [
+                { ticks: '0', value: 100, interp: 0 },
+                { ticks: '84672000000', value: 150, interp: 0 },
+              ],
+              segments: [
+                {
+                  index: 0,
+                  startTicks: '0',
+                  endTicks: '84672000000',
+                  startTimecode: '00:00:00:00',
+                  endTimecode: '00:00:00:10',
+                },
+              ],
+            },
+          ],
+        },
+        curveBackups: {},
+      });
+
+      await useAlbertStore.getState().applyCurveToProperty({
+        componentIndex: 0,
+        paramIndex: 1,
+        segmentIndex: 0,
+        curve: [0.42, 0, 0.58, 1],
+        samples: 10,
+      });
+      await useAlbertStore.getState().applyCurveToProperty({
+        componentIndex: 0,
+        paramIndex: 1,
+        segmentIndex: 0,
+        curve: [0.22, 1, 0.36, 1],
+        samples: 10,
+      });
+
+      const backup = useAlbertStore.getState().curveBackups['clip-curve-1:0:1'];
+      expect(backup).toBeDefined();
+      expect(backup.originalKeys[0].value).toBe(100);
+    } finally {
+      applyBakedSpy.mockRestore();
+      cepSpy.mockRestore();
+      nodeAvailSpy.mockRestore();
+    }
+  });
+
+  it('tracks effectsError separately from effectsStatusNote and clears it on success', async () => {
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(true);
+    const catalogSpy = vi
+      .spyOn(cepBridge.hostApi, 'getInstalledEffects')
+      .mockRejectedValueOnce(new Error('Host script timeout'))
+      .mockResolvedValueOnce({
+        videoEffects: [],
+        audioEffects: [],
+        videoTransitions: [],
+        audioTransitions: [],
+      });
+
+    try {
+      useAlbertStore.setState({
+        effectsStatusNote: 'Preset ativo',
+        effectsError: null,
+      });
+
+      await useAlbertStore.getState().refreshEffectsCatalog();
+      expect(useAlbertStore.getState().effectsError).toBe('Host script timeout');
+      expect(useAlbertStore.getState().effectsStatusNote).toBe('Preset ativo');
+
+      await useAlbertStore.getState().refreshEffectsCatalog();
+      expect(useAlbertStore.getState().effectsError).toBeNull();
+      expect(useAlbertStore.getState().effectsStatusNote).toBe('Preset ativo');
+    } finally {
+      catalogSpy.mockRestore();
+      cepSpy.mockRestore();
+    }
+  });
 });

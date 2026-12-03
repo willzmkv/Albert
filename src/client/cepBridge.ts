@@ -47,26 +47,65 @@ export function filePathToUrl(filePath: string): string {
   return encodeURI(`file://${normalized}`).replace(/#/g, '%23');
 }
 
-const EXPECTED_HOST_VERSION = '2026-12-03-v6';
+const EXPECTED_HOST_VERSION = '2026-12-03-v8';
 let jsxReloadPromise: Promise<string | null> | null = null;
+let hostInitPromise: Promise<void> | null = null;
+
+function evalRawScript(cep: CepRuntime, script: string): Promise<string> {
+  return new Promise((resolve) => {
+    cep.evalScript(script, (res) => resolve(res ?? ''));
+  });
+}
+
+function resolveExtensionJsxFile(cep: CepRuntime): string {
+  const path = getNodeModule('path');
+  let extDir = cep.getSystemPath?.('extension') ?? '';
+  if (/^file:\/\//i.test(extDir)) {
+    try {
+      extDir = decodeURI(extDir);
+    } catch {}
+    extDir = extDir.replace(/^file:\/\/(?:localhost)?/i, '').replace(/^\/([A-Za-z]:)/, '$1');
+  }
+  if (!extDir && typeof location !== 'undefined' && location.pathname) {
+    let htmlPath = location.pathname;
+    try {
+      htmlPath = decodeURI(htmlPath);
+    } catch {}
+    htmlPath = htmlPath.replace(/^\/([A-Za-z]:)/, '$1');
+    extDir = path.resolve(path.dirname(htmlPath), '..');
+  }
+  return path.join(extDir, 'jsx', 'albert-ppro.jsx').replace(/\\/g, '/');
+}
 
 async function forceReloadHostJsx(): Promise<{ ok: boolean; error?: string }> {
   if (!jsxReloadPromise) {
     jsxReloadPromise = (async (): Promise<string | null> => {
       const cep = getCep();
-      if (!cep?.getSystemPath || !isNodeAvailable()) return 'CEP runtime indisponível';
-      const path = getNodeModule('path');
-      const rawExtDir = cep.getSystemPath('extension');
-      const extDir = rawExtDir.replace(/^file:\/\/\//i, '').replace(/^\/([A-Za-z]:)/, '$1');
-      const jsxFile = path.join(extDir, 'jsx', 'albert-ppro.jsx').replace(/\\/g, '/');
+      if (!cep || !isNodeAvailable()) return 'CEP runtime ou Node indisponível';
+      const fs = getNodeModule('fs');
+      const jsxFile = resolveExtensionJsxFile(cep);
+      if (!fs.existsSync(jsxFile)) {
+        return `Arquivo JSX ausente: ${jsxFile}`;
+      }
 
-      const diagScript = `try { var __f = new File(${JSON.stringify(jsxFile)}); if (!__f.exists) { "ERR:Missing " + __f.fsName; } else { $.evalFile(__f); typeof($.albert) === "object" ? "OK" : "ERR:albert undefined after evalFile"; } } catch (__e) { "ERR:L" + (__e.line || "?") + " " + __e.toString(); }`;
-      return await new Promise<string | null>((resolve) => {
-        cep.evalScript(diagScript, (res) => {
-          if (res === 'OK') resolve(null);
-          else resolve(res || 'EvalScript error loading albert-ppro.jsx');
-        });
-      });
+      const encPath = encodeURIComponent(jsxFile);
+      const evalFileScript = `(function () { try { if (typeof($) !== "object") return "ERR:$ unavailable (" + typeof($) + ")"; if (typeof($.evalFile) !== "function") return "ERR:$.evalFile unavailable (" + typeof($.evalFile) + ")"; var __p = decodeURIComponent(${JSON.stringify(encPath)}); var __f = new File(__p); if (!__f.exists) return "ERR:Missing " + __f.fsName; $.evalFile(__f); return typeof($.albert) === "object" ? "OK" : "ERR:albert undefined after evalFile"; } catch (__e) { return "ERR:L" + (__e && __e.line ? __e.line : "?") + " " + String(__e); } })()`;
+
+      const firstRes = await evalRawScript(cep, evalFileScript);
+      if (firstRes === 'OK') return null;
+
+      // Fallback matching Frame.io ScriptLoader: decode full JSX via Node fs and eval in ExtendScript
+      try {
+        const jsxSource = fs.readFileSync(jsxFile, 'utf8');
+        const encSource = encodeURIComponent(jsxSource);
+        const inlineScript = `(function () { try { if (typeof($) !== "object") return "ERR:$ unavailable (" + typeof($) + ")"; eval(decodeURIComponent(${JSON.stringify(encSource)})); return typeof($.albert) === "object" ? "OK" : "ERR:albert undefined after inline eval"; } catch (__e) { return "ERR:Inline L" + (__e && __e.line ? __e.line : "?") + " " + String(__e); } })()`;
+        const secondRes = await evalRawScript(cep, inlineScript);
+        if (secondRes === 'OK') return null;
+        const probeRes = await evalRawScript(cep, '(function(){ return "PROBE:" + typeof($) + "/" + typeof($.evalFile); })()');
+        return `${secondRes || 'EvalScript error'} [first=${firstRes || 'empty'}; probe=${probeRes || 'empty'}]`;
+      } catch (readErr) {
+        return `${firstRes || 'EvalScript error loading albert-ppro.jsx'} (${String(readErr)})`;
+      }
     })().finally(() => {
       jsxReloadPromise = null;
     });
@@ -104,6 +143,9 @@ function evalJsxOnce<T = unknown>(method: string, params?: unknown): Promise<{ r
 }
 
 export async function callJsx<T = unknown>(method: string, params?: unknown): Promise<T> {
+  if (hostInitPromise && method !== 'initialize') {
+    await hostInitPromise.catch(() => {});
+  }
   const first = await evalJsxOnce<T>(method, params);
   if (!first.evalError) {
     return first.value as T;
@@ -129,20 +171,35 @@ export async function callJsx<T = unknown>(method: string, params?: unknown): Pr
 
 export async function ensureHostInitialized(): Promise<void> {
   if (!isRunningInCep()) return;
-  try {
-    const info = await evalJsxOnce<{ ok: boolean; hostVersion?: string }>('initialize');
-    if (info.evalError || !info.value || info.value.hostVersion !== EXPECTED_HOST_VERSION) {
-      const reload = await forceReloadHostJsx();
-      if (reload.ok) {
-        await callJsx('initialize');
+  if (!hostInitPromise) {
+    hostInitPromise = (async () => {
+      let needsReload = false;
+      try {
+        const info = await evalJsxOnce<{ ok: boolean; hostVersion?: string }>('initialize');
+        if (info.evalError || !info.value || info.value.hostVersion !== EXPECTED_HOST_VERSION) {
+          needsReload = true;
+        }
+      } catch {
+        needsReload = true;
       }
-    }
-  } catch {
-    const reload = await forceReloadHostJsx();
-    if (reload.ok) {
-      await callJsx('initialize');
-    }
+
+      if (!needsReload) return;
+
+      const reload = await forceReloadHostJsx();
+      if (!reload.ok) {
+        throw new Error(`Falha ao carregar ExtendScript do Albert: ${reload.error ?? 'erro desconhecido'}`);
+      }
+      const afterInit = await evalJsxOnce<{ ok: boolean; hostVersion?: string }>('initialize');
+      if (afterInit.evalError || !afterInit.value || afterInit.value.hostVersion !== EXPECTED_HOST_VERSION) {
+        throw new Error(
+          `Versão incompatível do host ExtendScript (${afterInit.value?.hostVersion ?? 'indefinida'}, esperado ${EXPECTED_HOST_VERSION})`,
+        );
+      }
+    })().finally(() => {
+      hostInitPromise = null;
+    });
   }
+  await hostInitPromise;
 }
 
 export function subscribeHostEvent(type: string, handler: () => void): () => void {

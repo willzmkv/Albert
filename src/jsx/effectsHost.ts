@@ -30,12 +30,14 @@ function toStringList(col: any): string[] {
   if (!col) return out;
   var len = typeof col.length === 'number' ? col.length : typeof col.numItems === 'number' ? col.numItems : 0;
   for (var i = 0; i < len; i++) {
-    var val = col[i];
-    if (typeof val === 'string' && val) {
-      out.push(val);
-    } else if (val && val.name) {
-      out.push(String(val.name));
-    }
+    try {
+      var val = col[i];
+      if (typeof val === 'string' && val) {
+        out.push(val);
+      } else if (val && val.name) {
+        out.push(String(val.name));
+      }
+    } catch (eItem) {}
   }
   return out;
 }
@@ -69,17 +71,21 @@ function isIntrinsicEffectMatchName(matchName: string): boolean {
   );
 }
 
-function findDomClipWithTrack(seq: any, clipNodeId?: string): {
+function findDomClipWithTrack(
+  seq: any,
+  clipNodeId?: string,
+  targetClipRef?: any,
+): {
   clip: any;
   trackType: 'video' | 'audio';
   trackIndex: number;
 } | null {
   if (!seq) return null;
   var targetId = clipNodeId ? String(clipNodeId) : '';
-  var firstSelected = null;
+  var firstSelected = targetClipRef || null;
   try {
-    var sel = seq.getSelection ? seq.getSelection() : [];
-    if (!targetId && sel.length > 0) {
+    var sel = seq.getSelection ? seq.getSelection() || [] : [];
+    if (!targetId && !firstSelected && sel.length > 0) {
       // Prefer video track item if both linked video + audio are selected
       firstSelected = sel[0];
       for (var s = 0; s < sel.length; s++) {
@@ -100,7 +106,7 @@ function findDomClipWithTrack(seq: any, clipNodeId?: string): {
         if (targetId && String(vClip.nodeId || '') === targetId) {
           return { clip: vClip, trackType: 'video', trackIndex: vt };
         }
-        if (!targetId && firstSelected && vClip === firstSelected) {
+        if (firstSelected && vClip === firstSelected) {
           return { clip: vClip, trackType: 'video', trackIndex: vt };
         }
       }
@@ -113,6 +119,9 @@ function findDomClipWithTrack(seq: any, clipNodeId?: string): {
       for (var ac = 0; ac < aTrack.clips.numItems; ac++) {
         var aClip = aTrack.clips[ac];
         if (targetId && String(aClip.nodeId || '') === targetId) {
+          return { clip: aClip, trackType: 'audio', trackIndex: at };
+        }
+        if (firstSelected && aClip === firstSelected) {
           return { clip: aClip, trackType: 'audio', trackIndex: at };
         }
       }
@@ -136,9 +145,11 @@ function getAllSelectedClipMatches(seq: any, targetMedia?: 'video' | 'audio' | '
 }> {
   var result: Array<{ clip: any; trackType: 'video' | 'audio'; trackIndex: number }> = [];
   if (!seq || !seq.getSelection) return result;
-  var sel = seq.getSelection();
+  var sel = seq.getSelection() || [];
   for (var i = 0; i < sel.length; i++) {
-    var found = findDomClipWithTrack(seq, String(sel[i].nodeId || ''));
+    var selClip = sel[i];
+    if (!selClip) continue;
+    var found = findDomClipWithTrack(seq, String(selClip.nodeId || ''), selClip);
     if (found) {
       if (!targetMedia || targetMedia === 'any' || found.trackType === targetMedia) {
         result.push(found);
@@ -152,6 +163,17 @@ function getQeTrackItemAt(qeTrack: any, idx: number): any {
   if (!qeTrack) return null;
   if (typeof qeTrack.getItemAt === 'function') return qeTrack.getItemAt(idx);
   if (qeTrack.items) return qeTrack.items[idx];
+  return null;
+}
+
+function readTimeSecondsSafe(tObj: any): number | null {
+  if (!tObj) return null;
+  if (typeof tObj.seconds === 'number' && isFinite(tObj.seconds)) return Number(tObj.seconds);
+  if (typeof tObj.secs === 'number' && isFinite(tObj.secs)) return Number(tObj.secs);
+  if (tObj.ticks != null) {
+    var tk = Number(tObj.ticks);
+    if (isFinite(tk)) return tk / EFFECT_TICKS_PER_SEC;
+  }
   return null;
 }
 
@@ -173,15 +195,22 @@ function findMatchingQeClip(
   if (!qeTrack) return null;
 
   var count = typeof qeTrack.numItems === 'number' ? qeTrack.numItems : 0;
-  var domStartSec = domClip.start ? Number(domClip.start.seconds) : 0;
+  var domStartTicks = domClip.start && domClip.start.ticks != null ? Number(domClip.start.ticks) : NaN;
+  var domStartSec = readTimeSecondsSafe(domClip.start);
   var domName = String(domClip.name || '');
 
   var fallbackByName = null;
   for (var i = 0; i < count; i++) {
     var item = getQeTrackItemAt(qeTrack, i);
     if (!item || String(item.type || '') === 'Empty') continue;
-    var startSec = item.start ? Number(item.start.seconds) : -9999;
-    if (Math.abs(startSec - domStartSec) < 0.005) {
+    if (isFinite(domStartTicks) && item.start && item.start.ticks != null) {
+      var itemTicks = Number(item.start.ticks);
+      if (isFinite(itemTicks) && Math.abs(itemTicks - domStartTicks) < 1300000) {
+        return item;
+      }
+    }
+    var itemSec = readTimeSecondsSafe(item.start);
+    if (domStartSec !== null && itemSec !== null && Math.abs(itemSec - domStartSec) < 0.005) {
       return item;
     }
     if (!fallbackByName && String(item.name || '') === domName) {
@@ -482,10 +511,10 @@ export function setClipEffectParamAction(opts: {
   if (opts.kind === 'color' && isArrayLike(opts.colorValue) && prop.setColorValue) {
     var rgba = opts.colorValue as number[];
     prop.setColorValue(
-      Number(rgba[0] || 255),
-      Number(rgba[1] || 0),
-      Number(rgba[2] || 0),
-      Number(rgba[3] || 0),
+      rgba[0] != null ? Number(rgba[0]) : 255,
+      rgba[1] != null ? Number(rgba[1]) : 0,
+      rgba[2] != null ? Number(rgba[2]) : 0,
+      rgba[3] != null ? Number(rgba[3]) : 0,
       true,
     );
   } else if (prop.setValue) {
@@ -579,15 +608,21 @@ export function captureClipEffectsPresetAction(opts: {
   return { components: out };
 }
 
+function componentMatchesSpec(comp: any, matchName: string, displayName: string): boolean {
+  if (!comp) return false;
+  var compMatch = String(comp.matchName || '');
+  var compDisp = String(comp.displayName || '');
+  if (matchName) {
+    return compMatch === matchName || (displayName ? compDisp === displayName : false);
+  }
+  return Boolean(displayName && compDisp === displayName);
+}
+
 function countMatchingComponents(clip: any, matchName: string, displayName: string): number {
   var cnt = 0;
   if (!clip || !clip.components) return cnt;
   for (var i = 0; i < clip.components.numItems; i++) {
-    var comp = clip.components[i];
-    if (
-      (matchName && String(comp.matchName || '') === matchName) ||
-      (!matchName && String(comp.displayName || '') === displayName)
-    ) {
+    if (componentMatchesSpec(clip.components[i], matchName, displayName)) {
       cnt++;
     }
   }
@@ -597,19 +632,14 @@ function countMatchingComponents(clip: any, matchName: string, displayName: stri
 function findNthComponent(clip: any, matchName: string, displayName: string, nth: number): any {
   if (!clip || !clip.components) return null;
   var seen = 0;
-  var lastMatch = null;
   for (var i = 0; i < clip.components.numItems; i++) {
     var comp = clip.components[i];
-    if (
-      (matchName && String(comp.matchName || '') === matchName) ||
-      (displayName && String(comp.displayName || '') === displayName)
-    ) {
-      lastMatch = comp;
+    if (componentMatchesSpec(comp, matchName, displayName)) {
       if (seen === nth) return comp;
       seen++;
     }
   }
-  return lastMatch;
+  return null;
 }
 
 function findPropInComponent(comp: any, paramSnap: any): any {

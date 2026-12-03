@@ -67,7 +67,7 @@ export function getSelectionStateAction(): Record<string, unknown> {
     };
   }
 
-  var sel = seq.getSelection();
+  var sel = seq.getSelection ? seq.getSelection() || [] : [];
   var editableClips: Record<string, unknown>[] = [];
   var maxClips = 8;
   var truncated = 0;
@@ -147,7 +147,7 @@ export function getSelectionStateAction(): Record<string, unknown> {
 }
 
 function getTargetMgtClips(seq: any): any[] {
-  var sel = seq.getSelection();
+  var sel = seq.getSelection ? seq.getSelection() || [] : [];
   var out: any[] = [];
   for (var i = 0; i < sel.length && out.length < 8; i++) {
     if (sel[i] && sel[i].getMGTComponent && sel[i].getMGTComponent() != null) {
@@ -173,14 +173,17 @@ export function setPropertyValueAction(opts: {
   for (var i = 0; i < clips.length; i++) {
     var clip = clips[i];
     var mgt = clip.getMGTComponent();
-    var prop = mgt.properties[opts.paramIndex];
-    if (!prop && opts.paramName) {
+    var prop = null;
+    if (opts.paramName) {
       for (var p = 0; p < getPropCount(mgt.properties); p++) {
         if (mgt.properties[p].displayName === opts.paramName) {
           prop = mgt.properties[p];
           break;
         }
       }
+    }
+    if (!prop) {
+      prop = mgt.properties[opts.paramIndex];
     }
     if (!prop) continue;
 
@@ -202,7 +205,7 @@ export function setPropertyValueAction(opts: {
       prop.setValue(nextJson, true);
     } else if (opts.kind === 'duration') {
       var newDur = Number(opts.value);
-      if (newDur <= 0.04) newDur = 0.04;
+      if (!isFinite(newDur) || newDur <= 0.04) newDur = 0.04;
       var inSec = clip.inPoint ? clip.inPoint.seconds : 0;
       prop.setValue(newDur + inSec, true);
       var endTime = new Time();

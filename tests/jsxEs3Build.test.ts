@@ -12,10 +12,12 @@ describe('ES3 ExtendScript build output', () => {
 
     expect(code).not.toMatch(/Object\.defineProperty/);
     expect(code).not.toMatch(/\blet\s+|\bconst\s+|=>/);
+    expect(code).not.toMatch(/[^\x09\x0a\x0d\x20-\x7e]/);
 
-    // Verify zero trailing commas in object or array literals (Adobe ExtendScript rejects them)
+    // Verify zero trailing commas and zero catchless try..finally blocks in ES3 bundle
     const sf = ts.createSourceFile('albert-ppro.jsx', code, ts.ScriptTarget.ES3, true);
     let trailingCount = 0;
+    let catchlessFinally = 0;
     function walk(node: ts.Node) {
       if (
         (ts.isObjectLiteralExpression(node) && node.properties.hasTrailingComma) ||
@@ -23,10 +25,18 @@ describe('ES3 ExtendScript build output', () => {
       ) {
         trailingCount++;
       }
+      if (ts.isTryStatement(node) && !node.catchClause && node.finallyBlock) {
+        catchlessFinally++;
+      }
       ts.forEachChild(node, walk);
     }
     walk(sf);
     expect(trailingCount).toBe(0);
+    expect(catchlessFinally).toBe(0);
+
+    // Also ensure CSXS/manifest.xml does not set <ScriptPath> (prevents PlugPlug deadlock)
+    const manifest = fs.readFileSync(path.resolve('CSXS/manifest.xml'), 'utf8');
+    expect(manifest).not.toMatch(/<ScriptPath>/i);
 
     const sandbox: Record<string, unknown> = {
       $: {},
