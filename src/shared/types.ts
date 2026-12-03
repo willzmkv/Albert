@@ -366,6 +366,7 @@ export interface EffectPresetComponentSnapshot {
   matchName: string;
   instanceName?: string;
   mediaType: 'video' | 'audio';
+  effectKind?: InstalledEffectCategory;
   anchorType?: number;
   hasArbitraryData?: boolean;
   params: EffectPresetParamSnapshot[];

@@ -6,8 +6,10 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Folder,
   FolderOpen,
   Layers,
+  List,
   Plus,
   RefreshCw,
   Search,
@@ -17,7 +19,12 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import { flattenCatalogEffects } from '../../shared/effectsUtils';
+import {
+  buildCatalogFolderTree,
+  flattenCatalogEffects,
+  type CatalogEffectEntry,
+  type CatalogFolderNode,
+} from '../../shared/effectsUtils';
 import type {
   ClipEffectComponentInfo,
   ClipEffectParamInfo,
@@ -51,6 +58,8 @@ export const EffectsPanel: React.FC = () => {
   const albertEffectPresets = useAlbertStore((s) => s.albertEffectPresets);
   const premiereEffectPresets = useAlbertStore((s) => s.premiereEffectPresets);
   const favoriteEffects = useAlbertStore((s) => s.favoriteEffects);
+  const selectedCatalogKeys = useAlbertStore((s) => s.selectedCatalogKeys);
+  const expandedEffectFolders = useAlbertStore((s) => s.expandedEffectFolders);
   const effectsStatusNote = useAlbertStore((s) => s.effectsStatusNote);
   const effectsError = useAlbertStore((s) => s.effectsError);
 
@@ -59,8 +68,14 @@ export const EffectsPanel: React.FC = () => {
   const refreshClipEffects = useAlbertStore((s) => s.refreshClipEffects);
   const refreshEffectPresets = useAlbertStore((s) => s.refreshEffectPresets);
   const applyInstalledEffect = useAlbertStore((s) => s.applyInstalledEffect);
+  const applySelectedCatalogEffects = useAlbertStore((s) => s.applySelectedCatalogEffects);
+  const toggleSelectedCatalogEffect = useAlbertStore((s) => s.toggleSelectedCatalogEffect);
+  const clearSelectedCatalogEffects = useAlbertStore((s) => s.clearSelectedCatalogEffects);
+  const setEffectFolderExpanded = useAlbertStore((s) => s.setEffectFolderExpanded);
+  const setEffectFoldersExpandedBatch = useAlbertStore((s) => s.setEffectFoldersExpandedBatch);
   const setClipEffectParam = useAlbertStore((s) => s.setClipEffectParam);
   const saveMultiEffectPreset = useAlbertStore((s) => s.saveMultiEffectPreset);
+  const saveCatalogEffectsPreset = useAlbertStore((s) => s.saveCatalogEffectsPreset);
   const applyEffectStackPreset = useAlbertStore((s) => s.applyEffectStackPreset);
   const deleteEffectPreset = useAlbertStore((s) => s.deleteEffectPreset);
   const toggleFavoriteEffect = useAlbertStore((s) => s.toggleFavoriteEffect);
@@ -68,10 +83,12 @@ export const EffectsPanel: React.FC = () => {
   const setActiveTab = useAlbertStore((s) => s.setActiveTab);
 
   const [subView, setSubView] = useState<EffectsSubView>('presets');
+  const [catalogViewMode, setCatalogViewMode] = useState<'tree' | 'flat'>('tree');
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
   const [vendorFilter, setVendorFilter] = useState<string>('all');
   const [catalogQuery, setCatalogQuery] = useState<string>('');
   const [visibleLimit, setVisibleLimit] = useState<number>(120);
+  const [catalogPresetName, setCatalogPresetName] = useState<string>('');
 
   const [presetSourceFilter, setPresetSourceFilter] = useState<'all' | 'albert' | 'prfpset'>('all');
   const [presetFolderFilter, setPresetFolderFilter] = useState<string>('all');
@@ -83,6 +100,23 @@ export const EffectsPanel: React.FC = () => {
   const [stackPresetName, setStackPresetName] = useState<string>('');
 
   const allCatalog = useMemo(() => flattenCatalogEffects(effectsCatalog), [effectsCatalog]);
+
+  const catalogByKey = useMemo(() => {
+    const map = new Map<string, CatalogEffectEntry>();
+    for (const entry of allCatalog) map.set(entry.key, entry);
+    return map;
+  }, [allCatalog]);
+
+  const selectedCatalogKeySet = useMemo(() => new Set(selectedCatalogKeys), [selectedCatalogKeys]);
+
+  const selectedCatalogEntries = useMemo(() => {
+    const out: CatalogEffectEntry[] = [];
+    for (const key of selectedCatalogKeys) {
+      const entry = catalogByKey.get(key);
+      if (entry) out.push(entry);
+    }
+    return out;
+  }, [selectedCatalogKeys, catalogByKey]);
 
   const vendorOptions = useMemo(() => {
     const set = new Set<string>();
@@ -99,12 +133,45 @@ export const EffectsPanel: React.FC = () => {
         return false;
       }
       if (vendorFilter !== 'all' && entry.vendor !== vendorFilter) return false;
-      if (q && !entry.name.toLowerCase().includes(q) && !entry.vendor.toLowerCase().includes(q)) {
+      if (
+        q &&
+        !entry.name.toLowerCase().includes(q) &&
+        !entry.vendor.toLowerCase().includes(q) &&
+        !entry.folderLabel.toLowerCase().includes(q)
+      ) {
         return false;
       }
       return true;
     });
   }, [allCatalog, kindFilter, vendorFilter, catalogQuery, favoriteEffects]);
+
+  const catalogTree = useMemo(() => buildCatalogFolderTree(filteredCatalog), [filteredCatalog]);
+
+  const forceExpandFolders =
+    catalogQuery.trim().length > 0 ||
+    kindFilter === 'favorites' ||
+    (vendorFilter !== 'all' && filteredCatalog.length <= 120);
+
+  const handleExpandCollapseAllFolders = (expand: boolean) => {
+    const patch: Record<string, boolean> = {};
+    const collect = (nodes: CatalogFolderNode[]) => {
+      for (const n of nodes) {
+        patch[n.path] = expand;
+        if (n.children.length > 0) collect(n.children);
+      }
+    };
+    collect(catalogTree);
+    setEffectFoldersExpandedBatch(patch);
+  };
+
+  const handleSaveCatalogPreset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!catalogPresetName.trim() || selectedCatalogEntries.length === 0) return;
+    const ok = await saveCatalogEffectsPreset(catalogPresetName, selectedCatalogEntries);
+    if (ok) {
+      setCatalogPresetName('');
+    }
+  };
 
   const combinedPresets = useMemo<EffectStackPreset[]>(() => {
     return [...albertEffectPresets, ...premiereEffectPresets];
@@ -303,24 +370,127 @@ export const EffectsPanel: React.FC = () => {
               ))}
             </div>
 
-            <select
-              className="prop-select"
-              value={vendorFilter}
-              onChange={(e) => {
-                setVendorFilter(e.target.value);
-                setVisibleLimit(120);
-              }}
-            >
-              <option value="all">Todos os fabricantes / pacotes ({allCatalog.length})</option>
-              {vendorOptions
-                .filter((v) => v !== 'all')
-                .map((v) => (
-                  <option key={v} value={v}>
-                    {v}
-                  </option>
-                ))}
-            </select>
+            <div className="effects-toolbar-row">
+              <select
+                className="prop-select"
+                style={{ flex: 1, minWidth: 0 }}
+                value={vendorFilter}
+                onChange={(e) => {
+                  setVendorFilter(e.target.value);
+                  setVisibleLimit(120);
+                }}
+              >
+                <option value="all">Todos pacotes / fabricantes ({allCatalog.length})</option>
+                {vendorOptions
+                  .filter((v) => v !== 'all')
+                  .map((v) => (
+                    <option key={v} value={v}>
+                      {v}
+                    </option>
+                  ))}
+              </select>
+
+              <div className="chip-group" style={{ flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className={`chip-btn ${catalogViewMode === 'tree' ? 'active' : ''}`}
+                  title="Organizar em pastas (estilo Premiere)"
+                  onClick={() => setCatalogViewMode('tree')}
+                >
+                  <Folder size={11} style={{ verticalAlign: 'middle', marginRight: 3 }} />
+                  Pastas
+                </button>
+                <button
+                  type="button"
+                  className={`chip-btn ${catalogViewMode === 'flat' ? 'active' : ''}`}
+                  title="Lista plana alfabética"
+                  onClick={() => setCatalogViewMode('flat')}
+                >
+                  <List size={11} style={{ verticalAlign: 'middle', marginRight: 3 }} />
+                  Lista
+                </button>
+              </div>
+
+              {catalogViewMode === 'tree' && catalogTree.length > 0 && (
+                <div className="chip-group" style={{ flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    style={{ height: 24, padding: '0 6px', fontSize: 10 }}
+                    title="Expandir todas as pastas"
+                    onClick={() => handleExpandCollapseAllFolders(true)}
+                  >
+                    +
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    style={{ height: 24, padding: '0 6px', fontSize: 10 }}
+                    title="Recolher todas as pastas"
+                    onClick={() => handleExpandCollapseAllFolders(false)}
+                  >
+                    -
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
+
+          {selectedCatalogEntries.length > 0 ? (
+            <div className="effects-batch-bar">
+              <div className="curves-section-head">
+                <span style={{ fontWeight: 600, fontSize: 11 }}>
+                  {selectedCatalogEntries.length} selecionado(s)
+                </span>
+                <button
+                  type="button"
+                  className="chip-btn"
+                  style={{ padding: '1px 6px', fontSize: 10 }}
+                  onClick={clearSelectedCatalogEffects}
+                >
+                  Limpar
+                </button>
+              </div>
+              <div
+                className="effects-row-sub"
+                title={selectedCatalogEntries.map((e) => e.name).join(' + ')}
+              >
+                Ordem: {selectedCatalogEntries.map((e) => e.name).join(' + ')}
+              </div>
+              <form className="effects-batch-actions" onSubmit={handleSaveCatalogPreset}>
+                <button
+                  type="button"
+                  className="curves-apply-btn"
+                  style={{ flex: '0 0 auto', padding: '0 10px', height: 26 }}
+                  onClick={() => void applySelectedCatalogEffects(selectedCatalogEntries)}
+                >
+                  <Sparkles size={11} />
+                  <span>Aplicar ({selectedCatalogEntries.length})</span>
+                </button>
+                <input
+                  type="text"
+                  className="prop-input"
+                  style={{ flex: 1, minWidth: 110, height: 26 }}
+                  value={catalogPresetName}
+                  placeholder="Nome do preset..."
+                  onChange={(e) => setCatalogPresetName(e.target.value)}
+                />
+                <button
+                  type="submit"
+                  className="btn-secondary"
+                  style={{ flex: '0 0 auto', height: 26, padding: '0 8px' }}
+                  disabled={!catalogPresetName.trim()}
+                >
+                  <BookmarkPlus size={12} />
+                  <span>Salvar</span>
+                </button>
+              </form>
+            </div>
+          ) : (
+            <div className="effects-catalog-hint">
+              Marque múltiplos efeitos abaixo para aplicar juntos ou salvar como Preset.
+            </div>
+          )}
 
           <div className="effects-scroll">
             {filteredCatalog.length === 0 ? (
@@ -332,39 +502,40 @@ export const EffectsPanel: React.FC = () => {
                     : 'Nenhum efeito corresponde aos filtros atuais.'}
                 </div>
               </div>
+            ) : catalogViewMode === 'tree' ? (
+              <div className="effects-tree-root">
+                {catalogTree.map((rootNode) => (
+                  <CatalogFolderBranch
+                    key={rootNode.id}
+                    node={rootNode}
+                    depth={0}
+                    autoExpandRoot={catalogTree.length === 1}
+                    forceExpand={forceExpandFolders}
+                    expandedFolders={expandedEffectFolders}
+                    onToggleFolder={setEffectFolderExpanded}
+                    selectedKeySet={selectedCatalogKeySet}
+                    favoriteEffects={favoriteEffects}
+                    onToggleSelect={toggleSelectedCatalogEffect}
+                    onToggleFavorite={toggleFavoriteEffect}
+                    onApplySingle={(entry) => void applyInstalledEffect(entry.name, entry.kind)}
+                  />
+                ))}
+              </div>
             ) : (
               <>
                 <div className="effects-list">
-                  {filteredCatalog.slice(0, visibleLimit).map((item) => {
-                    const isFav = favoriteEffects.has(item.key);
-                    return (
-                      <div key={item.key} className="effects-row-card">
-                        <button
-                          type="button"
-                          className={`effects-fav-btn ${isFav ? 'active' : ''}`}
-                          title="Favoritar efeito"
-                          onClick={() => toggleFavoriteEffect(item.key)}
-                        >
-                          <Star size={12} fill={isFav ? 'currentColor' : 'none'} />
-                        </button>
-                        <div className="effects-row-meta">
-                          <div className="effects-row-title">{item.name}</div>
-                          <div className="effects-row-sub">
-                            {item.vendor} · {item.kind}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          className="effects-apply-chip"
-                          title="Aplicar no(s) clipe(s) selecionado(s)"
-                          onClick={() => void applyInstalledEffect(item.name, item.kind)}
-                        >
-                          <Plus size={12} />
-                          <span>Aplicar</span>
-                        </button>
-                      </div>
-                    );
-                  })}
+                  {filteredCatalog.slice(0, visibleLimit).map((item) => (
+                    <CatalogEffectRow
+                      key={item.key}
+                      item={item}
+                      showFolderSubtitle
+                      selected={selectedCatalogKeySet.has(item.key)}
+                      isFavorite={favoriteEffects.has(item.key)}
+                      onToggleSelect={() => toggleSelectedCatalogEffect(item.key)}
+                      onToggleFavorite={() => toggleFavoriteEffect(item.key)}
+                      onApplySingle={() => void applyInstalledEffect(item.name, item.kind)}
+                    />
+                  ))}
                 </div>
                 {filteredCatalog.length > visibleLimit && (
                   <button
@@ -767,6 +938,152 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
       {param.kind === 'opaque' && (
         <div style={{ fontSize: 10, color: '#6e6e78' }}>
           Parâmetro/UI customizada do plugin (ajuste no Effect Controls nativo se necessário).
+        </div>
+      )}
+    </div>
+  );
+};
+
+interface CatalogEffectRowProps {
+  item: CatalogEffectEntry;
+  showFolderSubtitle?: boolean;
+  selected: boolean;
+  isFavorite: boolean;
+  onToggleSelect: () => void;
+  onToggleFavorite: () => void;
+  onApplySingle: () => void;
+}
+
+const CatalogEffectRow: React.FC<CatalogEffectRowProps> = ({
+  item,
+  showFolderSubtitle = false,
+  selected,
+  isFavorite,
+  onToggleSelect,
+  onToggleFavorite,
+  onApplySingle,
+}) => (
+  <div className={`effects-row-card ${selected ? 'selected' : ''}`}>
+    <label
+      className="effects-catalog-check"
+      title="Selecionar para aplicar em lote ou salvar Preset"
+      onClick={(e) => e.stopPropagation()}
+    >
+      <input type="checkbox" checked={selected} onChange={onToggleSelect} />
+    </label>
+    <button
+      type="button"
+      className={`effects-fav-btn ${isFavorite ? 'active' : ''}`}
+      title="Favoritar efeito"
+      onClick={onToggleFavorite}
+    >
+      <Star size={12} fill={isFavorite ? 'currentColor' : 'none'} />
+    </button>
+    <div
+      className="effects-row-meta"
+      style={{ cursor: 'pointer' }}
+      onClick={onToggleSelect}
+      title="Clique para selecionar/desmarcar"
+    >
+      <div className="effects-row-title">{item.name}</div>
+      <div className="effects-row-sub">
+        {showFolderSubtitle ? `${item.folderLabel} · ${item.vendor}` : item.vendor}
+      </div>
+    </div>
+    <button
+      type="button"
+      className="effects-apply-chip"
+      title="Aplicar este efeito no(s) clipe(s) selecionado(s)"
+      onClick={onApplySingle}
+    >
+      <Plus size={12} />
+      <span>Aplicar</span>
+    </button>
+  </div>
+);
+
+interface CatalogFolderBranchProps {
+  node: CatalogFolderNode;
+  depth: number;
+  autoExpandRoot: boolean;
+  forceExpand: boolean;
+  expandedFolders: Record<string, boolean>;
+  onToggleFolder: (path: string, nextState: boolean) => void;
+  selectedKeySet: Set<string>;
+  favoriteEffects: Set<string>;
+  onToggleSelect: (key: string) => void;
+  onToggleFavorite: (key: string) => void;
+  onApplySingle: (entry: CatalogEffectEntry) => void;
+}
+
+const CatalogFolderBranch: React.FC<CatalogFolderBranchProps> = ({
+  node,
+  depth,
+  autoExpandRoot,
+  forceExpand,
+  expandedFolders,
+  onToggleFolder,
+  selectedKeySet,
+  favoriteEffects,
+  onToggleSelect,
+  onToggleFavorite,
+  onApplySingle,
+}) => {
+  const hasExplicit = Object.prototype.hasOwnProperty.call(expandedFolders, node.path);
+  const expanded = forceExpand
+    ? true
+    : hasExplicit
+      ? Boolean(expandedFolders[node.path])
+      : autoExpandRoot && depth === 0;
+
+  return (
+    <div className="effects-folder-group">
+      <button
+        type="button"
+        className="effects-folder-row"
+        style={{ paddingLeft: `${6 + depth * 12}px` }}
+        onClick={() => onToggleFolder(node.path, !expanded)}
+      >
+        <span style={{ display: 'inline-flex', width: 14, justifyContent: 'center', flexShrink: 0 }}>
+          {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        </span>
+        {expanded ? <FolderOpen size={13} color="#e6b450" /> : <Folder size={13} color="#e6b450" />}
+        <span className="effects-folder-name">{node.name}</span>
+        <span className="tree-count">{node.totalCount}</span>
+      </button>
+      {expanded && (
+        <div className="effects-folder-children">
+          {node.children.map((ch) => (
+            <CatalogFolderBranch
+              key={ch.id}
+              node={ch}
+              depth={depth + 1}
+              autoExpandRoot={autoExpandRoot}
+              forceExpand={forceExpand}
+              expandedFolders={expandedFolders}
+              onToggleFolder={onToggleFolder}
+              selectedKeySet={selectedKeySet}
+              favoriteEffects={favoriteEffects}
+              onToggleSelect={onToggleSelect}
+              onToggleFavorite={onToggleFavorite}
+              onApplySingle={onApplySingle}
+            />
+          ))}
+          {node.entries.length > 0 && (
+            <div className="effects-list" style={{ paddingLeft: `${12 + depth * 12}px`, marginTop: 4, marginBottom: 4 }}>
+              {node.entries.map((item) => (
+                <CatalogEffectRow
+                  key={item.key}
+                  item={item}
+                  selected={selectedKeySet.has(item.key)}
+                  isFavorite={favoriteEffects.has(item.key)}
+                  onToggleSelect={() => onToggleSelect(item.key)}
+                  onToggleFavorite={() => onToggleFavorite(item.key)}
+                  onApplySingle={() => onApplySingle(item)}
+                />
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>

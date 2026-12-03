@@ -5,6 +5,7 @@ import type {
   AnimatedPropertiesState,
   AssetItem,
   ClipEffectsSelectionState,
+  EffectPresetComponentSnapshot,
   EffectStackPreset,
   EnrichedPropertyNode,
   FolderNode,
@@ -36,7 +37,7 @@ import {
   pickPrfpsetFileDialog,
   subscribeHostEvent,
 } from '../cepBridge';
-import { buildEnrichedPropertyTree } from './selectionEnricher';
+import { buildEnrichedPropertyTree, patchPropertyTreeValue } from './selectionEnricher';
 
 export type ActiveTab = 'browse' | 'edit' | 'curves' | 'effects';
 
@@ -85,6 +86,8 @@ interface AlbertStoreState {
   albertEffectPresets: EffectStackPreset[];
   premiereEffectPresets: EffectStackPreset[];
   favoriteEffects: Set<string>;
+  selectedCatalogKeys: string[];
+  expandedEffectFolders: Record<string, boolean>;
   effectsStatusNote: string | null;
   effectsError: string | null;
 
@@ -138,6 +141,13 @@ interface AlbertStoreState {
   refreshClipEffects: () => Promise<void>;
   refreshEffectPresets: () => void;
   applyInstalledEffect: (effectName: string, effectKind: InstalledEffectCategory) => Promise<void>;
+  applySelectedCatalogEffects: (
+    entries: Array<{ name: string; kind: InstalledEffectCategory }>,
+  ) => Promise<void>;
+  toggleSelectedCatalogEffect: (effectKey: string) => void;
+  clearSelectedCatalogEffects: () => void;
+  setEffectFolderExpanded: (folderPath: string, expanded: boolean) => void;
+  setEffectFoldersExpandedBatch: (patch: Record<string, boolean>) => void;
   setClipEffectParam: (opts: {
     clipNodeId?: string;
     componentIndex: number;
@@ -148,6 +158,11 @@ interface AlbertStoreState {
     setTimeVarying?: boolean;
   }) => Promise<void>;
   saveMultiEffectPreset: (name: string, componentIndices: number[], folderPath?: string) => Promise<boolean>;
+  saveCatalogEffectsPreset: (
+    name: string,
+    entries: Array<{ name: string; kind: InstalledEffectCategory }>,
+    folderPath?: string,
+  ) => Promise<boolean>;
   applyEffectStackPreset: (preset: EffectStackPreset) => Promise<void>;
   deleteEffectPreset: (presetId: string) => void;
   toggleFavoriteEffect: (effectKey: string) => void;
@@ -161,11 +176,97 @@ let storeBackend: ConfigStore | null = null;
 let previewGen: PreviewGenerator | null = null;
 let activeScanToken = 0;
 
+interface CoalescedChannel {
+  inFlight: boolean;
+  pending: {
+    run: () => Promise<void>;
+    waiters: Array<{ resolve: () => void; reject: (err: unknown) => void }>;
+  } | null;
+  refreshTimer: ReturnType<typeof setTimeout> | null;
+}
+
+const coalescedChannels = new Map<string, CoalescedChannel>();
+
+function enqueueLatestWins(
+  key: string,
+  run: () => Promise<void>,
+  onSettledRefresh?: () => void,
+  refreshDelayMs = 240,
+): Promise<void> {
+  let ch = coalescedChannels.get(key);
+  if (!ch) {
+    ch = { inFlight: false, pending: null, refreshTimer: null };
+    coalescedChannels.set(key, ch);
+  }
+  if (ch.refreshTimer) {
+    clearTimeout(ch.refreshTimer);
+    ch.refreshTimer = null;
+  }
+
+  return new Promise<void>((resolve, reject) => {
+    const waiter = { resolve, reject };
+    if (ch!.inFlight) {
+      // Collapse older unsent ticks; resolve superseded waiters cleanly so callers don't hang
+      const prevWaiters = ch!.pending?.waiters ?? [];
+      for (const pw of prevWaiters) pw.resolve();
+      ch!.pending = { run, waiters: [waiter] };
+      return;
+    }
+
+    ch!.inFlight = true;
+    void (async () => {
+      let current: { run: () => Promise<void>; waiters: Array<{ resolve: () => void; reject: (err: unknown) => void }> } | null = {
+        run,
+        waiters: [waiter],
+      };
+      try {
+        while (current) {
+          const batch = current;
+          current = null;
+          try {
+            await batch.run();
+            for (const w of batch.waiters) w.resolve();
+          } catch (err) {
+            for (const w of batch.waiters) w.reject(err);
+          }
+          if (ch!.pending) {
+            current = ch!.pending;
+            ch!.pending = null;
+          }
+        }
+      } finally {
+        ch!.inFlight = false;
+        if (onSettledRefresh) {
+          ch!.refreshTimer = setTimeout(() => {
+            ch!.refreshTimer = null;
+            onSettledRefresh();
+          }, refreshDelayMs);
+        }
+      }
+    })();
+  });
+}
+
 function collectExtraPrfpsetPaths(
   config: Pick<AlbertConfig, 'prfpsetPaths'>,
   cachedIndex?: { discoveredPrfpsets?: string[] } | null,
 ): string[] {
   return [...(config.prfpsetPaths ?? []), ...(cachedIndex?.discoveredPrfpsets ?? [])];
+}
+
+function buildEffectStackPreset(
+  name: string,
+  folderPath: string,
+  components: EffectPresetComponentSnapshot[],
+): EffectStackPreset {
+  return {
+    id: `albert-fx-${Date.now()}`,
+    name,
+    folderPath,
+    source: 'albert',
+    createdAt: new Date().toISOString(),
+    components,
+  };
 }
 
 function getBackend(): { cfg: ConfigStore; prev: PreviewGenerator } | null {
@@ -276,6 +377,8 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   albertEffectPresets: [],
   premiereEffectPresets: [],
   favoriteEffects: new Set(),
+  selectedCatalogKeys: [],
+  expandedEffectFolders: {},
   effectsStatusNote: null,
   effectsError: null,
 
@@ -673,16 +776,34 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
 
   updatePropertyValue: async (node, kind, value) => {
     if (node.paramIndex === undefined) return;
-    try {
-      await hostApi.setPropertyValue({
-        paramIndex: node.paramIndex,
-        paramName: node.rawDisplayName ?? node.name,
-        kind,
+    const paramName = node.rawDisplayName ?? node.name;
+    // Immediate 0ms optimistic update keeps slider dragging & readouts 60fps smooth
+    set((s) => ({
+      propertyTree: patchPropertyTreeValue(
+        s.propertyTree,
+        { paramIndex: node.paramIndex!, rawDisplayName: paramName },
         value,
-        graphicWidth: node.graphicWidth,
-        graphicHeight: node.graphicHeight,
-      });
-      await get().refreshSelection();
+        kind,
+      ),
+    }));
+    if (!isRunningInCep()) return;
+    const channelKey = `mogrt:${node.paramIndex}:${paramName}:${kind}`;
+    try {
+      await enqueueLatestWins(
+        channelKey,
+        () =>
+          hostApi.setPropertyValue({
+            paramIndex: node.paramIndex!,
+            paramName,
+            kind,
+            value,
+            graphicWidth: node.graphicWidth,
+            graphicHeight: node.graphicHeight,
+          }).then(() => undefined),
+        () => {
+          void get().refreshSelection();
+        },
+      );
     } catch (err) {
       set({ errorMessage: err instanceof Error ? err.message : String(err) });
     }
@@ -936,13 +1057,93 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     }
   },
 
-  setClipEffectParam: async (opts) => {
+  applySelectedCatalogEffects: async (entries) => {
+    if (entries.length === 0) return;
+    set({ errorMessage: null });
     try {
-      await hostApi.setClipEffectParam(opts);
+      const res = await hostApi.applyMultipleInstalledEffects({
+        effects: entries.map((e) => ({ effectName: e.name, effectKind: e.kind })),
+      });
+      const skipMsg =
+        res.skippedEffects.length > 0
+          ? ` | Ignorado(s): ${res.skippedEffects.join(', ')}`
+          : '';
+      set({
+        effectsStatusNote: `${res.appliedEffects} efeito(s) aplicado(s) (${res.appliedOperations} op.)${skipMsg}.`,
+      });
       await get().refreshClipEffects();
-      if (opts.setTimeVarying !== undefined) {
+      await get().refreshAnimatedProperties();
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  toggleSelectedCatalogEffect: (effectKey) =>
+    set((s) => {
+      const exists = s.selectedCatalogKeys.includes(effectKey);
+      return {
+        selectedCatalogKeys: exists
+          ? s.selectedCatalogKeys.filter((k) => k !== effectKey)
+          : [...s.selectedCatalogKeys, effectKey],
+      };
+    }),
+
+  clearSelectedCatalogEffects: () => set({ selectedCatalogKeys: [] }),
+
+  setEffectFolderExpanded: (folderPath, expanded) =>
+    set((s) => ({
+      expandedEffectFolders: { ...s.expandedEffectFolders, [folderPath]: expanded },
+    })),
+
+  setEffectFoldersExpandedBatch: (patch) =>
+    set((s) => ({
+      expandedEffectFolders: { ...s.expandedEffectFolders, ...patch },
+    })),
+
+  setClipEffectParam: async (opts) => {
+    if (opts.setTimeVarying !== undefined) {
+      try {
+        await hostApi.setClipEffectParam(opts);
+        await get().refreshClipEffects();
         await get().refreshAnimatedProperties();
+      } catch (err) {
+        set({ errorMessage: err instanceof Error ? err.message : String(err) });
       }
+      return;
+    }
+
+    // Optimistic local param update for smooth Effect Controls scrubbing
+    set((s) => {
+      if (!s.clipEffectsState) return s;
+      const comps = s.clipEffectsState.components.map((comp) => {
+        if (comp.componentIndex !== opts.componentIndex) return comp;
+        return {
+          ...comp,
+          properties: comp.properties.map((p) => {
+            if (p.paramIndex !== opts.paramIndex) return p;
+            if (opts.kind === 'color' && Array.isArray(opts.colorValue)) {
+              return {
+                ...p,
+                colorValue: opts.colorValue as [number, number, number, number],
+              };
+            }
+            return { ...p, value: opts.value };
+          }),
+        };
+      });
+      return { clipEffectsState: { ...s.clipEffectsState, components: comps } };
+    });
+
+    if (!isRunningInCep()) return;
+    const channelKey = `fx:${opts.clipNodeId ?? 'sel'}:${opts.componentIndex}:${opts.paramIndex}`;
+    try {
+      await enqueueLatestWins(
+        channelKey,
+        () => hostApi.setClipEffectParam(opts).then(() => undefined),
+        () => {
+          void get().refreshClipEffects();
+        },
+      );
     } catch (err) {
       set({ errorMessage: err instanceof Error ? err.message : String(err) });
     }
@@ -961,15 +1162,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       });
       if (!captured.components || captured.components.length === 0) return false;
 
-      const preset: EffectStackPreset = {
-        id: `albert-fx-${Date.now()}`,
-        name: cleanName,
-        folderPath,
-        source: 'albert',
-        createdAt: new Date().toISOString(),
-        components: captured.components,
-      };
-
+      const preset = buildEffectStackPreset(cleanName, folderPath, captured.components);
       const backend = getBackend();
       if (backend) {
         const albertEffectPresets = backend.cfg.saveEffectPreset(preset);
@@ -981,6 +1174,40 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         set((s) => ({
           albertEffectPresets: [...s.albertEffectPresets, preset],
           effectsStatusNote: `Preset "${cleanName}" salvo (${preset.components.length} efeito(s)).`,
+        }));
+      }
+      return true;
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+      return false;
+    }
+  },
+
+  saveCatalogEffectsPreset: async (name, entries, folderPath = 'Albert Stacks') => {
+    const cleanName = name.trim();
+    if (!cleanName || entries.length === 0) return false;
+
+    const components: EffectPresetComponentSnapshot[] = entries.map((e) => ({
+      displayName: e.name,
+      matchName: e.name,
+      mediaType: e.kind === 'audioEffect' || e.kind === 'audioTransition' ? 'audio' : 'video',
+      effectKind: e.kind,
+      params: [],
+    }));
+
+    const preset = buildEffectStackPreset(cleanName, folderPath, components);
+    try {
+      const backend = getBackend();
+      if (backend) {
+        const albertEffectPresets = backend.cfg.saveEffectPreset(preset);
+        set({
+          albertEffectPresets,
+          effectsStatusNote: `Preset "${cleanName}" salvo (${components.length} efeito(s)).`,
+        });
+      } else {
+        set((s) => ({
+          albertEffectPresets: [...s.albertEffectPresets, preset],
+          effectsStatusNote: `Preset "${cleanName}" salvo (${components.length} efeito(s)).`,
         }));
       }
       return true;

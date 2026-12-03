@@ -202,3 +202,42 @@ export function buildEnrichedPropertyTree(
     },
   ];
 }
+
+export function patchPropertyTreeValue(
+  nodes: EnrichedPropertyNode[],
+  target: { paramIndex: number; rawDisplayName?: string },
+  value: unknown,
+  kind: string,
+): EnrichedPropertyNode[] {
+  let changed = false;
+  const next = nodes.map((node) => {
+    if (node.kind === 'property') {
+      const sameIndex = node.paramIndex === target.paramIndex;
+      const sameName =
+        !target.rawDisplayName ||
+        (node.rawDisplayName ?? node.name) === target.rawDisplayName;
+      if (sameIndex && sameName) {
+        changed = true;
+        const patchedVal =
+          kind === 'text' &&
+          node.value &&
+          typeof node.value === 'object' &&
+          value &&
+          typeof value === 'object'
+            ? { ...(node.value as Record<string, unknown>), ...(value as Record<string, unknown>) }
+            : value;
+        return { ...node, value: patchedVal };
+      }
+      return node;
+    }
+    if (node.children.length > 0) {
+      const nextChildren = patchPropertyTreeValue(node.children, target, value, kind);
+      if (nextChildren !== node.children) {
+        changed = true;
+        return { ...node, children: nextChildren };
+      }
+    }
+    return node;
+  });
+  return changed ? next : nodes;
+}

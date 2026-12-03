@@ -105,7 +105,10 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
               value={Math.round(tv.fontSize)}
               min={4}
               max={1000}
-              onChange={(e) => updatePropertyValue(node, 'text', { fontSize: Number(e.target.value) })}
+              onChange={(e) => {
+                const n = parseFloat(e.target.value);
+                if (Number.isFinite(n)) updatePropertyValue(node, 'text', { fontSize: n });
+              }}
             />
           )}
           {tv.canEditStyle && (
@@ -220,13 +223,19 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
             type="number"
             className="prop-input"
             value={Math.round(pt[0])}
-            onChange={(e) => updatePropertyValue(node, 'point2d', [Number(e.target.value), pt[1]])}
+            onChange={(e) => {
+              const x = parseFloat(e.target.value);
+              if (Number.isFinite(x)) updatePropertyValue(node, 'point2d', [x, pt[1]]);
+            }}
           />
           <input
             type="number"
             className="prop-input"
             value={Math.round(pt[1])}
-            onChange={(e) => updatePropertyValue(node, 'point2d', [pt[0], Number(e.target.value)])}
+            onChange={(e) => {
+              const y = parseFloat(e.target.value);
+              if (Number.isFinite(y)) updatePropertyValue(node, 'point2d', [pt[0], y]);
+            }}
           />
         </div>
       </div>
@@ -256,7 +265,10 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
             step={0.1}
             min={0.1}
             value={Number(dur.toFixed(2))}
-            onChange={(e) => updatePropertyValue(node, 'duration', Number(e.target.value))}
+            onChange={(e) => {
+              const d = parseFloat(e.target.value);
+              if (Number.isFinite(d) && d > 0) updatePropertyValue(node, 'duration', d);
+            }}
           />
         </div>
       </div>
@@ -281,7 +293,7 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
             type="range"
             min={min}
             max={max}
-            step={max - min <= 5 ? 0.05 : 1}
+            step={max - min <= 5 ? 0.05 : max - min <= 50 ? 0.5 : 1}
             value={val}
             onChange={(e) => updatePropertyValue(node, 'plain', Number(e.target.value))}
           />
@@ -290,7 +302,10 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
             className="prop-input num-box"
             step={0.1}
             value={Number(val.toFixed(2))}
-            onChange={(e) => updatePropertyValue(node, 'plain', Number(e.target.value))}
+            onChange={(e) => {
+              const v = parseFloat(e.target.value);
+              if (Number.isFinite(v)) updatePropertyValue(node, 'plain', v);
+            }}
           />
         </div>
       </div>

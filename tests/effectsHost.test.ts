@@ -218,5 +218,22 @@ describe('effectsHost ExtendScript bundle', () => {
     expect(clip2Components[1].properties[0].getValue()).toBe(2.4);
     expect(clip2Components[1].properties[1].getColorValue()).toEqual([255, 61, 139, 255]);
     expect(clip2Components[2].properties[0].getValue()).toBe(18);
+
+    // Batch-apply multiple catalog effects in selection order onto ClipB
+    const batchApplied = JSON.parse(
+      albert.applyMultipleInstalledEffects(
+        JSON.stringify({
+          effects: [
+            { effectName: 'Gaussian Blur', effectKind: 'videoEffect' },
+            { effectName: 'S_Glow', effectKind: 'videoEffect' },
+          ],
+        }),
+      ),
+    ).result;
+    expect(batchApplied.appliedEffects).toBe(2);
+    expect(batchApplied.appliedOperations).toBe(2);
+    expect(clip2Components).toHaveLength(5);
+    expect(clip2Components[3].displayName).toBe('Gaussian Blur');
+    expect(clip2Components[4].displayName).toBe('S_Glow');
   });
 });

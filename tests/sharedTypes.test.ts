@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { buildCatalogFolderTree, flattenCatalogEffects } from '../src/shared/effectsUtils';
 import {
   classifyExtension,
   isIgnoredDirName,
@@ -36,5 +37,35 @@ describe('shared/types', () => {
     expect(MogrtControlType.Group).toBe(10);
     expect(MogrtControlType.Dropdown).toBe(13);
     expect(MogrtControlType.Media).toBe(14);
+  });
+
+  it('organizes Premiere effects into hierarchical Premiere-style folders', () => {
+    const entries = flattenCatalogEffects({
+      videoEffects: ['Gaussian Blur', 'Lumetri Color', 'S_Glow'],
+      audioEffects: ['Balance', 'Parametric Equalizer'],
+      videoTransitions: ['Cross Dissolve'],
+      audioTransitions: ['Constant Power'],
+    });
+    const tree = buildCatalogFolderTree(entries);
+    const rootNames = tree.map((n) => n.name);
+    expect(rootNames).toEqual([
+      'Audio Effects',
+      'Audio Transitions',
+      'Video Effects',
+      'Video Transitions',
+    ]);
+
+    const audioRoot = tree.find((n) => n.name === 'Audio Effects')!;
+    expect(audioRoot.children.map((c) => c.name)).toContain('Time and Pitch');
+    expect(audioRoot.children.map((c) => c.name)).toContain('Filter and EQ');
+
+    const videoRoot = tree.find((n) => n.name === 'Video Effects')!;
+    const blurFolder = videoRoot.children.find((c) => c.name === 'Blur & Sharpen')!;
+    expect(blurFolder.entries.map((e) => e.name)).toEqual(['Gaussian Blur']);
+
+    const sapphireFolder = videoRoot.children.find((c) => c.name === 'Sapphire')!;
+    expect(sapphireFolder.children.find((c) => c.name === 'S_Lighting')?.entries[0].name).toBe(
+      'S_Glow',
+    );
   });
 });

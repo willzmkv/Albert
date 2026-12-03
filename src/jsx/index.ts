@@ -19,6 +19,7 @@ import {
 import {
   applyEffectStackPresetAction,
   applyInstalledEffectAction,
+  applyMultipleInstalledEffectsAction,
   captureClipEffectsPresetAction,
   getClipEffectsStateAction,
   getInstalledEffectsAction,
@@ -80,7 +81,7 @@ function onProjectChanged(): void {
   }
 }
 
-var ALBERT_HOST_VERSION = '2026-12-03-v9';
+var ALBERT_HOST_VERSION = '2026-12-03-v10';
 
 function enableQeIfPresent(): void {
   try {
@@ -186,6 +187,9 @@ $.albert = {
   }),
   applyInstalledEffect: wrapCall(function (opts) {
     return applyInstalledEffectAction(opts);
+  }),
+  applyMultipleInstalledEffects: wrapCall(function (opts) {
+    return applyMultipleInstalledEffectsAction(opts);
   }),
   setClipEffectParam: wrapCall(function (opts) {
     return setClipEffectParamAction(opts);

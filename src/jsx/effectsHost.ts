@@ -423,6 +423,49 @@ export function getClipEffectsStateAction(): Record<string, unknown> {
   };
 }
 
+function resolveCatalogQeEffect(
+  effectName: string,
+  effectKind: 'videoEffect' | 'audioEffect' | 'videoTransition' | 'audioTransition',
+): any {
+  if (typeof qe === 'undefined' || !qe || !qe.project) return null;
+  if (effectKind === 'videoEffect' && qe.project.getVideoEffectByName) {
+    return qe.project.getVideoEffectByName(effectName);
+  }
+  if (effectKind === 'audioEffect' && qe.project.getAudioEffectByName) {
+    return qe.project.getAudioEffectByName(effectName);
+  }
+  if (effectKind === 'videoTransition' && qe.project.getVideoTransitionByName) {
+    return qe.project.getVideoTransitionByName(effectName);
+  }
+  if (effectKind === 'audioTransition' && qe.project.getAudioTransitionByName) {
+    return qe.project.getAudioTransitionByName(effectName);
+  }
+  return null;
+}
+
+function applyQeFxToClipItem(
+  qeItem: any,
+  fxObj: any,
+  effectKind: 'videoEffect' | 'audioEffect' | 'videoTransition' | 'audioTransition',
+): boolean {
+  if (!qeItem || !fxObj) return false;
+  try {
+    if (effectKind === 'videoEffect' && qeItem.addVideoEffect) {
+      qeItem.addVideoEffect(fxObj);
+      return true;
+    }
+    if (effectKind === 'audioEffect' && qeItem.addAudioEffect) {
+      qeItem.addAudioEffect(fxObj);
+      return true;
+    }
+    if ((effectKind === 'videoTransition' || effectKind === 'audioTransition') && qeItem.addTransition) {
+      qeItem.addTransition(fxObj);
+      return true;
+    }
+  } catch (e) {}
+  return false;
+}
+
 export function applyInstalledEffectAction(opts: {
   effectName: string;
   effectKind: 'videoEffect' | 'audioEffect' | 'videoTransition' | 'audioTransition';
@@ -443,17 +486,7 @@ export function applyInstalledEffectAction(opts: {
     );
   }
 
-  var fxObj: any = null;
-  if (opts.effectKind === 'videoEffect' && qe.project.getVideoEffectByName) {
-    fxObj = qe.project.getVideoEffectByName(opts.effectName);
-  } else if (opts.effectKind === 'audioEffect' && qe.project.getAudioEffectByName) {
-    fxObj = qe.project.getAudioEffectByName(opts.effectName);
-  } else if (opts.effectKind === 'videoTransition' && qe.project.getVideoTransitionByName) {
-    fxObj = qe.project.getVideoTransitionByName(opts.effectName);
-  } else if (opts.effectKind === 'audioTransition' && qe.project.getAudioTransitionByName) {
-    fxObj = qe.project.getAudioTransitionByName(opts.effectName);
-  }
-
+  var fxObj = resolveCatalogQeEffect(opts.effectName, opts.effectKind);
   if (!fxObj) {
     throw new Error('Efeito não encontrado no Premiere Pro: ' + opts.effectName);
   }
@@ -461,22 +494,9 @@ export function applyInstalledEffectAction(opts: {
   var appliedCount = 0;
   for (var i = 0; i < clips.length; i++) {
     var qeItem = findMatchingQeClip(qeSeq, clips[i].clip, clips[i].trackType, clips[i].trackIndex);
-    if (!qeItem) continue;
-    try {
-      if (opts.effectKind === 'videoEffect' && qeItem.addVideoEffect) {
-        qeItem.addVideoEffect(fxObj);
-        appliedCount++;
-      } else if (opts.effectKind === 'audioEffect' && qeItem.addAudioEffect) {
-        qeItem.addAudioEffect(fxObj);
-        appliedCount++;
-      } else if (
-        (opts.effectKind === 'videoTransition' || opts.effectKind === 'audioTransition') &&
-        qeItem.addTransition
-      ) {
-        qeItem.addTransition(fxObj);
-        appliedCount++;
-      }
-    } catch (e) {}
+    if (applyQeFxToClipItem(qeItem, fxObj, opts.effectKind)) {
+      appliedCount++;
+    }
   }
 
   if (appliedCount === 0) {
@@ -484,6 +504,75 @@ export function applyInstalledEffectAction(opts: {
   }
 
   return { appliedCount: appliedCount };
+}
+
+export function applyMultipleInstalledEffectsAction(opts: {
+  effects: Array<{
+    effectName: string;
+    effectKind: 'videoEffect' | 'audioEffect' | 'videoTransition' | 'audioTransition';
+  }>;
+}): {
+  appliedEffects: number;
+  appliedOperations: number;
+  skippedEffects: string[];
+} {
+  ensureQeReady();
+  var seq = app.project ? app.project.activeSequence : null;
+  var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
+  if (!seq || !qeSeq) throw new Error('Nenhuma sequencia ativa no Premiere Pro.');
+
+  var items = opts && opts.effects ? opts.effects : [];
+  if (items.length === 0) {
+    return { appliedEffects: 0, appliedOperations: 0, skippedEffects: [] };
+  }
+
+  var clips = getAllSelectedClipMatches(seq, 'any');
+  if (clips.length === 0) {
+    throw new Error('Selecione pelo menos um clipe na timeline para aplicar os efeitos.');
+  }
+
+  var appliedEffects = 0;
+  var appliedOperations = 0;
+  var skippedEffects: string[] = [];
+
+  for (var eIdx = 0; eIdx < items.length; eIdx++) {
+    var entry = items[eIdx];
+    var wantMedia: 'video' | 'audio' =
+      entry.effectKind === 'audioEffect' || entry.effectKind === 'audioTransition' ? 'audio' : 'video';
+    var fxObj = resolveCatalogQeEffect(entry.effectName, entry.effectKind);
+    if (!fxObj) {
+      skippedEffects.push(entry.effectName);
+      continue;
+    }
+
+    var hitsForThisEffect = 0;
+    for (var cIdx = 0; cIdx < clips.length; cIdx++) {
+      if (clips[cIdx].trackType !== wantMedia) continue;
+      var qeItem = findMatchingQeClip(qeSeq, clips[cIdx].clip, clips[cIdx].trackType, clips[cIdx].trackIndex);
+      if (applyQeFxToClipItem(qeItem, fxObj, entry.effectKind)) {
+        hitsForThisEffect++;
+        appliedOperations++;
+      }
+    }
+
+    if (hitsForThisEffect > 0) {
+      appliedEffects++;
+    } else {
+      skippedEffects.push(entry.effectName);
+    }
+  }
+
+  if (appliedEffects === 0 && skippedEffects.length > 0) {
+    throw new Error(
+      'Nenhum efeito pôde ser aplicado nos clipes selecionados (' + skippedEffects.join(', ') + ').',
+    );
+  }
+
+  return {
+    appliedEffects: appliedEffects,
+    appliedOperations: appliedOperations,
+    skippedEffects: skippedEffects,
+  };
 }
 
 export function setClipEffectParamAction(opts: {
@@ -673,6 +762,7 @@ export function applyEffectStackPresetAction(opts: {
     matchName: string;
     instanceName?: string;
     mediaType: 'video' | 'audio';
+    effectKind?: 'videoEffect' | 'audioEffect' | 'videoTransition' | 'audioTransition';
     params: Array<{
       paramIndex: number;
       displayName: string;
@@ -710,6 +800,19 @@ export function applyEffectStackPresetAction(opts: {
     for (var sIdx = 0; sIdx < opts.components.length; sIdx++) {
       var spec = opts.components[sIdx];
       if (spec.mediaType !== clipInfo.trackType) continue;
+
+      if (
+        spec.effectKind === 'videoTransition' ||
+        spec.effectKind === 'audioTransition'
+      ) {
+        var transFx = resolveCatalogQeEffect(spec.displayName, spec.effectKind);
+        if (applyQeFxToClipItem(qeItem, transFx, spec.effectKind)) {
+          appliedComponents++;
+        } else {
+          skippedComponents.push(spec.displayName || spec.matchName);
+        }
+        continue;
+      }
 
       var targetComp: any = null;
       if (isIntrinsicEffectMatchName(spec.matchName)) {

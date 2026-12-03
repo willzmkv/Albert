@@ -47,7 +47,7 @@ export function filePathToUrl(filePath: string): string {
   return encodeURI(`file://${normalized}`).replace(/#/g, '%23');
 }
 
-const EXPECTED_HOST_VERSION = '2026-12-03-v9';
+const EXPECTED_HOST_VERSION = '2026-12-03-v10';
 let jsxReloadPromise: Promise<string | null> | null = null;
 let hostInitPromise: Promise<void> | null = null;
 
@@ -323,6 +323,14 @@ export const hostApi = {
   getClipEffectsState: () => callJsx<ClipEffectsSelectionState>('getClipEffectsState'),
   applyInstalledEffect: (payload: { effectName: string; effectKind: InstalledEffectCategory }) =>
     callJsx<{ appliedCount: number }>('applyInstalledEffect', payload),
+  applyMultipleInstalledEffects: (payload: {
+    effects: Array<{ effectName: string; effectKind: InstalledEffectCategory }>;
+  }) =>
+    callJsx<{
+      appliedEffects: number;
+      appliedOperations: number;
+      skippedEffects: string[];
+    }>('applyMultipleInstalledEffects', payload),
   setClipEffectParam: (payload: {
     clipNodeId?: string;
     componentIndex: number;

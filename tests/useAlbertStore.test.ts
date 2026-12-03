@@ -460,4 +460,113 @@ describe('useAlbertStore curves integration', () => {
       cepSpy.mockRestore();
     }
   });
+
+  it('optimistically updates MOGRT slider values and coalesces rapid drag updates in flight', async () => {
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(true);
+    let resolveFirst!: () => void;
+    const firstGate = new Promise<void>((r) => {
+      resolveFirst = r;
+    });
+    const sentValues: number[] = [];
+    const setPropSpy = vi
+      .spyOn(cepBridge.hostApi, 'setPropertyValue')
+      .mockImplementation(async (payload) => {
+        sentValues.push(Number(payload.value));
+        if (sentValues.length === 1) {
+          await firstGate;
+        }
+        return { ok: true };
+      });
+    const selSpy = vi.spyOn(cepBridge.hostApi, 'getSelectionState').mockResolvedValue({
+      hasSequence: false,
+      sequenceId: null,
+      sequenceName: null,
+      sequenceWidth: 1920,
+      sequenceHeight: 1080,
+      frameRate: 30,
+      totalSelectedClips: 0,
+      editableClips: [],
+      truncatedCount: 0,
+    });
+
+    try {
+      const sliderNode = {
+        id: 'prop-1-Opacity',
+        name: 'BG Opacity',
+        kind: 'property' as const,
+        controlType: MogrtControlType.Slider,
+        paramIndex: 1,
+        rawDisplayName: 'BG Opacity',
+        value: 0,
+        children: [],
+      };
+      useAlbertStore.setState({ propertyTree: [sliderNode] });
+
+      const p1 = useAlbertStore.getState().updatePropertyValue(sliderNode, 'plain', 15);
+      // Optimistic tree update is synchronous before IPC resolves
+      expect(useAlbertStore.getState().propertyTree[0].value).toBe(15);
+
+      const p2 = useAlbertStore.getState().updatePropertyValue(sliderNode, 'plain', 45);
+      const p3 = useAlbertStore.getState().updatePropertyValue(sliderNode, 'plain', 75);
+      const p4 = useAlbertStore.getState().updatePropertyValue(sliderNode, 'plain', 100);
+      expect(useAlbertStore.getState().propertyTree[0].value).toBe(100);
+      expect(sentValues).toEqual([15]);
+
+      resolveFirst();
+      await Promise.all([p1, p2, p3, p4]);
+      expect(sentValues).toEqual([15, 100]);
+    } finally {
+      setPropSpy.mockRestore();
+      selSpy.mockRestore();
+      cepSpy.mockRestore();
+    }
+  });
+
+  it('saves catalog effect selections directly as a preset and batch-applies selected catalog effects', async () => {
+    const nodeAvailSpy = vi.spyOn(fsBridge, 'isNodeAvailable').mockReturnValue(false);
+    const batchSpy = vi.spyOn(cepBridge.hostApi, 'applyMultipleInstalledEffects').mockResolvedValue({
+      appliedEffects: 2,
+      appliedOperations: 2,
+      skippedEffects: [],
+    });
+    const clipFxSpy = vi.spyOn(cepBridge.hostApi, 'getClipEffectsState').mockResolvedValue({
+      hasSequence: true,
+      clipNodeId: null,
+      clipName: null,
+      mediaType: null,
+      durationSeconds: 0,
+      fps: 30,
+      components: [],
+    });
+
+    try {
+      useAlbertStore.setState({
+        albertEffectPresets: [],
+        selectedCatalogKeys: ['videoEffect:S_Glow', 'videoEffect:Gaussian Blur'],
+      });
+
+      const entries = [
+        { name: 'S_Glow', kind: 'videoEffect' as const },
+        { name: 'Gaussian Blur', kind: 'videoEffect' as const },
+      ];
+      const saved = await useAlbertStore.getState().saveCatalogEffectsPreset('Quick Stack', entries);
+      expect(saved).toBe(true);
+      const preset = useAlbertStore.getState().albertEffectPresets[0];
+      expect(preset.name).toBe('Quick Stack');
+      expect(preset.components.map((c) => c.displayName)).toEqual(['S_Glow', 'Gaussian Blur']);
+
+      await useAlbertStore.getState().applySelectedCatalogEffects(entries);
+      expect(batchSpy).toHaveBeenCalledWith({
+        effects: [
+          { effectName: 'S_Glow', effectKind: 'videoEffect' },
+          { effectName: 'Gaussian Blur', effectKind: 'videoEffect' },
+        ],
+      });
+      expect(useAlbertStore.getState().effectsStatusNote).toContain('2 efeito(s) aplicado(s)');
+    } finally {
+      batchSpy.mockRestore();
+      clipFxSpy.mockRestore();
+      nodeAvailSpy.mockRestore();
+    }
+  });
 });
