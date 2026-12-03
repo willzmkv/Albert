@@ -1217,6 +1217,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   refreshEffectsCatalog: async () => {
     if (!isRunningInCep()) return;
     try {
+      await ensureHostInitialized();
       const effectsCatalog = await hostApi.getInstalledEffects();
       set({ effectsCatalog, effectsError: null });
     } catch (err) {

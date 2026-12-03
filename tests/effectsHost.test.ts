@@ -831,7 +831,7 @@ describe('effectsHost ExtendScript bundle', () => {
     }> = [];
     const slideProp = createFakeProp('Slide', 0);
 
-    const pushTrTemplate = {
+    const pushTrTemplate: { name?: string; matchName: string } = {
       name: 'Push',
       matchName: 'AE.ADBE Push',
     };
@@ -1121,8 +1121,10 @@ describe('effectsHost ExtendScript bundle', () => {
     expect(addTransitionCalls[addTransitionCalls.length - 1].atStart).toBe(false);
 
     // 6. Real Premiere scenario: DOM track has NO .transitions (only QETrack.numTransitions), empty QE wrapper on wrong guesses,
+    //    valid QEVideoTransition even if it lacks `.name` when listed in getVideoTransitionList,
     //    only 2-arg addTransition(fx, atStart) adds to QETrack, and dropping .albertbricks onto empty V2 still targets ClipA on V1.
     delete vTrack0.transitions;
+    delete pushTrTemplate.name;
     useQeTrackOnlyForTransitions = true;
     onlyAllowTwoArgTransition = true;
     slideProp.setValue(0);

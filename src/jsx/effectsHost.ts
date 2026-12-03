@@ -300,18 +300,9 @@ function lookupQeItemWithFallbacks(
     }
   }
 
-  // Adobe QE wrappers return empty stub objects ({ name: "" }) for missing plugins,
-  // so direct.name must be non-empty to count as a real match.
-  for (var c = 0; c < candidates.length; c++) {
-    try {
-      var direct = qe.project[getterName](candidates[c]);
-      if (direct && direct.name && trimSpaces(String(direct.name)) !== '') {
-        return direct;
-      }
-    } catch (e) {}
-  }
-
-  // Case-insensitive + whitespace-normalized scan against Premiere's installed QE list
+  // 1. Prefer matching against Premiere's authoritative installed QE list first.
+  // This avoids Adobe QE empty-stub objects returned by getter(wrongName) and also works
+  // even when valid QEVideoTransition objects omit `.name`.
   if (typeof qe.project[listFnName] === 'function') {
     try {
       var list = toStringList(qe.project[listFnName]());
@@ -321,9 +312,7 @@ function lookupQeItemWithFallbacks(
         for (var lIdx = 0; lIdx < list.length; lIdx++) {
           if (normalizeLookupKey(list[lIdx]) === normCand) {
             var matched = qe.project[getterName](list[lIdx]);
-            if (matched && matched.name && trimSpaces(String(matched.name)) !== '') {
-              return matched;
-            }
+            if (matched) return matched;
           }
         }
       }
@@ -335,13 +324,23 @@ function lookupQeItemWithFallbacks(
           var leaf = String(list[l2] || '').replace(/^.*[/\\]/, '');
           if (normalizeLookupKey(leaf) === normCand2) {
             var matchedLeaf = qe.project[getterName](list[l2]);
-            if (matchedLeaf && matchedLeaf.name && trimSpaces(String(matchedLeaf.name)) !== '') {
-              return matchedLeaf;
-            }
+            if (matchedLeaf) return matchedLeaf;
           }
         }
       }
     } catch (eList) {}
+  }
+
+  // 2. Fallback to direct getter (e.g., hidden plugins or environments without listFn).
+  // Adobe QE wrappers return empty stub objects ({ name: "" }) for missing plugins,
+  // so direct.name must be non-empty here.
+  for (var c = 0; c < candidates.length; c++) {
+    try {
+      var direct = qe.project[getterName](candidates[c]);
+      if (direct && direct.name && trimSpaces(String(direct.name)) !== '') {
+        return direct;
+      }
+    } catch (e) {}
   }
 
   return null;

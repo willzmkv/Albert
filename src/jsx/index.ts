@@ -86,7 +86,7 @@ function onProjectChanged(): void {
   }
 }
 
-var ALBERT_HOST_VERSION = '2026-12-03-v14';
+var ALBERT_HOST_VERSION = '2026-12-03-v15';
 
 function enableQeIfPresent(): void {
   try {
@@ -94,7 +94,7 @@ function enableQeIfPresent(): void {
   } catch (e) {}
 }
 
-export function initializeHost(): { ok: boolean; hostVersion: string } {
+export function initializeHost(): { ok: boolean; hostVersion: string; jsxStamp: string } {
   enableQeIfPresent();
   $.__albertDispatchEvent = dispatchCepEvent;
   if (!$.__albertEventsBound) {
@@ -107,7 +107,11 @@ export function initializeHost(): { ok: boolean; hostVersion: string } {
       }
     } catch (e) {}
   }
-  return { ok: true, hostVersion: ALBERT_HOST_VERSION };
+  return {
+    ok: true,
+    hostVersion: ALBERT_HOST_VERSION,
+    jsxStamp: String($.__albertJsxStamp || ''),
+  };
 }
 
 $.albert = {

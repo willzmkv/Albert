@@ -48,9 +48,22 @@ export function filePathToUrl(filePath: string): string {
   return encodeURI(`file://${normalized}`).replace(/#/g, '%23');
 }
 
-const EXPECTED_HOST_VERSION = '2026-12-03-v14';
+const EXPECTED_HOST_VERSION = '2026-12-03-v15';
 let jsxReloadPromise: Promise<string | null> | null = null;
 let hostInitPromise: Promise<void> | null = null;
+
+function getDeployedJsxStamp(cep: CepRuntime): string {
+  if (!isNodeAvailable()) return '';
+  try {
+    const fs = getNodeModule('fs');
+    const jsxFile = resolveExtensionJsxFile(cep);
+    if (!fs.existsSync(jsxFile)) return '';
+    const st = fs.statSync(jsxFile);
+    return `${st.size}:${Math.round(st.mtimeMs)}`;
+  } catch {
+    return '';
+  }
+}
 
 function evalRawScript(cep: CepRuntime, script: string): Promise<string> {
   return new Promise((resolve) => {
@@ -89,8 +102,10 @@ async function forceReloadHostJsx(): Promise<{ ok: boolean; error?: string }> {
         return `Arquivo JSX ausente: ${jsxFile}`;
       }
 
+      const fileStamp = getDeployedJsxStamp(cep);
+      const stampLit = JSON.stringify(fileStamp);
       const encPath = encodeURIComponent(jsxFile);
-      const evalFileScript = `(function () { try { if (typeof($) !== "object") return "ERR:$ unavailable (" + typeof($) + ")"; if (typeof($.evalFile) !== "function") return "ERR:$.evalFile unavailable (" + typeof($.evalFile) + ")"; var __p = decodeURIComponent(${JSON.stringify(encPath)}); var __f = new File(__p); if (!__f.exists) return "ERR:Missing " + __f.fsName; $.evalFile(__f); return typeof($.albert) === "object" ? "OK" : "ERR:albert undefined after evalFile"; } catch (__e) { return "ERR:L" + (__e && __e.line ? __e.line : "?") + " " + String(__e); } })()`;
+      const evalFileScript = `(function () { try { if (typeof($) !== "object") return "ERR:$ unavailable (" + typeof($) + ")"; if (typeof($.evalFile) !== "function") return "ERR:$.evalFile unavailable (" + typeof($.evalFile) + ")"; var __p = decodeURIComponent(${JSON.stringify(encPath)}); var __f = new File(__p); if (!__f.exists) return "ERR:Missing " + __f.fsName; $.evalFile(__f); $.__albertJsxStamp = ${stampLit}; return typeof($.albert) === "object" ? "OK" : "ERR:albert undefined after evalFile"; } catch (__e) { return "ERR:L" + (__e && __e.line ? __e.line : "?") + " " + String(__e); } })()`;
 
       const firstRes = await evalRawScript(cep, evalFileScript);
       if (firstRes === 'OK') return null;
@@ -99,7 +114,7 @@ async function forceReloadHostJsx(): Promise<{ ok: boolean; error?: string }> {
       try {
         const jsxSource = fs.readFileSync(jsxFile, 'utf8');
         const encSource = encodeURIComponent(jsxSource);
-        const inlineScript = `(function () { try { if (typeof($) !== "object") return "ERR:$ unavailable (" + typeof($) + ")"; eval(decodeURIComponent(${JSON.stringify(encSource)})); return typeof($.albert) === "object" ? "OK" : "ERR:albert undefined after inline eval"; } catch (__e) { return "ERR:Inline L" + (__e && __e.line ? __e.line : "?") + " " + String(__e); } })()`;
+        const inlineScript = `(function () { try { if (typeof($) !== "object") return "ERR:$ unavailable (" + typeof($) + ")"; eval(decodeURIComponent(${JSON.stringify(encSource)})); $.__albertJsxStamp = ${stampLit}; return typeof($.albert) === "object" ? "OK" : "ERR:albert undefined after inline eval"; } catch (__e) { return "ERR:Inline L" + (__e && __e.line ? __e.line : "?") + " " + String(__e); } })()`;
         const secondRes = await evalRawScript(cep, inlineScript);
         if (secondRes === 'OK') return null;
         const probeRes = await evalRawScript(cep, '(function(){ return "PROBE:" + typeof($) + "/" + typeof($.evalFile); })()');
@@ -171,14 +186,31 @@ export async function callJsx<T = unknown>(method: string, params?: unknown): Pr
 }
 
 export async function ensureHostInitialized(): Promise<void> {
-  if (!isRunningInCep()) return;
+  const cep = getCep();
+  if (!cep) return;
   if (!hostInitPromise) {
     hostInitPromise = (async () => {
+      const currentStamp = getDeployedJsxStamp(cep);
       let needsReload = false;
       try {
-        const info = await evalJsxOnce<{ ok: boolean; hostVersion?: string }>('initialize');
-        if (info.evalError || !info.value || info.value.hostVersion !== EXPECTED_HOST_VERSION) {
+        const info = await evalJsxOnce<{
+          ok: boolean;
+          hostVersion?: string;
+          jsxStamp?: string;
+        }>('initialize');
+        const loadedStamp = info.value?.jsxStamp ?? '';
+        const stampMismatch =
+          Boolean(currentStamp) && loadedStamp !== '' && loadedStamp !== currentStamp;
+        if (
+          info.evalError ||
+          !info.value ||
+          info.value.hostVersion !== EXPECTED_HOST_VERSION ||
+          stampMismatch
+        ) {
           needsReload = true;
+        } else if (currentStamp && loadedStamp === '') {
+          // Stamp the already-current host once so subsequent deploys auto-detect changes
+          await evalRawScript(cep, `$.__albertJsxStamp = ${JSON.stringify(currentStamp)};`);
         }
       } catch {
         needsReload = true;
