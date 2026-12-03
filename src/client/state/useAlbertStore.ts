@@ -92,6 +92,7 @@ interface AlbertStoreState {
   capturingPreviewIds: Record<string, boolean>;
   effectsStatusNote: string | null;
   effectsError: string | null;
+  applyingEffects: boolean;
 
   initialize: () => Promise<void>;
   refreshLibraries: () => Promise<void>;
@@ -175,6 +176,7 @@ interface AlbertStoreState {
     value?: unknown;
     colorValue?: number[];
     setTimeVarying?: boolean;
+    toggleKeyframeAtPlayhead?: boolean;
   }) => Promise<void>;
   saveMultiEffectPreset: (name: string, componentIndices: number[], folderPath?: string) => Promise<boolean>;
   saveCatalogEffectsPreset: (
@@ -194,6 +196,35 @@ interface AlbertStoreState {
 let storeBackend: ConfigStore | null = null;
 let previewGen: PreviewGenerator | null = null;
 let activeScanToken = 0;
+let activeClipEffectsRefreshToken = 0;
+let applyEffectsInFlight = false;
+
+async function executeGuardedEffectsApply(
+  set: (partial: Partial<AlbertStoreState>) => void,
+  get: () => AlbertStoreState,
+  run: () => Promise<string>,
+): Promise<void> {
+  if (applyEffectsInFlight || get().applyingEffects) return;
+  applyEffectsInFlight = true;
+  set({ applyingEffects: true, errorMessage: null });
+  try {
+    const statusNote = await run();
+    set({ effectsStatusNote: statusNote });
+    await get().refreshClipEffects();
+    await get().refreshAnimatedProperties();
+    if (isRunningInCep()) {
+      setTimeout(() => {
+        void get().refreshClipEffects();
+        void get().refreshAnimatedProperties();
+      }, 280);
+    }
+  } catch (err) {
+    set({ errorMessage: err instanceof Error ? err.message : String(err) });
+  } finally {
+    applyEffectsInFlight = false;
+    set({ applyingEffects: false });
+  }
+}
 
 interface CoalescedChannel {
   inFlight: boolean;
@@ -402,6 +433,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   capturingPreviewIds: {},
   effectsStatusNote: null,
   effectsError: null,
+  applyingEffects: false,
 
   initialize: async () => {
     if (get().initialized) return;
@@ -1177,10 +1209,13 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
 
   refreshClipEffects: async () => {
     if (!isRunningInCep()) return;
+    const token = ++activeClipEffectsRefreshToken;
     try {
       const clipEffectsState = await hostApi.getClipEffectsState();
+      if (token !== activeClipEffectsRefreshToken) return;
       set({ clipEffectsState, effectsError: null });
     } catch (err) {
+      if (token !== activeClipEffectsRefreshToken) return;
       set({ effectsError: err instanceof Error ? err.message : String(err) });
     }
   },
@@ -1200,21 +1235,15 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   },
 
   applyInstalledEffect: async (effectName, effectKind) => {
-    set({ errorMessage: null });
-    try {
+    await executeGuardedEffectsApply(set, get, async () => {
       const res = await hostApi.applyInstalledEffect({ effectName, effectKind });
-      set({ effectsStatusNote: `"${effectName}" aplicado em ${res.appliedCount} clipe(s).` });
-      await get().refreshClipEffects();
-      await get().refreshAnimatedProperties();
-    } catch (err) {
-      set({ errorMessage: err instanceof Error ? err.message : String(err) });
-    }
+      return `"${effectName}" aplicado em ${res.appliedCount} clipe(s).`;
+    });
   },
 
   applySelectedCatalogEffects: async (entries) => {
     if (entries.length === 0) return;
-    set({ errorMessage: null });
-    try {
+    await executeGuardedEffectsApply(set, get, async () => {
       const res = await hostApi.applyMultipleInstalledEffects({
         effects: entries.map((e) => ({ effectName: e.name, effectKind: e.kind })),
       });
@@ -1222,14 +1251,8 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         res.skippedEffects.length > 0
           ? ` | Ignorado(s): ${res.skippedEffects.join(', ')}`
           : '';
-      set({
-        effectsStatusNote: `${res.appliedEffects} efeito(s) aplicado(s) (${res.appliedOperations} op.)${skipMsg}.`,
-      });
-      await get().refreshClipEffects();
-      await get().refreshAnimatedProperties();
-    } catch (err) {
-      set({ errorMessage: err instanceof Error ? err.message : String(err) });
-    }
+      return `${res.appliedEffects} efeito(s) aplicado(s) (${res.appliedOperations} op.)${skipMsg}.`;
+    });
   },
 
   toggleSelectedCatalogEffect: (effectKey) =>
@@ -1263,21 +1286,14 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       for (const c of p.components) mergedComponents.push(c);
     }
     if (mergedComponents.length === 0) return;
-    set({ errorMessage: null });
-    try {
+    await executeGuardedEffectsApply(set, get, async () => {
       const res = await hostApi.applyEffectStackPreset({ components: mergedComponents });
       const skipMsg =
         res.skippedComponents.length > 0
           ? ` | Não encontrados: ${res.skippedComponents.join(', ')}`
           : '';
-      set({
-        effectsStatusNote: `${presets.length} preset(s): ${res.appliedComponents} efeito(s) aplicado(s), ${res.updatedParams} param(s)${skipMsg}.`,
-      });
-      await get().refreshClipEffects();
-      await get().refreshAnimatedProperties();
-    } catch (err) {
-      set({ errorMessage: err instanceof Error ? err.message : String(err) });
-    }
+      return `${presets.length} preset(s): ${res.appliedComponents} efeito(s) aplicado(s), ${res.updatedParams} param(s)${skipMsg}.`;
+    });
   },
 
   saveCombinedPresetsAsStack: async (name, presets, folderPath = 'Albert Stacks') => {
@@ -1335,7 +1351,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     })),
 
   setClipEffectParam: async (opts) => {
-    if (opts.setTimeVarying !== undefined) {
+    if (opts.setTimeVarying !== undefined || opts.toggleKeyframeAtPlayhead) {
       try {
         await hostApi.setClipEffectParam(opts);
         await get().refreshClipEffects();
@@ -1376,6 +1392,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         () => hostApi.setClipEffectParam(opts).then(() => undefined),
         () => {
           void get().refreshClipEffects();
+          void get().refreshAnimatedProperties();
         },
       );
     } catch (err) {
@@ -1452,8 +1469,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   },
 
   applyEffectStackPreset: async (preset) => {
-    set({ errorMessage: null });
-    try {
+    await executeGuardedEffectsApply(set, get, async () => {
       const res = await hostApi.applyEffectStackPreset({
         components: preset.components,
       });
@@ -1461,14 +1477,8 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         res.skippedComponents.length > 0
           ? ` | Não encontrados: ${res.skippedComponents.join(', ')}`
           : '';
-      set({
-        effectsStatusNote: `Preset "${preset.name}": ${res.appliedComponents} efeito(s) aplicado(s), ${res.updatedParams} param(s)${skipMsg}.`,
-      });
-      await get().refreshClipEffects();
-      await get().refreshAnimatedProperties();
-    } catch (err) {
-      set({ errorMessage: err instanceof Error ? err.message : String(err) });
-    }
+      return `Preset "${preset.name}": ${res.appliedComponents} efeito(s) aplicado(s), ${res.updatedParams} param(s)${skipMsg}.`;
+    });
   },
 
   deleteEffectPreset: (presetId) => {

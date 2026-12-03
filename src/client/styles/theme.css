@@ -1170,10 +1170,15 @@ textarea {
   flex-shrink: 0;
 }
 
-.effects-apply-chip:hover {
+.effects-apply-chip:hover:not(:disabled) {
   background: var(--accent);
   border-color: var(--accent);
   color: #fff;
+}
+
+.effects-apply-chip:disabled {
+  opacity: 0.45;
+  cursor: wait;
 }
 
 .effects-source-badge {
@@ -1461,6 +1466,7 @@ textarea {
 
 .ec-chevron-btn,
 .ec-stopwatch-btn,
+.ec-kf-add-btn,
 .ec-reset-btn {
   background: transparent;
   border: none;
@@ -1477,8 +1483,32 @@ textarea {
   color: #4c9dff;
 }
 
+.ec-kf-add-btn {
+  width: 14px;
+  height: 14px;
+}
+
+.ec-kf-btn-diamond {
+  width: 7px;
+  height: 7px;
+  border: 1px solid currentColor;
+  background: transparent;
+  transform: rotate(45deg);
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.ec-kf-add-btn.active {
+  color: #4c9dff;
+}
+
+.ec-kf-add-btn.active .ec-kf-btn-diamond {
+  background: #4c9dff;
+  border-color: #82beff;
+}
+
 .ec-reset-btn:hover,
 .ec-stopwatch-btn:hover,
+.ec-kf-add-btn:hover,
 .ec-chevron-btn:hover {
   color: var(--text-primary);
 }
@@ -1519,14 +1549,37 @@ textarea {
   flex-shrink: 0;
 }
 
-.ec-point-row {
+.ec-point-wrap {
   display: flex;
-  align-items: center;
-  gap: 4px;
+  flex-direction: column;
+  gap: 3px;
   padding-left: 18px;
 }
 
+.ec-point-axis-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.ec-point-axis-row input[type='range'] {
+  flex: 1;
+  min-width: 44px;
+}
+
+.ec-axis-tag {
+  width: 10px;
+  font-size: 9px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-align: center;
+  flex-shrink: 0;
+}
+
 .ec-point-px {
+  min-width: 34px;
+  text-align: right;
   font-size: 9px;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;

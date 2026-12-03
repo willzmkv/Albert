@@ -64,6 +64,7 @@ export const EffectsPanel: React.FC = () => {
   const expandedEffectFolders = useAlbertStore((s) => s.expandedEffectFolders);
   const effectsStatusNote = useAlbertStore((s) => s.effectsStatusNote);
   const effectsError = useAlbertStore((s) => s.effectsError);
+  const applyingEffects = useAlbertStore((s) => s.applyingEffects);
 
   const refreshEffectsCatalog = useAlbertStore((s) => s.refreshEffectsCatalog);
   const clearEffectsError = useAlbertStore((s) => s.clearEffectsError);
@@ -501,6 +502,7 @@ export const EffectsPanel: React.FC = () => {
               presetName={catalogPresetName}
               savePlaceholder="Nome do preset..."
               saveLabel="Salvar"
+              applying={applyingEffects}
               onPresetNameChange={setCatalogPresetName}
               onApplySelected={() => void applySelectedCatalogEffects(selectedCatalogEntries)}
               onClearSelection={clearSelectedCatalogEffects}
@@ -535,6 +537,7 @@ export const EffectsPanel: React.FC = () => {
                     onToggleFolder={setEffectFolderExpanded}
                     selectedKeySet={selectedCatalogKeySet}
                     favoriteEffects={favoriteEffects}
+                    applying={applyingEffects}
                     onToggleSelect={toggleSelectedCatalogEffect}
                     onToggleFavorite={toggleFavoriteEffect}
                     onApplySingle={(entry) => void applyInstalledEffect(entry.name, entry.kind)}
@@ -551,6 +554,7 @@ export const EffectsPanel: React.FC = () => {
                       showFolderSubtitle
                       selected={selectedCatalogKeySet.has(item.key)}
                       isFavorite={favoriteEffects.has(item.key)}
+                      applying={applyingEffects}
                       onToggleSelect={() => toggleSelectedCatalogEffect(item.key)}
                       onToggleFavorite={() => toggleFavoriteEffect(item.key)}
                       onApplySingle={() => void applyInstalledEffect(item.name, item.kind)}
@@ -665,6 +669,7 @@ export const EffectsPanel: React.FC = () => {
               presetName={presetStackName}
               savePlaceholder="Nome do Stack..."
               saveLabel="Salvar Stack"
+              applying={applyingEffects}
               onPresetNameChange={setPresetStackName}
               onApplySelected={() => void applySelectedEffectPresets(selectedPresetItems)}
               onClearSelection={clearSelectedPresets}
@@ -715,6 +720,7 @@ export const EffectsPanel: React.FC = () => {
                               key={preset.id}
                               preset={preset}
                               selected={selectedPresetIdSet.has(preset.id)}
+                              applying={applyingEffects}
                               onToggleSelect={() => toggleSelectedPreset(preset.id)}
                               onApply={() => void applyEffectStackPreset(preset)}
                               onDelete={() => deleteEffectPreset(preset.id)}
@@ -734,6 +740,7 @@ export const EffectsPanel: React.FC = () => {
                       key={preset.id}
                       preset={preset}
                       selected={selectedPresetIdSet.has(preset.id)}
+                      applying={applyingEffects}
                       onToggleSelect={() => toggleSelectedPreset(preset.id)}
                       onApply={() => void applyEffectStackPreset(preset)}
                       onDelete={() => deleteEffectPreset(preset.id)}
@@ -849,23 +856,40 @@ export const EffectsPanel: React.FC = () => {
                 </div>
               </div>
 
-              {components.map((comp) => (
-                <EffectComponentCard
-                  key={`${comp.componentIndex}:${comp.matchName}`}
-                  clipNodeId={clipEffectsState.clipNodeId!}
-                  component={comp}
-                  playheadRatio={clipEffectsState.playheadRatio ?? 0}
-                  seqWidth={clipEffectsState.sequenceWidth ?? 1920}
-                  seqHeight={clipEffectsState.sequenceHeight ?? 1080}
-                  expanded={Boolean(expandedCompIndices[comp.componentIndex])}
-                  checkedForStack={Boolean(selectedForStack[comp.componentIndex])}
-                  onToggleExpanded={() => toggleExpanded(comp.componentIndex)}
-                  onToggleChecked={() => toggleCheckedForStack(comp.componentIndex)}
-                  onRemoveComponent={() => void removeClipEffect(comp.componentIndex)}
-                  onUpdateParam={setClipEffectParam}
-                  onOpenCurves={() => setActiveTab('curves')}
-                />
-              ))}
+              {(() => {
+                const totalByKey = new Map<string, number>();
+                for (const c of components) {
+                  const k = c.matchName || c.displayName;
+                  totalByKey.set(k, (totalByKey.get(k) ?? 0) + 1);
+                }
+                const seenByKey = new Map<string, number>();
+                return components.map((comp) => {
+                  const k = comp.matchName || comp.displayName;
+                  const nth = (seenByKey.get(k) ?? 0) + 1;
+                  seenByKey.set(k, nth);
+                  const total = totalByKey.get(k) ?? 1;
+                  return (
+                    <EffectComponentCard
+                      key={`${comp.componentIndex}:${comp.matchName}`}
+                      clipNodeId={clipEffectsState.clipNodeId!}
+                      component={comp}
+                      instanceLabel={total > 1 ? `#${nth}` : undefined}
+                      playheadRatio={clipEffectsState.playheadRatio ?? 0}
+                      durationSeconds={clipEffectsState.durationSeconds}
+                      fps={clipEffectsState.fps}
+                      seqWidth={clipEffectsState.sequenceWidth ?? 1920}
+                      seqHeight={clipEffectsState.sequenceHeight ?? 1080}
+                      expanded={Boolean(expandedCompIndices[comp.componentIndex])}
+                      checkedForStack={Boolean(selectedForStack[comp.componentIndex])}
+                      onToggleExpanded={() => toggleExpanded(comp.componentIndex)}
+                      onToggleChecked={() => toggleCheckedForStack(comp.componentIndex)}
+                      onRemoveComponent={() => void removeClipEffect(comp.componentIndex)}
+                      onUpdateParam={setClipEffectParam}
+                      onOpenCurves={() => setActiveTab('curves')}
+                    />
+                  );
+                });
+              })()}
             </div>
           )}
         </div>
@@ -877,6 +901,7 @@ export const EffectsPanel: React.FC = () => {
 interface PresetRowCardProps {
   preset: EffectStackPreset;
   selected: boolean;
+  applying: boolean;
   onToggleSelect: () => void;
   onApply: () => void;
   onDelete: () => void;
@@ -885,6 +910,7 @@ interface PresetRowCardProps {
 const PresetRowCard: React.FC<PresetRowCardProps> = ({
   preset,
   selected,
+  applying,
   onToggleSelect,
   onApply,
   onDelete,
@@ -918,6 +944,7 @@ const PresetRowCard: React.FC<PresetRowCardProps> = ({
       <button
         type="button"
         className="effects-apply-chip"
+        disabled={applying}
         title="Aplicar todos os efeitos deste preset no clipe selecionado"
         onClick={onApply}
       >
@@ -1088,7 +1115,10 @@ const EffectKeyframeCurveSvg: React.FC<{
 interface EffectComponentCardProps {
   clipNodeId: string;
   component: ClipEffectComponentInfo;
+  instanceLabel?: string;
   playheadRatio: number;
+  durationSeconds: number;
+  fps: number;
   seqWidth: number;
   seqHeight: number;
   expanded: boolean;
@@ -1104,6 +1134,7 @@ interface EffectComponentCardProps {
     value?: unknown;
     colorValue?: number[];
     setTimeVarying?: boolean;
+    toggleKeyframeAtPlayhead?: boolean;
   }) => Promise<void>;
   onOpenCurves: () => void;
 }
@@ -1111,7 +1142,10 @@ interface EffectComponentCardProps {
 const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
   clipNodeId,
   component,
+  instanceLabel,
   playheadRatio,
+  durationSeconds,
+  fps,
   seqWidth,
   seqHeight,
   expanded,
@@ -1134,6 +1168,7 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {component.displayName}
           </span>
+          {instanceLabel && <span className="curves-pill">{instanceLabel}</span>}
           {component.isIntrinsic && <span className="curves-pill">Nativo</span>}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
@@ -1177,6 +1212,8 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
                 componentIndex={component.componentIndex}
                 param={param}
                 playheadRatio={playheadRatio}
+                durationSeconds={durationSeconds}
+                fps={fps}
                 seqWidth={seqWidth}
                 seqHeight={seqHeight}
                 onUpdateParam={onUpdateParam}
@@ -1195,6 +1232,8 @@ interface EffectParamControlProps {
   componentIndex: number;
   param: ClipEffectParamInfo;
   playheadRatio: number;
+  durationSeconds: number;
+  fps: number;
   seqWidth: number;
   seqHeight: number;
   onUpdateParam: EffectComponentCardProps['onUpdateParam'];
@@ -1206,6 +1245,8 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
   componentIndex,
   param,
   playheadRatio,
+  durationSeconds,
+  fps,
   seqWidth,
   seqHeight,
   onUpdateParam,
@@ -1215,6 +1256,11 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
   const kfs = param.keyframes ?? [];
   const hasCurveData = kfs.length >= 2;
   const showCurveDrawer = curveOpen || (hasCurveData && param.kind !== 'opaque');
+  const frameTolRatio =
+    durationSeconds > 0 && fps > 0 ? Math.min(0.03, 0.75 / (durationSeconds * fps)) : 0.015;
+  const hasKeyAtPlayhead = kfs.some(
+    (kf) => Math.abs(kf.offsetRatio - playheadRatio) <= frameTolRatio,
+  );
 
   const send = (patch: Partial<Parameters<EffectComponentCardProps['onUpdateParam']>[0]>) => {
     void onUpdateParam({
@@ -1261,6 +1307,20 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
             >
               <Clock size={11} />
             </button>
+            {param.kind !== 'opaque' && (
+              <button
+                type="button"
+                className={`ec-kf-add-btn ${hasKeyAtPlayhead ? 'active' : ''}`}
+                title={
+                  hasKeyAtPlayhead
+                    ? 'Remover keyframe no playhead atual'
+                    : 'Adicionar keyframe no playhead atual'
+                }
+                onClick={() => send({ toggleKeyframeAtPlayhead: true })}
+              >
+                <span className="ec-kf-btn-diamond" />
+              </button>
+            )}
             <span className="ec-param-name" title={param.displayName}>
               {param.displayName}
             </span>
@@ -1326,40 +1386,67 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
               </div>
             )}
 
-            {param.kind === 'point2d' && Array.isArray(param.value) && (
-              <div className="ec-point-row">
-                <input
-                  type="number"
-                  step={0.01}
-                  className="prop-input ec-num-input"
-                  style={{ flex: 1 }}
-                  value={Number(param.value[0] ?? 0).toFixed(3)}
-                  onChange={(e) => {
-                    const x = parseFloat(e.target.value);
-                    if (Number.isFinite(x)) {
-                      send({ value: [x, Number((param.value as number[])[1] ?? 0)] });
-                    }
-                  }}
-                />
-                <input
-                  type="number"
-                  step={0.01}
-                  className="prop-input ec-num-input"
-                  style={{ flex: 1 }}
-                  value={Number(param.value[1] ?? 0).toFixed(3)}
-                  onChange={(e) => {
-                    const y = parseFloat(e.target.value);
-                    if (Number.isFinite(y)) {
-                      send({ value: [Number((param.value as number[])[0] ?? 0), y] });
-                    }
-                  }}
-                />
-                <span className="ec-point-px" title="Equivalente em pixels na sequência">
-                  {Math.round(Number(param.value[0] ?? 0) * seqWidth)}×
-                  {Math.round(Number(param.value[1] ?? 0) * seqHeight)}
-                </span>
-              </div>
-            )}
+            {param.kind === 'point2d' && Array.isArray(param.value) && (() => {
+              const px = Number.isFinite(Number(param.value[0])) ? Number(param.value[0]) : 0.5;
+              const py = Number.isFinite(Number(param.value[1])) ? Number(param.value[1]) : 0.5;
+              const xMin = px < -0.5 ? Math.floor(px * 10) / 10 - 0.5 : -0.5;
+              const xMax = px > 1.5 ? Math.ceil(px * 10) / 10 + 0.5 : 1.5;
+              const yMin = py < -0.5 ? Math.floor(py * 10) / 10 - 0.5 : -0.5;
+              const yMax = py > 1.5 ? Math.ceil(py * 10) / 10 + 0.5 : 1.5;
+
+              return (
+                <div className="ec-point-wrap">
+                  <div className="ec-point-axis-row">
+                    <span className="ec-axis-tag">X</span>
+                    <input
+                      type="range"
+                      min={xMin}
+                      max={xMax}
+                      step={0.002}
+                      value={px}
+                      onChange={(e) => send({ value: [Number(e.target.value), py] })}
+                    />
+                    <input
+                      type="number"
+                      step={0.005}
+                      className="prop-input ec-num-input"
+                      value={Number(px.toFixed(3))}
+                      onChange={(e) => {
+                        const x = parseFloat(e.target.value);
+                        if (Number.isFinite(x)) send({ value: [x, py] });
+                      }}
+                    />
+                    <span className="ec-point-px" title="Posição X em pixels na sequência">
+                      {Math.round(px * seqWidth)}px
+                    </span>
+                  </div>
+                  <div className="ec-point-axis-row">
+                    <span className="ec-axis-tag">Y</span>
+                    <input
+                      type="range"
+                      min={yMin}
+                      max={yMax}
+                      step={0.002}
+                      value={py}
+                      onChange={(e) => send({ value: [px, Number(e.target.value)] })}
+                    />
+                    <input
+                      type="number"
+                      step={0.005}
+                      className="prop-input ec-num-input"
+                      value={Number(py.toFixed(3))}
+                      onChange={(e) => {
+                        const y = parseFloat(e.target.value);
+                        if (Number.isFinite(y)) send({ value: [px, y] });
+                      }}
+                    />
+                    <span className="ec-point-px" title="Posição Y em pixels na sequência">
+                      {Math.round(py * seqHeight)}px
+                    </span>
+                  </div>
+                </div>
+              );
+            })()}
 
             {param.kind === 'opaque' && (
               <div style={{ fontSize: 10, color: '#6e6e78', paddingLeft: 18 }}>
@@ -1409,6 +1496,7 @@ interface CatalogEffectRowProps {
   showFolderSubtitle?: boolean;
   selected: boolean;
   isFavorite: boolean;
+  applying: boolean;
   onToggleSelect: () => void;
   onToggleFavorite: () => void;
   onApplySingle: () => void;
@@ -1419,6 +1507,7 @@ const CatalogEffectRow: React.FC<CatalogEffectRowProps> = ({
   showFolderSubtitle = false,
   selected,
   isFavorite,
+  applying,
   onToggleSelect,
   onToggleFavorite,
   onApplySingle,
@@ -1453,6 +1542,7 @@ const CatalogEffectRow: React.FC<CatalogEffectRowProps> = ({
     <button
       type="button"
       className="effects-apply-chip"
+      disabled={applying}
       title="Aplicar este efeito no(s) clipe(s) selecionado(s)"
       onClick={onApplySingle}
     >
@@ -1471,6 +1561,7 @@ interface CatalogFolderBranchProps {
   onToggleFolder: (path: string, nextState: boolean) => void;
   selectedKeySet: Set<string>;
   favoriteEffects: Set<string>;
+  applying: boolean;
   onToggleSelect: (key: string) => void;
   onToggleFavorite: (key: string) => void;
   onApplySingle: (entry: CatalogEffectEntry) => void;
@@ -1485,6 +1576,7 @@ const CatalogFolderBranch: React.FC<CatalogFolderBranchProps> = ({
   onToggleFolder,
   selectedKeySet,
   favoriteEffects,
+  applying,
   onToggleSelect,
   onToggleFavorite,
   onApplySingle,
@@ -1524,6 +1616,7 @@ const CatalogFolderBranch: React.FC<CatalogFolderBranchProps> = ({
               onToggleFolder={onToggleFolder}
               selectedKeySet={selectedKeySet}
               favoriteEffects={favoriteEffects}
+              applying={applying}
               onToggleSelect={onToggleSelect}
               onToggleFavorite={onToggleFavorite}
               onApplySingle={onApplySingle}
@@ -1537,6 +1630,7 @@ const CatalogFolderBranch: React.FC<CatalogFolderBranchProps> = ({
                   item={item}
                   selected={selectedKeySet.has(item.key)}
                   isFavorite={favoriteEffects.has(item.key)}
+                  applying={applying}
                   onToggleSelect={() => onToggleSelect(item.key)}
                   onToggleFavorite={() => onToggleFavorite(item.key)}
                   onApplySingle={() => onApplySingle(item)}
@@ -1557,6 +1651,7 @@ interface BatchSelectionBarProps {
   presetName: string;
   savePlaceholder: string;
   saveLabel: string;
+  applying: boolean;
   onPresetNameChange: (val: string) => void;
   onApplySelected: () => void;
   onClearSelection: () => void;
@@ -1570,6 +1665,7 @@ const BatchSelectionBar: React.FC<BatchSelectionBarProps> = ({
   presetName,
   savePlaceholder,
   saveLabel,
+  applying,
   onPresetNameChange,
   onApplySelected,
   onClearSelection,
@@ -1588,6 +1684,7 @@ const BatchSelectionBar: React.FC<BatchSelectionBarProps> = ({
       <button
         type="button"
         className="curves-apply-btn"
+        disabled={applying}
         style={{ flex: '0 0 auto', padding: '0 10px', height: 26 }}
         onClick={onApplySelected}
       >

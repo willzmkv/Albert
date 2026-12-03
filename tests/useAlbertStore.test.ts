@@ -747,4 +747,54 @@ describe('useAlbertStore curves integration', () => {
       cepSpy.mockRestore();
     }
   });
+
+  it('prevents concurrent duplicate effect applications and forwards playhead keyframe toggles', async () => {
+    let resolveApply!: (val: { appliedCount: number }) => void;
+    const applySpy = vi.spyOn(cepBridge.hostApi, 'applyInstalledEffect').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveApply = resolve;
+        }),
+    );
+    const paramSpy = vi.spyOn(cepBridge.hostApi, 'setClipEffectParam').mockResolvedValue({
+      ok: true,
+    });
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(false);
+
+    try {
+      useAlbertStore.setState({ applyingEffects: false });
+
+      const p1 = useAlbertStore.getState().applyInstalledEffect('Rounded Crop', 'videoEffect');
+      const p2 = useAlbertStore.getState().applyInstalledEffect('Rounded Crop', 'videoEffect');
+      const p3 = useAlbertStore.getState().applyInstalledEffect('Rounded Crop', 'videoEffect');
+
+      expect(applySpy).toHaveBeenCalledTimes(1);
+      expect(useAlbertStore.getState().applyingEffects).toBe(true);
+
+      resolveApply({ appliedCount: 1 });
+      await Promise.all([p1, p2, p3]);
+
+      expect(applySpy).toHaveBeenCalledTimes(1);
+      expect(useAlbertStore.getState().applyingEffects).toBe(false);
+
+      await useAlbertStore.getState().setClipEffectParam({
+        clipNodeId: 'clip-kf-1',
+        componentIndex: 0,
+        paramIndex: 0,
+        kind: 'point2d',
+        toggleKeyframeAtPlayhead: true,
+      });
+      expect(paramSpy).toHaveBeenCalledWith({
+        clipNodeId: 'clip-kf-1',
+        componentIndex: 0,
+        paramIndex: 0,
+        kind: 'point2d',
+        toggleKeyframeAtPlayhead: true,
+      });
+    } finally {
+      applySpy.mockRestore();
+      paramSpy.mockRestore();
+      cepSpy.mockRestore();
+    }
+  });
 });

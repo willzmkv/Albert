@@ -28,6 +28,7 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
   const updatePropertyValue = useAlbertStore((s) => s.updatePropertyValue);
   const resetPropertyValue = useAlbertStore((s) => s.resetPropertyValue);
   const fonts = useAlbertStore((s) => s.fonts);
+  const selectionRaw = useAlbertStore((s) => s.selectionRaw);
 
   if (node.kind === 'section' || node.kind === 'group') {
     if (node.children.length === 0) return null;
@@ -212,31 +213,62 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
 
   if (node.controlType === MogrtControlType.Point2D || node.controlType === MogrtControlType.Point2DExt) {
     const pt = Array.isArray(node.value) ? (node.value as [number, number]) : [960, 540];
+    const px = Number.isFinite(Number(pt[0])) ? Number(pt[0]) : 0;
+    const py = Number.isFinite(Number(pt[1])) ? Number(pt[1]) : 0;
+    const refW = node.graphicWidth || selectionRaw?.sequenceWidth || 1920;
+    const refH = node.graphicHeight || selectionRaw?.sequenceHeight || 1080;
+    const xMin = px < -refW * 0.5 ? Math.floor(px - 200) : -Math.round(refW * 0.5);
+    const xMax = px > refW * 1.5 ? Math.ceil(px + 200) : Math.round(refW * 1.5);
+    const yMin = py < -refH * 0.5 ? Math.floor(py - 200) : -Math.round(refH * 0.5);
+    const yMax = py > refH * 1.5 ? Math.ceil(py + 200) : Math.round(refH * 1.5);
+
     return (
       <div className="prop-row">
         <div className="prop-row-head">
           <span className="prop-label">{node.name} (px)</span>
           {resetBtn}
         </div>
-        <div style={{ display: 'flex', gap: 6 }}>
-          <input
-            type="number"
-            className="prop-input"
-            value={Math.round(pt[0])}
-            onChange={(e) => {
-              const x = parseFloat(e.target.value);
-              if (Number.isFinite(x)) updatePropertyValue(node, 'point2d', [x, pt[1]]);
-            }}
-          />
-          <input
-            type="number"
-            className="prop-input"
-            value={Math.round(pt[1])}
-            onChange={(e) => {
-              const y = parseFloat(e.target.value);
-              if (Number.isFinite(y)) updatePropertyValue(node, 'point2d', [pt[0], y]);
-            }}
-          />
+        <div className="ec-point-wrap" style={{ paddingLeft: 0 }}>
+          <div className="ec-point-axis-row">
+            <span className="ec-axis-tag">X</span>
+            <input
+              type="range"
+              min={xMin}
+              max={xMax}
+              step={1}
+              value={px}
+              onChange={(e) => updatePropertyValue(node, 'point2d', [Number(e.target.value), py])}
+            />
+            <input
+              type="number"
+              className="prop-input ec-num-input"
+              value={Math.round(px)}
+              onChange={(e) => {
+                const x = parseFloat(e.target.value);
+                if (Number.isFinite(x)) updatePropertyValue(node, 'point2d', [x, py]);
+              }}
+            />
+          </div>
+          <div className="ec-point-axis-row">
+            <span className="ec-axis-tag">Y</span>
+            <input
+              type="range"
+              min={yMin}
+              max={yMax}
+              step={1}
+              value={py}
+              onChange={(e) => updatePropertyValue(node, 'point2d', [px, Number(e.target.value)])}
+            />
+            <input
+              type="number"
+              className="prop-input ec-num-input"
+              value={Math.round(py)}
+              onChange={(e) => {
+                const y = parseFloat(e.target.value);
+                if (Number.isFinite(y)) updatePropertyValue(node, 'point2d', [px, y]);
+              }}
+            />
+          </div>
         </div>
       </div>
     );
