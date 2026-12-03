@@ -47,18 +47,43 @@ export function filePathToUrl(filePath: string): string {
   return encodeURI(`file://${normalized}`).replace(/#/g, '%23');
 }
 
-export async function callJsx<T = unknown>(method: string, params?: unknown): Promise<T> {
+const EXPECTED_HOST_VERSION = '2026-12-03-v5';
+let jsxReloadPromise: Promise<boolean> | null = null;
+
+async function forceReloadHostJsx(): Promise<boolean> {
+  if (jsxReloadPromise) return jsxReloadPromise;
+  jsxReloadPromise = (async () => {
+    const cep = getCep();
+    if (!cep?.getSystemPath || !isNodeAvailable()) return false;
+    const path = getNodeModule('path');
+    const rawExtDir = cep.getSystemPath('extension');
+    const extDir = rawExtDir.replace(/^file:\/\/\//i, '').replace(/^\/([A-Za-z]:)/, '$1');
+    const jsxFile = path.join(extDir, 'jsx', 'albert-ppro.jsx').replace(/\\/g, '/');
+
+    const evalOk = await new Promise<boolean>((resolve) => {
+      cep.evalScript(`$.evalFile(${JSON.stringify(jsxFile)})`, (res) => {
+        resolve(res !== 'EvalScript error.');
+      });
+    });
+    return evalOk;
+  })().finally(() => {
+    jsxReloadPromise = null;
+  });
+  return jsxReloadPromise;
+}
+
+function evalJsxOnce<T = unknown>(method: string, params?: unknown): Promise<{ raw: string; value?: T; evalError?: boolean }> {
   const cep = getCep();
   if (!cep) {
-    throw new Error('Fora do Adobe Premiere Pro (modo browser standalone)');
+    return Promise.reject(new Error('Fora do Adobe Premiere Pro (modo browser standalone)'));
   }
   const argJson = params !== undefined ? JSON.stringify(JSON.stringify(params)) : '';
   const script = `$.albert.${method}(${argJson})`;
 
-  return new Promise<T>((resolve, reject) => {
+  return new Promise((resolve, reject) => {
     cep.evalScript(script, (raw) => {
       if (!raw || raw === 'EvalScript error.') {
-        reject(new Error(`ExtendScript error em $.albert.${method}`));
+        resolve({ raw: raw || 'EvalScript error.', evalError: true });
         return;
       }
       try {
@@ -67,7 +92,7 @@ export async function callJsx<T = unknown>(method: string, params?: unknown): Pr
           reject(new Error(parsed.error));
           return;
         }
-        resolve(parsed.result as T);
+        resolve({ raw, value: parsed.result as T });
       } catch (err) {
         reject(new Error(`Resposta inválida de $.albert.${method}: ${String(err)}`));
       }
@@ -75,20 +100,39 @@ export async function callJsx<T = unknown>(method: string, params?: unknown): Pr
   });
 }
 
+export async function callJsx<T = unknown>(method: string, params?: unknown): Promise<T> {
+  const first = await evalJsxOnce<T>(method, params);
+  if (!first.evalError) {
+    return first.value as T;
+  }
+
+  // Host script stale or missing (e.g. Premiere kept an older engine instance in memory): reload JSX once & retry
+  const reloaded = await forceReloadHostJsx();
+  if (reloaded) {
+    if (method !== 'initialize') {
+      await evalJsxOnce('initialize');
+    }
+    const second = await evalJsxOnce<T>(method, params);
+    if (!second.evalError) {
+      return second.value as T;
+    }
+  }
+  throw new Error(`ExtendScript error em $.albert.${method}`);
+}
+
 export async function ensureHostInitialized(): Promise<void> {
   if (!isRunningInCep()) return;
   try {
-    await callJsx('initialize');
+    const info = await evalJsxOnce<{ ok: boolean; hostVersion?: string }>('initialize');
+    if (info.evalError || !info.value || info.value.hostVersion !== EXPECTED_HOST_VERSION) {
+      const reloaded = await forceReloadHostJsx();
+      if (reloaded) {
+        await callJsx('initialize');
+      }
+    }
   } catch {
-    // Load JSX file dynamically if CEP didn't auto-eval ScriptPath
-    const cep = getCep();
-    if (cep?.getSystemPath && isNodeAvailable()) {
-      const path = getNodeModule('path');
-      const extDir = cep.getSystemPath('extension').replace(/^file:\/\/\//i, '');
-      const jsxFile = path.join(extDir, 'jsx', 'albert-ppro.jsx').replace(/\\/g, '/');
-      await new Promise<void>((resolve) => {
-        cep.evalScript(`$.evalFile(${JSON.stringify(jsxFile)})`, () => resolve());
-      });
+    const reloaded = await forceReloadHostJsx();
+    if (reloaded) {
       await callJsx('initialize');
     }
   }

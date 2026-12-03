@@ -25,7 +25,7 @@ import type {
 } from '../../shared/types';
 import { useAlbertStore } from '../state/useAlbertStore';
 
-type EffectsSubView = 'catalog' | 'presets' | 'controls';
+type EffectsSubView = 'presets' | 'catalog' | 'controls';
 type KindFilter = 'all' | InstalledEffectCategory | 'favorites';
 
 function rgba255ToHex(rgba?: [number, number, number, number]): string {
@@ -64,7 +64,7 @@ export const EffectsPanel: React.FC = () => {
   const importPrfpsetFile = useAlbertStore((s) => s.importPrfpsetFile);
   const setActiveTab = useAlbertStore((s) => s.setActiveTab);
 
-  const [subView, setSubView] = useState<EffectsSubView>('catalog');
+  const [subView, setSubView] = useState<EffectsSubView>('presets');
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
   const [vendorFilter, setVendorFilter] = useState<string>('all');
   const [catalogQuery, setCatalogQuery] = useState<string>('');
@@ -212,19 +212,19 @@ export const EffectsPanel: React.FC = () => {
       <div className="effects-subtabs">
         <button
           type="button"
-          className={`effects-subtab-btn ${subView === 'catalog' ? 'active' : ''}`}
-          onClick={() => setSubView('catalog')}
-        >
-          <Sparkles size={12} />
-          <span>Efeitos ({allCatalog.length})</span>
-        </button>
-        <button
-          type="button"
           className={`effects-subtab-btn ${subView === 'presets' ? 'active' : ''}`}
           onClick={() => setSubView('presets')}
         >
           <Layers size={12} />
           <span>Presets ({combinedPresets.length})</span>
+        </button>
+        <button
+          type="button"
+          className={`effects-subtab-btn ${subView === 'catalog' ? 'active' : ''}`}
+          onClick={() => setSubView('catalog')}
+        >
+          <Sparkles size={12} />
+          <span>Efeitos ({allCatalog.length})</span>
         </button>
         <button
           type="button"

@@ -5,18 +5,18 @@ declare var Time: any;
 var EFFECT_TICKS_PER_SEC = 254016000000;
 
 var MATCHNAME_ALIASES: Record<string, string[]> = {
-  'AE.ADBE Geometry2': ['Transform', 'Transformacao', 'Transformação'],
+  'AE.ADBE Geometry2': ['Transform', 'Transformacao', 'Transforma\u00e7\u00e3o'],
   'AE.ADBE Gaussian Blur 2': ['Gaussian Blur', 'Desfoque gaussiano'],
   'AE.ADBE Lumetri': ['Lumetri Color', 'Cor de Lumetri'],
-  'AE.ADBE Sharpen': ['Sharpen', 'Tornar nitido', 'Tornar nítido'],
-  'AE.ADBE Unsharp Mask2': ['Unsharp Mask', 'Máscara de nitidez'],
+  'AE.ADBE Sharpen': ['Sharpen', 'Tornar nitido', 'Tornar n\u00edtido'],
+  'AE.ADBE Unsharp Mask2': ['Unsharp Mask', 'M\u00e1scara de nitidez'],
   'AE.ADBE Ultra Key': ['Ultra Key', 'Chave ultra'],
   'AE.ADBE Tint': ['Tint', 'Matiz'],
   'AE.ADBE Black & White': ['Black & White', 'Preto e branco'],
   'AE.ADBE Crop': ['Crop', 'Cortar'],
   'AE.ADBE Mirror': ['Mirror', 'Espelhar'],
-  'AE.ADBE Posterize Time': ['Posterize Time', 'Tempo de posterização'],
-  'AE.ADBE Warp Stabilizer': ['Warp Stabilizer', 'Estabilizador de distorção'],
+  'AE.ADBE Posterize Time': ['Posterize Time', 'Tempo de posteriza\u00e7\u00e3o'],
+  'AE.ADBE Warp Stabilizer': ['Warp Stabilizer', 'Estabilizador de distor\u00e7\u00e3o'],
 };
 
 function ensureQeReady(): void {

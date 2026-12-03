@@ -25,6 +25,7 @@ import { filterAssets, scanLibraries } from '../../node/libraryScanner';
 import { PreviewGenerator } from '../../node/previewGenerator';
 import { createBricksTempFile } from '../../node/bricksBuilder';
 import { listSystemFonts } from '../../node/fontEnumerator';
+import { parseMogrtFile } from '../../node/mogrtParser';
 import { loadAllPremierePresets } from '../../node/prfpsetParser';
 import { getNodeModule, isNodeAvailable } from '../../node/fsBridge';
 import {
@@ -154,6 +155,7 @@ interface AlbertStoreState {
 
 let storeBackend: ConfigStore | null = null;
 let previewGen: PreviewGenerator | null = null;
+let activeScanToken = 0;
 
 function getBackend(): { cfg: ConfigStore; prev: PreviewGenerator } | null {
   if (!isNodeAvailable()) return null;
@@ -277,8 +279,28 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       const palettes = backend.cfg.getPalettes();
       const fonts = listSystemFonts();
       const albertEffectPresets = backend.cfg.getEffectPresets();
-      const premiereEffectPresets = loadAllPremierePresets(config.prfpsetPaths ?? []);
+      const cachedIndex = backend.cfg.getCachedLibraryIndex();
+      const extraPrfpsets = [
+        ...(config.prfpsetPaths ?? []),
+        ...(cachedIndex?.discoveredPrfpsets ?? []),
+      ];
+      const premiereEffectPresets = loadAllPremierePresets(extraPrfpsets);
       const favoriteEffects = new Set(backend.cfg.getFavoriteEffects());
+
+      const cachedItems = cachedIndex?.items ?? [];
+      const cachedTree = cachedIndex?.tree ?? [];
+      const filteredItems =
+        cachedItems.length > 0
+          ? recomputeFiltered({
+              items: cachedItems,
+              searchQuery: get().searchQuery,
+              kindFilter: get().kindFilter,
+              favoritesOnly: get().favoritesOnly,
+              favorites,
+              selectedFolderPath: get().selectedFolderPath,
+            })
+          : [];
+
       set({
         initialized: true,
         inPremiere,
@@ -288,9 +310,14 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         presets,
         palettes,
         fonts,
+        tree: cachedTree,
+        items: cachedItems,
+        filteredItems,
         albertEffectPresets,
         premiereEffectPresets,
         favoriteEffects,
+        statusMessage:
+          cachedItems.length > 0 ? `${cachedItems.length} itens (atualizando...)` : 'Indexando pastas...',
       });
     } else {
       set({ initialized: true, inPremiere });
@@ -308,48 +335,86 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       get().refreshClipEffects().catch(() => {});
     });
 
-    await get().refreshLibraries();
-    await get().refreshSelection();
-    await get().refreshAnimatedProperties();
-    await get().refreshEffectsCatalog();
-    await get().refreshClipEffects();
+    // Run host queries concurrently and never block Effects/Edit/Curves behind slow disk scans
+    void Promise.allSettled([
+      get().refreshSelection(),
+      get().refreshAnimatedProperties(),
+      get().refreshEffectsCatalog(),
+      get().refreshClipEffects(),
+    ]);
+    void get().refreshLibraries();
   },
 
   refreshLibraries: async () => {
     const backend = getBackend();
     if (!backend) return;
-    set({ scanning: true, statusMessage: 'Indexando pastas...', errorMessage: null });
+    const myToken = ++activeScanToken;
+    const prevCount = get().items.length;
+    set({
+      scanning: true,
+      statusMessage: prevCount > 0 ? `${prevCount} itens (atualizando pastas...)` : 'Indexando pastas...',
+      errorMessage: null,
+    });
     try {
       const config = backend.cfg.loadConfig();
-      const res = await scanLibraries(config.libraries, { parseMogrts: true });
-      const definitions = backend.cfg.cacheDefinitions(res.definitions);
-      const cachedPreviews: Record<string, PreviewAssets> = {};
-      for (const item of res.items) {
-        const c = backend.prev.getCachedPreview(item);
-        if (c) cachedPreviews[item.id] = c;
-      }
+      const applyScanSnapshot = (
+        snapshot: { tree: FolderNode[]; items: AssetItem[] },
+        done: boolean,
+        libName?: string,
+      ) => {
+        if (myToken !== activeScanToken) return;
+        const cachedPreviews: Record<string, PreviewAssets> = {};
+        if (done) {
+          for (const item of snapshot.items) {
+            const c = backend.prev.getCachedPreview(item);
+            if (c) cachedPreviews[item.id] = c;
+          }
+        }
+        const state = get();
+        const filteredItems = recomputeFiltered({
+          items: snapshot.items,
+          searchQuery: state.searchQuery,
+          kindFilter: state.kindFilter,
+          favoritesOnly: state.favoritesOnly,
+          favorites: state.favorites,
+          selectedFolderPath: state.selectedFolderPath,
+        });
+        set({
+          scanning: !done,
+          statusMessage: done
+            ? `${snapshot.items.length} itens encontrados`
+            : `${snapshot.items.length} itens (${libName ?? 'indexando'}...)`,
+          config,
+          tree: snapshot.tree,
+          items: snapshot.items,
+          filteredItems,
+          previews: done ? { ...state.previews, ...cachedPreviews } : state.previews,
+        });
+      };
 
-      const state = get();
-      const filteredItems = recomputeFiltered({
-        items: res.items,
-        searchQuery: state.searchQuery,
-        kindFilter: state.kindFilter,
-        favoritesOnly: state.favoritesOnly,
-        favorites: state.favorites,
-        selectedFolderPath: state.selectedFolderPath,
+      const res = await scanLibraries(config.libraries, {
+        parseMogrts: false,
+        skipStat: true,
+        onProgress: (partial) => applyScanSnapshot(partial, false, partial.libraryName),
       });
+      if (myToken !== activeScanToken) return;
 
-      set({
-        scanning: false,
-        statusMessage: `${res.items.length} itens encontrados`,
-        config,
+      backend.cfg.saveCachedLibraryIndex({
         tree: res.tree,
         items: res.items,
-        filteredItems,
-        definitions,
-        previews: { ...state.previews, ...cachedPreviews },
+        discoveredPrfpsets: res.discoveredPrfpsets,
+        updatedAt: new Date().toISOString(),
       });
+
+      const allPrfpsets = [...(config.prfpsetPaths ?? []), ...res.discoveredPrfpsets];
+      if (res.discoveredPrfpsets.length > 0) {
+        const premiereEffectPresets = loadAllPremierePresets(allPrfpsets);
+        set({ premiereEffectPresets });
+      }
+
+      applyScanSnapshot(res, true);
     } catch (err) {
+      if (myToken !== activeScanToken) return;
       set({
         scanning: false,
         errorMessage: `Erro ao indexar bibliotecas: ${err instanceof Error ? err.message : String(err)}`,
@@ -525,7 +590,41 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     if (!isRunningInCep()) return;
     try {
       const raw = await hostApi.getSelectionState();
-      const defs = get().definitions;
+      let defs = get().definitions;
+
+      // Lazy on-demand MOGRT enrichment if not yet parsed during fast folder scan
+      const backend = getBackend();
+      if (backend && raw.editableClips.length > 0) {
+        const newlyParsed: MogrtDefinition[] = [];
+        for (const clip of raw.editableClips) {
+          if (resolveDefinitionForClip(clip, defs)) continue;
+          const base = clip.projectItemName
+            .replace(/\s+\d+x\d+$/, '')
+            .replace(/\.aegraphic$/i, '')
+            .replace(/\.mogrt$/i, '')
+            .trim()
+            .toLowerCase();
+          const clipNameLow = clip.clipName.trim().toLowerCase();
+          const candidate = get().items.find(
+            (i) =>
+              i.kind === 'mogrt' &&
+              (i.name.trim().toLowerCase() === base || i.name.trim().toLowerCase() === clipNameLow),
+          );
+          if (candidate) {
+            try {
+              const def = await parseMogrtFile(candidate.path);
+              newlyParsed.push(def);
+            } catch {
+              // fallback to raw MGT params
+            }
+          }
+        }
+        if (newlyParsed.length > 0) {
+          defs = backend.cfg.cacheDefinitions(newlyParsed);
+          set({ definitions: defs });
+        }
+      }
+
       const propertyTree = buildEnrichedPropertyTree(raw, (clip) => resolveDefinitionForClip(clip, defs));
       const firstClip = raw.editableClips[0];
       const matchedDef = firstClip ? resolveDefinitionForClip(firstClip, defs) : null;
@@ -758,8 +857,8 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     try {
       const effectsCatalog = await hostApi.getInstalledEffects();
       set({ effectsCatalog });
-    } catch {
-      // ignore transient error
+    } catch (err) {
+      set({ effectsStatusNote: err instanceof Error ? err.message : String(err) });
     }
   },
 
@@ -768,8 +867,8 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     try {
       const clipEffectsState = await hostApi.getClipEffectsState();
       set({ clipEffectsState });
-    } catch {
-      // ignore transient error
+    } catch (err) {
+      set({ effectsStatusNote: err instanceof Error ? err.message : String(err) });
     }
   },
 

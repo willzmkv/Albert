@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { MogrtControlType, type MogrtDefinition, type RawSelectionState } from '../src/shared/types';
 import { buildEnrichedPropertyTree } from '../src/client/state/selectionEnricher';
 import * as cepBridge from '../src/client/cepBridge';
+import * as fsBridge from '../src/node/fsBridge';
 import { useAlbertStore } from '../src/client/state/useAlbertStore';
 
 describe('selectionEnricher', () => {
@@ -274,6 +275,7 @@ describe('useAlbertStore curves integration', () => {
   });
 
   it('captures multiple applied clip effects into one Albert stack preset and reapplies it', async () => {
+    const nodeAvailSpy = vi.spyOn(fsBridge, 'isNodeAvailable').mockReturnValue(false);
     const captureSpy = vi.spyOn(cepBridge.hostApi, 'captureClipEffectsPreset').mockResolvedValue({
       components: [
         {
@@ -326,5 +328,6 @@ describe('useAlbertStore curves integration', () => {
 
     captureSpy.mockRestore();
     applyStackSpy.mockRestore();
+    nodeAvailSpy.mockRestore();
   });
 });

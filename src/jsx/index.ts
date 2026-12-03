@@ -77,7 +77,9 @@ function onProjectChanged(): void {
   dispatchCepEvent('com.albert.selectionChanged', {});
 }
 
-export function initializeHost(): { ok: boolean } {
+export var ALBERT_HOST_VERSION = '2026-12-03-v5';
+
+export function initializeHost(): { ok: boolean; hostVersion: string } {
   try {
     app.enableQE();
   } catch (e) {}
@@ -89,7 +91,7 @@ export function initializeHost(): { ok: boolean } {
       app.addEventListener('onProjectChanged', onProjectChanged);
     } catch (e) {}
   }
-  return { ok: true };
+  return { ok: true, hostVersion: ALBERT_HOST_VERSION };
 }
 
 $.albert = {

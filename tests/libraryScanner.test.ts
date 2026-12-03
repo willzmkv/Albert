@@ -41,15 +41,23 @@ describe('libraryScanner', () => {
     fs.writeFileSync(path.join(root, 'Transitions', 'whoosh.wav.png'), 'wave-png');
     fs.writeFileSync(path.join(root, 'Transitions', 'glitch.mp4'), 'mp4');
     fs.writeFileSync(path.join(root, 'Transitions', 'texture.png'), 'real-png');
+    fs.writeFileSync(path.join(root, 'Transitions', 'Zoom.prfpset'), '<PremiereData/>');
     fs.writeFileSync(path.join(root, 'Transitions', '(Footage)', 'internal.png'), 'png');
     fs.writeFileSync(path.join(root, '_tools', 'helper.png'), 'png');
     fs.writeFileSync(path.join(root, '_AlbertPreviews', 'thumb.png'), 'png');
 
-    const result = await scanLibraries([
-      { id: 'pack', name: 'My Pack', path: root, enabled: true },
-    ]);
+    const progressUpdates: number[] = [];
+    const result = await scanLibraries(
+      [{ id: 'pack', name: 'My Pack', path: root, enabled: true }],
+      {
+        skipStat: true,
+        onProgress: (p) => progressUpdates.push(p.items.length),
+      },
+    );
 
     expect(result.items).toHaveLength(4);
+    expect(result.discoveredPrfpsets).toHaveLength(1);
+    expect(progressUpdates).toEqual([4]);
     const names = result.items.map((i) => i.fileName).sort();
     expect(names).toEqual(['Clean Title.mogrt', 'glitch.mp4', 'texture.png', 'whoosh.wav']);
 

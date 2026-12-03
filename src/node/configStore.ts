@@ -1,11 +1,20 @@
 import type {
   AlbertConfig,
+  AssetItem,
   EffectStackPreset,
+  FolderNode,
   LibraryRootConfig,
   MogrtDefinition,
   PaletteRecord,
   PresetRecord,
 } from '../shared/types';
+
+export interface CachedLibraryIndex {
+  tree: FolderNode[];
+  items: AssetItem[];
+  discoveredPrfpsets: string[];
+  updatedAt: string;
+}
 import { getNodeModule, getNodeProcess } from './fsBridge';
 
 export interface CandidateLibrary {
@@ -220,6 +229,18 @@ export class ConfigStore {
       this.saveConfig(config);
     }
     return config;
+  }
+
+  public getCachedLibraryIndex(): CachedLibraryIndex | null {
+    const data = this.readJson<CachedLibraryIndex | null>('library-index.json', null);
+    if (!data || !Array.isArray(data.items) || !Array.isArray(data.tree)) return null;
+    return data;
+  }
+
+  public saveCachedLibraryIndex(index: CachedLibraryIndex): void {
+    const fs = getNodeModule('fs');
+    this.ensureDir(this.dataDir);
+    fs.writeFileSync(this.filePath('library-index.json'), JSON.stringify(index), 'utf8');
   }
 
   public getDefinitionsMap(): Record<string, MogrtDefinition> {
