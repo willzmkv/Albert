@@ -1,0 +1,134 @@
+import type {
+  InsertMediaPayload,
+  InsertMogrtPayload,
+  RawSelectionState,
+} from '../shared/types';
+import { getNodeModule, isNodeAvailable } from '../node/fsBridge';
+
+interface CepRuntime {
+  evalScript: (script: string, cb: (result: string) => void) => void;
+  addEventListener?: (type: string, handler: (ev: { data?: string }) => void) => void;
+  removeEventListener?: (type: string, handler: (ev: { data?: string }) => void) => void;
+  getSystemPath?: (type: string) => string;
+}
+
+interface CepNamespace {
+  fs?: {
+    showOpenDialogEx?: (
+      allowMulti: boolean,
+      chooseDir: boolean,
+      title: string,
+      initialPath: string,
+    ) => { err: number; data: string[] };
+  };
+}
+
+function getCep(): CepRuntime | null {
+  const g = globalThis as unknown as { __adobe_cep__?: CepRuntime };
+  return g.__adobe_cep__ ?? null;
+}
+
+export function isRunningInCep(): boolean {
+  return getCep() !== null;
+}
+
+export function filePathToUrl(filePath: string): string {
+  const normalized = filePath.replace(/\\/g, '/');
+  if (/^[A-Za-z]:\//.test(normalized)) {
+    return encodeURI(`file:///${normalized}`).replace(/#/g, '%23');
+  }
+  return encodeURI(`file://${normalized}`).replace(/#/g, '%23');
+}
+
+export async function callJsx<T = unknown>(method: string, params?: unknown): Promise<T> {
+  const cep = getCep();
+  if (!cep) {
+    throw new Error('Fora do Adobe Premiere Pro (modo browser standalone)');
+  }
+  const argJson = params !== undefined ? JSON.stringify(JSON.stringify(params)) : '';
+  const script = `$.albert.${method}(${argJson})`;
+
+  return new Promise<T>((resolve, reject) => {
+    cep.evalScript(script, (raw) => {
+      if (!raw || raw === 'EvalScript error.') {
+        reject(new Error(`ExtendScript error em $.albert.${method}`));
+        return;
+      }
+      try {
+        const parsed = JSON.parse(raw) as { result?: T; error?: string };
+        if (parsed.error) {
+          reject(new Error(parsed.error));
+          return;
+        }
+        resolve(parsed.result as T);
+      } catch (err) {
+        reject(new Error(`Resposta inválida de $.albert.${method}: ${String(err)}`));
+      }
+    });
+  });
+}
+
+export async function ensureHostInitialized(): Promise<void> {
+  if (!isRunningInCep()) return;
+  try {
+    await callJsx('initialize');
+  } catch {
+    // Load JSX file dynamically if CEP didn't auto-eval ScriptPath
+    const cep = getCep();
+    if (cep?.getSystemPath && isNodeAvailable()) {
+      const path = getNodeModule('path');
+      const extDir = cep.getSystemPath('extension').replace(/^file:\/\/\//i, '');
+      const jsxFile = path.join(extDir, 'jsx', 'albert-ppro.jsx').replace(/\\/g, '/');
+      await new Promise<void>((resolve) => {
+        cep.evalScript(`$.evalFile(${JSON.stringify(jsxFile)})`, () => resolve());
+      });
+      await callJsx('initialize');
+    }
+  }
+}
+
+export function subscribeHostEvent(type: string, handler: () => void): () => void {
+  const cep = getCep();
+  if (!cep?.addEventListener) return () => {};
+  const wrapped = () => handler();
+  cep.addEventListener(type, wrapped);
+  return () => {
+    cep.removeEventListener?.(type, wrapped);
+  };
+}
+
+export async function pickFolderDialog(initialPath = 'D:\\'): Promise<string | null> {
+  const g = globalThis as unknown as { cep?: CepNamespace };
+  if (g.cep?.fs?.showOpenDialogEx) {
+    const res = g.cep.fs.showOpenDialogEx(false, true, 'Selecionar pasta de assets', initialPath);
+    if (res.err === 0 && res.data && res.data.length > 0) {
+      return res.data[0];
+    }
+    return null;
+  }
+  const typed = window.prompt('Digite o caminho completo da pasta (ex.: D:\\MeusAssets):', initialPath);
+  return typed?.trim() || null;
+}
+
+export const hostApi = {
+  getSelectionState: () => callJsx<RawSelectionState>('getSelectionState'),
+  setPropertyValue: (payload: {
+    paramIndex: number;
+    paramName?: string;
+    kind: 'plain' | 'color' | 'point2d' | 'dropdown' | 'text' | 'duration';
+    value: unknown;
+    graphicWidth?: number;
+    graphicHeight?: number;
+  }) => callJsx<{ ok: boolean }>('setPropertyValue', payload),
+  applyPreset: (payload: { valuesByParamName: Record<string, unknown> }) =>
+    callJsx<{ ok: boolean }>('applyPreset', payload),
+  applyPalette: (payload: { colors: number[][] }) => callJsx<{ ok: boolean }>('applyPalette', payload),
+  insertMogrt: (payload: InsertMogrtPayload & { durationSeconds?: number }) =>
+    callJsx<{ ok: boolean }>('insertMogrt', payload),
+  replaceMogrt: (payload: InsertMogrtPayload) => callJsx<{ ok: boolean }>('replaceMogrt', payload),
+  insertMedia: (payload: InsertMediaPayload) => callJsx<{ ok: boolean }>('insertMedia', payload),
+  dropBricks: (payload: { mogrtPath: string; withAudio: boolean }) =>
+    callJsx<{ ok: boolean }>('dropBricks', payload),
+  undo: () => callJsx<{ ok: boolean }>('undo'),
+  redo: () => callJsx<{ ok: boolean }>('redo'),
+};

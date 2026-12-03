@@ -1,0 +1,317 @@
+import React, { useState } from 'react';
+import { ChevronDown, ChevronRight, RotateCcw } from 'lucide-react';
+import {
+  MogrtControlType,
+  type EnrichedPropertyNode,
+  type RgbaColor01,
+  type TextPropertyValue,
+} from '../../shared/types';
+import { useAlbertStore } from '../state/useAlbertStore';
+
+function rgb01ToHex(rgb: RgbaColor01): string {
+  const hex = (n: number) => Math.max(0, Math.min(255, Math.round(n * 255))).toString(16).padStart(2, '0');
+  return `#${hex(rgb[0])}${hex(rgb[1])}${hex(rgb[2])}`;
+}
+
+function hexToRgb01(hex: string): RgbaColor01 {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return [1, 1, 1];
+  return [
+    parseInt(clean.slice(0, 2), 16) / 255,
+    parseInt(clean.slice(2, 4), 16) / 255,
+    parseInt(clean.slice(4, 6), 16) / 255,
+  ];
+}
+
+export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ node }) => {
+  const [expanded, setExpanded] = useState(true);
+  const updatePropertyValue = useAlbertStore((s) => s.updatePropertyValue);
+  const resetPropertyValue = useAlbertStore((s) => s.resetPropertyValue);
+  const fonts = useAlbertStore((s) => s.fonts);
+
+  if (node.kind === 'section' || node.kind === 'group') {
+    if (node.children.length === 0) return null;
+    return (
+      <div className="prop-group">
+        <div className="prop-group-header" onClick={() => setExpanded(!expanded)}>
+          {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+          <span>{node.name}</span>
+        </div>
+        {expanded && (
+          <div className="prop-group-body">
+            {node.children.map((ch) => (
+              <PropertyRenderer key={ch.id} node={ch} />
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const resetBtn =
+    node.defaultValue !== undefined ? (
+      <button
+        type="button"
+        className="icon-btn"
+        style={{ height: 20, padding: '0 5px' }}
+        title="Resetar para padrão"
+        onClick={() => resetPropertyValue(node)}
+      >
+        <RotateCcw size={10} />
+      </button>
+    ) : null;
+
+  if (node.controlType === MogrtControlType.Text && node.value && typeof node.value === 'object') {
+    const tv = node.value as TextPropertyValue;
+    return (
+      <div className="prop-row">
+        <div className="prop-row-head">
+          <span className="prop-label">{node.name}</span>
+          {resetBtn}
+        </div>
+        <textarea
+          className="prop-textarea"
+          rows={2}
+          defaultValue={tv.text}
+          key={`${node.id}-${tv.text}`}
+          onBlur={(e) => {
+            if (e.target.value !== tv.text) {
+              updatePropertyValue(node, 'text', { text: e.target.value });
+            }
+          }}
+        />
+        <div className="text-style-bar">
+          {tv.canEditFont && (
+            <select
+              className="prop-select"
+              style={{ flex: 2 }}
+              value={tv.fontFamily}
+              onChange={(e) => updatePropertyValue(node, 'text', { fontFamily: e.target.value })}
+            >
+              {!fonts.includes(tv.fontFamily) && tv.fontFamily && (
+                <option value={tv.fontFamily}>{tv.fontFamily}</option>
+              )}
+              {fonts.map((f) => (
+                <option key={f} value={f}>
+                  {f}
+                </option>
+              ))}
+            </select>
+          )}
+          {tv.canEditSize && (
+            <input
+              type="number"
+              className="prop-input num-box"
+              value={Math.round(tv.fontSize)}
+              min={4}
+              max={1000}
+              onChange={(e) => updatePropertyValue(node, 'text', { fontSize: Number(e.target.value) })}
+            />
+          )}
+          {tv.canEditStyle && (
+            <>
+              <button
+                type="button"
+                className={`icon-btn ${tv.bold ? 'active' : ''}`}
+                onClick={() => updatePropertyValue(node, 'text', { bold: !tv.bold })}
+              >
+                <b>B</b>
+              </button>
+              <button
+                type="button"
+                className={`icon-btn ${tv.italic ? 'active' : ''}`}
+                onClick={() => updatePropertyValue(node, 'text', { italic: !tv.italic })}
+              >
+                <i>I</i>
+              </button>
+              <select
+                className="prop-select"
+                style={{ width: 92 }}
+                value={tv.variant}
+                onChange={(e) =>
+                  updatePropertyValue(node, 'text', {
+                    variant: e.target.value as TextPropertyValue['variant'],
+                  })
+                }
+              >
+                <option value="normal">Normal</option>
+                <option value="all_caps">AA</option>
+                <option value="small_caps">Aa</option>
+              </select>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (node.controlType === MogrtControlType.Color) {
+    const rgb = Array.isArray(node.value) ? (node.value as RgbaColor01) : ([1, 1, 1] as RgbaColor01);
+    const hex = rgb01ToHex(rgb);
+    return (
+      <div className="prop-row">
+        <div className="prop-row-head">
+          <span className="prop-label">{node.name}</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <input
+              type="color"
+              value={hex}
+              onChange={(e) => updatePropertyValue(node, 'color', hexToRgb01(e.target.value))}
+              style={{ width: 30, height: 22, padding: 0, border: 'none', background: 'none' }}
+            />
+            <span style={{ fontSize: 10, color: '#9b9ba5', fontFamily: 'monospace' }}>{hex}</span>
+            {resetBtn}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (node.controlType === MogrtControlType.Checkbox) {
+    return (
+      <div className="prop-row">
+        <div className="prop-row-head">
+          <label className="toggle-label">
+            <input
+              type="checkbox"
+              checked={Boolean(node.value)}
+              onChange={(e) => updatePropertyValue(node, 'plain', e.target.checked)}
+            />
+            <span>{node.name}</span>
+          </label>
+          {resetBtn}
+        </div>
+      </div>
+    );
+  }
+
+  if (node.controlType === MogrtControlType.Dropdown && node.options) {
+    return (
+      <div className="prop-row">
+        <div className="prop-row-head">
+          <span className="prop-label">{node.name}</span>
+          {resetBtn}
+        </div>
+        <select
+          className="prop-select"
+          value={Number(node.value ?? 1)}
+          onChange={(e) => updatePropertyValue(node, 'dropdown', Number(e.target.value))}
+        >
+          {node.options.map((opt, idx) => (
+            <option key={idx} value={idx + 1}>
+              {opt}
+            </option>
+          ))}
+        </select>
+      </div>
+    );
+  }
+
+  if (node.controlType === MogrtControlType.Point2D || node.controlType === MogrtControlType.Point2DExt) {
+    const pt = Array.isArray(node.value) ? (node.value as [number, number]) : [960, 540];
+    return (
+      <div className="prop-row">
+        <div className="prop-row-head">
+          <span className="prop-label">{node.name} (px)</span>
+          {resetBtn}
+        </div>
+        <div style={{ display: 'flex', gap: 6 }}>
+          <input
+            type="number"
+            className="prop-input"
+            value={Math.round(pt[0])}
+            onChange={(e) => updatePropertyValue(node, 'point2d', [Number(e.target.value), pt[1]])}
+          />
+          <input
+            type="number"
+            className="prop-input"
+            value={Math.round(pt[1])}
+            onChange={(e) => updatePropertyValue(node, 'point2d', [pt[0], Number(e.target.value)])}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  if (node.isDuration) {
+    const dur = Number(node.value ?? 3);
+    return (
+      <div className="prop-row">
+        <div className="prop-row-head">
+          <span className="prop-label">{node.name} (seg)</span>
+          {resetBtn}
+        </div>
+        <div className="slider-line">
+          <input
+            type="range"
+            min={node.sliderMin ?? 0.2}
+            max={node.sliderMax ?? 30}
+            step={0.1}
+            value={dur}
+            onChange={(e) => updatePropertyValue(node, 'duration', Number(e.target.value))}
+          />
+          <input
+            type="number"
+            className="prop-input num-box"
+            step={0.1}
+            min={0.1}
+            value={Number(dur.toFixed(2))}
+            onChange={(e) => updatePropertyValue(node, 'duration', Number(e.target.value))}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  if (node.controlType === MogrtControlType.Slider || node.controlType === MogrtControlType.Angle) {
+    const val = Number(node.value ?? 0);
+    const min = node.sliderMin ?? (node.controlType === MogrtControlType.Angle ? -360 : 0);
+    const max = node.sliderMax ?? (node.controlType === MogrtControlType.Angle ? 360 : 100);
+    return (
+      <div className="prop-row">
+        <div className="prop-row-head">
+          <span className="prop-label">
+            {node.name}
+            {node.controlType === MogrtControlType.Angle ? ' (°)' : ''}
+          </span>
+          {resetBtn}
+        </div>
+        <div className="slider-line">
+          <input
+            type="range"
+            min={min}
+            max={max}
+            step={max - min <= 5 ? 0.05 : 1}
+            value={val}
+            onChange={(e) => updatePropertyValue(node, 'plain', Number(e.target.value))}
+          />
+          <input
+            type="number"
+            className="prop-input num-box"
+            step={0.1}
+            value={Number(val.toFixed(2))}
+            onChange={(e) => updatePropertyValue(node, 'plain', Number(e.target.value))}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  if (node.controlType === MogrtControlType.Media) {
+    return (
+      <div className="prop-row">
+        <span className="prop-label">{node.name}</span>
+        <span style={{ fontSize: 10, color: '#9b9ba5' }}>
+          Substitua a mídia arrastando para o painel Window / Properties do Premiere.
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="prop-row">
+      <span className="prop-label">{node.name}</span>
+      <span style={{ fontSize: 10, color: '#9b9ba5' }}>{node.comment ?? String(node.value ?? '')}</span>
+    </div>
+  );
+};

@@ -1,0 +1,562 @@
+import { create } from 'zustand';
+import type {
+  AlbertConfig,
+  AssetItem,
+  EnrichedPropertyNode,
+  FolderNode,
+  MediaKind,
+  MogrtDefinition,
+  PaletteRecord,
+  PresetRecord,
+  PreviewAssets,
+  RawSelectedClipInfo,
+  RawSelectionState,
+  RgbaColor01,
+} from '../../shared/types';
+import { ConfigStore } from '../../node/configStore';
+import { filterAssets, scanLibraries } from '../../node/libraryScanner';
+import { PreviewGenerator } from '../../node/previewGenerator';
+import { createBricksTempFile } from '../../node/bricksBuilder';
+import { listSystemFonts } from '../../node/fontEnumerator';
+import { isNodeAvailable } from '../../node/fsBridge';
+import {
+  ensureHostInitialized,
+  hostApi,
+  isRunningInCep,
+  pickFolderDialog,
+  subscribeHostEvent,
+} from '../cepBridge';
+import { buildEnrichedPropertyTree } from './selectionEnricher';
+
+export type ActiveTab = 'browse' | 'edit';
+
+interface AlbertStoreState {
+  initialized: boolean;
+  scanning: boolean;
+  statusMessage: string | null;
+  errorMessage: string | null;
+  inPremiere: boolean;
+
+  activeTab: ActiveTab;
+  config: AlbertConfig;
+  tree: FolderNode[];
+  items: AssetItem[];
+  filteredItems: AssetItem[];
+  favorites: Set<string>;
+  definitions: Record<string, MogrtDefinition>;
+  previews: Record<string, PreviewAssets>;
+  fonts: string[];
+
+  selectedFolderPath: string | null;
+  searchQuery: string;
+  kindFilter: MediaKind | 'all';
+  favoritesOnly: boolean;
+
+  selectionRaw: RawSelectionState | null;
+  propertyTree: EnrichedPropertyNode[];
+  activeTemplateKey: string | null;
+  presets: PresetRecord[];
+  palettes: PaletteRecord[];
+  settingsOpen: boolean;
+
+  initialize: () => Promise<void>;
+  refreshLibraries: () => Promise<void>;
+  setActiveTab: (tab: ActiveTab) => void;
+  setSelectedFolder: (folderPath: string | null) => void;
+  setSearchQuery: (q: string) => void;
+  setKindFilter: (kind: MediaKind | 'all') => void;
+  setFavoritesOnly: (val: boolean) => void;
+  setSettingsOpen: (open: boolean) => void;
+
+  toggleFavorite: (itemId: string) => void;
+  addFolder: () => Promise<void>;
+  removeFolder: (id: string) => Promise<void>;
+  updateConfig: (patch: Partial<AlbertConfig>) => void;
+
+  requestPreview: (item: AssetItem) => Promise<void>;
+  insertAsset: (item: AssetItem, replaceSelected?: boolean) => Promise<void>;
+  prepareBricksDrag: (item: AssetItem) => string | null;
+  finishBricksDrop: (item: AssetItem) => Promise<void>;
+
+  refreshSelection: () => Promise<void>;
+  updatePropertyValue: (
+    node: EnrichedPropertyNode,
+    kind: 'plain' | 'color' | 'point2d' | 'dropdown' | 'text' | 'duration',
+    value: unknown,
+  ) => Promise<void>;
+  resetPropertyValue: (node: EnrichedPropertyNode) => Promise<void>;
+  saveCurrentPreset: (name: string) => void;
+  applyPreset: (preset: PresetRecord) => Promise<void>;
+  deletePreset: (id: string) => void;
+  savePalette: (name: string, colors: RgbaColor01[]) => void;
+  applyPalette: (palette: PaletteRecord) => Promise<void>;
+  deletePalette: (id: string) => void;
+  undo: () => Promise<void>;
+  redo: () => Promise<void>;
+  clearError: () => void;
+}
+
+let storeBackend: ConfigStore | null = null;
+let previewGen: PreviewGenerator | null = null;
+
+function getBackend(): { cfg: ConfigStore; prev: PreviewGenerator } | null {
+  if (!isNodeAvailable()) return null;
+  if (!storeBackend) {
+    storeBackend = new ConfigStore();
+  }
+  const cfgObj = storeBackend.loadConfig();
+  if (!previewGen) {
+    previewGen = new PreviewGenerator({
+      cacheDir: storeBackend.getCacheDir(),
+      ffmpegPath: cfgObj.ffmpegPath || undefined,
+      ffprobePath: cfgObj.ffprobePath || undefined,
+    });
+  }
+  return { cfg: storeBackend, prev: previewGen };
+}
+
+function resolveDefinitionForClip(
+  clip: RawSelectedClipInfo,
+  defs: Record<string, MogrtDefinition>,
+): MogrtDefinition | null {
+  const cleanName = clip.projectItemName
+    .replace(/\s+\d+x\d+$/, '')
+    .replace(/\.aegraphic$/i, '')
+    .replace(/\.mogrt$/i, '')
+    .trim()
+    .toLowerCase();
+  const clipBase = clip.clipName.trim().toLowerCase();
+
+  for (const def of Object.values(defs)) {
+    const defName = def.capsuleName.trim().toLowerCase();
+    if (defName === cleanName || defName === clipBase) {
+      return def;
+    }
+  }
+  return null;
+}
+
+function recomputeFiltered(state: {
+  items: AssetItem[];
+  searchQuery: string;
+  kindFilter: MediaKind | 'all';
+  favoritesOnly: boolean;
+  favorites: Set<string>;
+  selectedFolderPath: string | null;
+}): AssetItem[] {
+  return filterAssets(state.items, {
+    query: state.searchQuery,
+    kind: state.kindFilter,
+    favoritesOnly: state.favoritesOnly,
+    favorites: state.favorites,
+    folderPath: state.selectedFolderPath,
+  });
+}
+
+const DEFAULT_CONFIG: AlbertConfig = {
+  libraries: [],
+  bricksEnabled: false,
+  ffmpegPath: '',
+  ffprobePath: '',
+  transitionCutMode: false,
+  includeAudioOnInsert: true,
+  keepTextsOnReplace: true,
+  keepColorsOnReplace: true,
+};
+
+export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
+  initialized: false,
+  scanning: false,
+  statusMessage: null,
+  errorMessage: null,
+  inPremiere: false,
+
+  activeTab: 'browse',
+  config: DEFAULT_CONFIG,
+  tree: [],
+  items: [],
+  filteredItems: [],
+  favorites: new Set(),
+  definitions: {},
+  previews: {},
+  fonts: [],
+
+  selectedFolderPath: null,
+  searchQuery: '',
+  kindFilter: 'all',
+  favoritesOnly: false,
+
+  selectionRaw: null,
+  propertyTree: [],
+  activeTemplateKey: null,
+  presets: [],
+  palettes: [],
+  settingsOpen: false,
+
+  initialize: async () => {
+    if (get().initialized) return;
+    const inPremiere = isRunningInCep();
+    const backend = getBackend();
+
+    if (backend) {
+      const config = backend.cfg.loadConfig();
+      const favorites = new Set(backend.cfg.getFavorites());
+      const definitions = backend.cfg.getDefinitionsMap();
+      const presets = backend.cfg.getAllPresets();
+      const palettes = backend.cfg.getPalettes();
+      const fonts = listSystemFonts();
+      set({
+        initialized: true,
+        inPremiere,
+        config,
+        favorites,
+        definitions,
+        presets,
+        palettes,
+        fonts,
+      });
+    } else {
+      set({ initialized: true, inPremiere });
+    }
+
+    await ensureHostInitialized();
+    subscribeHostEvent('com.albert.selectionChanged', () => {
+      get().refreshSelection().catch(() => {});
+    });
+    subscribeHostEvent('com.albert.sequenceActivated', () => {
+      get().refreshSelection().catch(() => {});
+    });
+
+    await get().refreshLibraries();
+    await get().refreshSelection();
+  },
+
+  refreshLibraries: async () => {
+    const backend = getBackend();
+    if (!backend) return;
+    set({ scanning: true, statusMessage: 'Indexando pastas...', errorMessage: null });
+    try {
+      const config = backend.cfg.loadConfig();
+      const res = await scanLibraries(config.libraries, { parseMogrts: true });
+      const definitions = backend.cfg.cacheDefinitions(res.definitions);
+      const cachedPreviews: Record<string, PreviewAssets> = {};
+      for (const item of res.items) {
+        const c = backend.prev.getCachedPreview(item);
+        if (c) cachedPreviews[item.id] = c;
+      }
+
+      const state = get();
+      const filteredItems = recomputeFiltered({
+        items: res.items,
+        searchQuery: state.searchQuery,
+        kindFilter: state.kindFilter,
+        favoritesOnly: state.favoritesOnly,
+        favorites: state.favorites,
+        selectedFolderPath: state.selectedFolderPath,
+      });
+
+      set({
+        scanning: false,
+        statusMessage: `${res.items.length} itens encontrados`,
+        config,
+        tree: res.tree,
+        items: res.items,
+        filteredItems,
+        definitions,
+        previews: { ...state.previews, ...cachedPreviews },
+      });
+    } catch (err) {
+      set({
+        scanning: false,
+        errorMessage: `Erro ao indexar bibliotecas: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+  },
+
+  setActiveTab: (activeTab) => set({ activeTab }),
+
+  setSelectedFolder: (selectedFolderPath) =>
+    set((s) => ({
+      selectedFolderPath,
+      filteredItems: recomputeFiltered({ ...s, selectedFolderPath }),
+    })),
+
+  setSearchQuery: (searchQuery) =>
+    set((s) => ({
+      searchQuery,
+      filteredItems: recomputeFiltered({ ...s, searchQuery }),
+    })),
+
+  setKindFilter: (kindFilter) =>
+    set((s) => ({
+      kindFilter,
+      filteredItems: recomputeFiltered({ ...s, kindFilter }),
+    })),
+
+  setFavoritesOnly: (favoritesOnly) =>
+    set((s) => ({
+      favoritesOnly,
+      filteredItems: recomputeFiltered({ ...s, favoritesOnly }),
+    })),
+
+  setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
+
+  toggleFavorite: (itemId) => {
+    const backend = getBackend();
+    let favorites: Set<string>;
+    if (backend) {
+      favorites = new Set(backend.cfg.toggleFavorite(itemId));
+    } else {
+      favorites = new Set(get().favorites);
+      if (favorites.has(itemId)) favorites.delete(itemId);
+      else favorites.add(itemId);
+    }
+    set((s) => ({
+      favorites,
+      filteredItems: recomputeFiltered({ ...s, favorites }),
+    }));
+  },
+
+  addFolder: async () => {
+    const folder = await pickFolderDialog();
+    if (!folder) return;
+    const backend = getBackend();
+    if (!backend) return;
+    const config = backend.cfg.addLibraryFolder(folder);
+    set({ config });
+    await get().refreshLibraries();
+  },
+
+  removeFolder: async (id) => {
+    const backend = getBackend();
+    if (!backend) return;
+    const config = backend.cfg.removeLibraryFolder(id);
+    set({ config, selectedFolderPath: null });
+    await get().refreshLibraries();
+  },
+
+  updateConfig: (patch) => {
+    const backend = getBackend();
+    const next = { ...get().config, ...patch };
+    if (backend) {
+      backend.cfg.saveConfig(next);
+      if (patch.ffmpegPath !== undefined || patch.ffprobePath !== undefined) {
+        previewGen = new PreviewGenerator({
+          cacheDir: backend.cfg.getCacheDir(),
+          ffmpegPath: next.ffmpegPath || undefined,
+          ffprobePath: next.ffprobePath || undefined,
+        });
+      }
+    }
+    set({ config: next });
+  },
+
+  requestPreview: async (item) => {
+    if (get().previews[item.id]) return;
+    const backend = getBackend();
+    if (!backend) return;
+    try {
+      const preview = await backend.prev.generatePreview(item);
+      set((s) => ({
+        previews: { ...s.previews, [item.id]: preview },
+      }));
+    } catch {
+      // Non-fatal: card keeps fallback icon
+    }
+  },
+
+  insertAsset: async (item, replaceSelected = false) => {
+    const { config } = get();
+    set({ errorMessage: null });
+    try {
+      if (item.kind === 'mogrt') {
+        const payload = {
+          mogrtPath: item.path,
+          withAudio: config.includeAudioOnInsert,
+          asTransition: config.transitionCutMode,
+          durationSeconds: item.durationSeconds ?? 4,
+          cutOffsetSeconds: (item.durationSeconds ?? 4) / 2,
+          replaceSelected,
+          keepTexts: config.keepTextsOnReplace,
+          keepColors: config.keepColorsOnReplace,
+          keepTransform: false,
+        };
+        if (replaceSelected) {
+          await hostApi.replaceMogrt(payload);
+        } else {
+          await hostApi.insertMogrt(payload);
+        }
+      } else {
+        await hostApi.insertMedia({
+          filePath: item.path,
+          kind: item.kind,
+          asTransition: config.transitionCutMode,
+        });
+      }
+      await get().refreshSelection();
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  prepareBricksDrag: (item) => {
+    const { config } = get();
+    if (!config.bricksEnabled || item.kind !== 'mogrt') return null;
+    const backend = getBackend();
+    if (!backend) return null;
+    return createBricksTempFile({
+      tempDir: backend.cfg.getTempDir(),
+      label: item.name,
+      durationSeconds: item.durationSeconds ?? 4,
+      hasAudio: config.includeAudioOnInsert,
+    });
+  },
+
+  finishBricksDrop: async (item) => {
+    const { config } = get();
+    try {
+      await hostApi.dropBricks({
+        mogrtPath: item.path,
+        withAudio: config.includeAudioOnInsert,
+      });
+      await get().refreshSelection();
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  refreshSelection: async () => {
+    if (!isRunningInCep()) return;
+    try {
+      const raw = await hostApi.getSelectionState();
+      const defs = get().definitions;
+      const propertyTree = buildEnrichedPropertyTree(raw, (clip) => resolveDefinitionForClip(clip, defs));
+      const firstClip = raw.editableClips[0];
+      const matchedDef = firstClip ? resolveDefinitionForClip(firstClip, defs) : null;
+      const activeTemplateKey = matchedDef?.key ?? firstClip?.clipName ?? null;
+      set({ selectionRaw: raw, propertyTree, activeTemplateKey });
+    } catch {
+      // Ignore transient host polling issues
+    }
+  },
+
+  updatePropertyValue: async (node, kind, value) => {
+    if (node.paramIndex === undefined) return;
+    try {
+      await hostApi.setPropertyValue({
+        paramIndex: node.paramIndex,
+        paramName: node.rawDisplayName ?? node.name,
+        kind,
+        value,
+        graphicWidth: node.graphicWidth,
+        graphicHeight: node.graphicHeight,
+      });
+      await get().refreshSelection();
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  resetPropertyValue: async (node) => {
+    if (node.defaultValue === undefined || node.paramIndex === undefined) return;
+    let kind: 'plain' | 'color' | 'point2d' | 'dropdown' | 'text' | 'duration' = 'plain';
+    if (node.isDuration) kind = 'duration';
+    else if (node.controlType === 4) kind = 'color';
+    else if (node.controlType === 5 || node.controlType === 9) kind = 'point2d';
+    else if (node.controlType === 13) kind = 'dropdown';
+    else if (node.controlType === 6) kind = 'text';
+    await get().updatePropertyValue(node, kind, node.defaultValue);
+  },
+
+  saveCurrentPreset: (name) => {
+    const { activeTemplateKey, propertyTree } = get();
+    if (!activeTemplateKey || !name.trim()) return;
+    const valuesByParamName: Record<string, unknown> = {};
+    const walk = (nodes: EnrichedPropertyNode[]) => {
+      for (const n of nodes) {
+        if (n.kind === 'property' && !n.isDuration && n.value !== undefined) {
+          valuesByParamName[n.rawDisplayName ?? n.name] = n.value;
+        }
+        if (n.children.length > 0) walk(n.children);
+      }
+    };
+    walk(propertyTree);
+
+    const record: PresetRecord = {
+      id: `preset-${Date.now()}`,
+      name: name.trim(),
+      templateKey: activeTemplateKey,
+      createdAt: new Date().toISOString(),
+      valuesByParamName,
+    };
+    const backend = getBackend();
+    const presets = backend ? backend.cfg.savePreset(record) : [...get().presets, record];
+    set({ presets });
+  },
+
+  applyPreset: async (preset) => {
+    try {
+      await hostApi.applyPreset({ valuesByParamName: preset.valuesByParamName });
+      await get().refreshSelection();
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  deletePreset: (id) => {
+    const backend = getBackend();
+    const presets = backend
+      ? backend.cfg.deletePreset(id)
+      : get().presets.filter((p) => p.id !== id);
+    set({ presets });
+  },
+
+  savePalette: (name, colors) => {
+    if (!name.trim() || colors.length === 0) return;
+    const record: PaletteRecord = {
+      id: `pal-${Date.now()}`,
+      name: name.trim(),
+      colors,
+    };
+    const backend = getBackend();
+    const palettes = backend ? backend.cfg.savePalette(record) : [...get().palettes, record];
+    set({ palettes });
+  },
+
+  applyPalette: async (palette) => {
+    try {
+      await hostApi.applyPalette({ colors: palette.colors });
+      await get().refreshSelection();
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  deletePalette: (id) => {
+    const backend = getBackend();
+    const palettes = backend
+      ? backend.cfg.deletePalette(id)
+      : get().palettes.filter((p) => p.id !== id);
+    set({ palettes });
+  },
+
+  undo: async () => {
+    try {
+      await hostApi.undo();
+      await get().refreshSelection();
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  redo: async () => {
+    try {
+      await hostApi.redo();
+      await get().refreshSelection();
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  clearError: () => set({ errorMessage: null }),
+}));

@@ -1,0 +1,204 @@
+import {
+  MogrtControlType,
+  type EnrichedPropertyNode,
+  type MogrtControlDef,
+  type MogrtDefinition,
+  type RawClipParam,
+  type RawSelectedClipInfo,
+  type RawSelectionState,
+  type TextPropertyValue,
+} from '../../shared/types';
+import {
+  decodeTextParamJson,
+  dropdownToUi,
+  intersectClipParamNames,
+  pointNormalizedToPixels,
+  premiere255ToColor01,
+} from '../../jsx/mogrtCodecs';
+
+function inferControlType(param: RawClipParam): MogrtControlType {
+  if (param.isColor) return MogrtControlType.Color;
+  if (param.isTextJson) return MogrtControlType.Text;
+  if (typeof param.value === 'boolean') return MogrtControlType.Checkbox;
+  if (Array.isArray(param.value) && param.value.length === 2) return MogrtControlType.Point2D;
+  if (typeof param.value === 'number') return MogrtControlType.Slider;
+  return MogrtControlType.Comment;
+}
+
+function decodeParamValue(
+  param: RawClipParam,
+  ctrl: MogrtControlDef | undefined,
+  clip: RawSelectedClipInfo,
+  def: MogrtDefinition | null,
+): unknown {
+  const cType = ctrl?.type ?? inferControlType(param);
+
+  if (cType === MogrtControlType.Color && param.colorValue) {
+    return premiere255ToColor01(param.colorValue);
+  }
+  if (cType === MogrtControlType.Text && typeof param.value === 'string') {
+    try {
+      const dec = decodeTextParamJson(param.value);
+      const val: TextPropertyValue = {
+        text: dec.text,
+        fontFamily: dec.fontFamily,
+        fontSize: dec.fontSize,
+        bold: dec.bold,
+        italic: dec.italic,
+        variant: dec.variant,
+        canEditFont: ctrl?.canEditFont ?? dec.canEditFont,
+        canEditSize: ctrl?.canEditFontSize ?? dec.canEditSize,
+        canEditStyle: ctrl?.canEditFontStyle ?? dec.canEditStyle,
+      };
+      return val;
+    } catch {
+      return param.value;
+    }
+  }
+  if (cType === MogrtControlType.Dropdown && typeof param.value === 'number') {
+    return dropdownToUi(param.value);
+  }
+  if ((cType === MogrtControlType.Point2D || cType === MogrtControlType.Point2DExt) && Array.isArray(param.value)) {
+    return pointNormalizedToPixels(
+      param.value.map(Number),
+      def?.width ?? 1920,
+      def?.height ?? 1080,
+    );
+  }
+  if (ctrl?.isDuration || param.displayName === 'Duration') {
+    return clip.durationSeconds;
+  }
+  return param.value;
+}
+
+function buildSingleClipNodes(
+  clip: RawSelectedClipInfo,
+  def: MogrtDefinition | null,
+): EnrichedPropertyNode[] {
+  const hasMatchingControls = Boolean(def && def.controls.length === clip.params.length);
+
+  if (hasMatchingControls && def) {
+    const nodeById = new Map<string, EnrichedPropertyNode>();
+    const childIdSet = new Set<string>();
+
+    for (const ctrl of def.controls) {
+      if (ctrl.type === MogrtControlType.Group && ctrl.childrenIds) {
+        for (const cid of ctrl.childrenIds) childIdSet.add(cid);
+      }
+    }
+
+    for (const ctrl of def.controls) {
+      const param = clip.params[ctrl.index];
+      if (!param) continue;
+
+      if (ctrl.type === MogrtControlType.Group) {
+        nodeById.set(ctrl.id, {
+          id: `grp-${ctrl.id}`,
+          name: ctrl.name,
+          kind: 'group',
+          children: [],
+        });
+      } else {
+        nodeById.set(ctrl.id, {
+          id: `prop-${ctrl.index}-${ctrl.name}`,
+          name: ctrl.name,
+          kind: 'property',
+          controlType: ctrl.type,
+          paramIndex: ctrl.index,
+          rawDisplayName: param.displayName,
+          value: decodeParamValue(param, ctrl, clip, def),
+          defaultValue: ctrl.defaultValue,
+          sliderMin: ctrl.sliderMin,
+          sliderMax: ctrl.sliderMax,
+          options: ctrl.options,
+          comment: ctrl.comment,
+          graphicWidth: def.width,
+          graphicHeight: def.height,
+          isDuration: ctrl.isDuration,
+          children: [],
+        });
+      }
+    }
+
+    for (const ctrl of def.controls) {
+      if (ctrl.type === MogrtControlType.Group && ctrl.childrenIds) {
+        const grp = nodeById.get(ctrl.id);
+        if (!grp) continue;
+        for (const cid of ctrl.childrenIds) {
+          const child = nodeById.get(cid);
+          if (child) grp.children.push(child);
+        }
+      }
+    }
+
+    const roots: EnrichedPropertyNode[] = [];
+    for (const ctrl of def.controls) {
+      if (!childIdSet.has(ctrl.id)) {
+        const node = nodeById.get(ctrl.id);
+        if (node) roots.push(node);
+      }
+    }
+    return roots;
+  }
+
+  return clip.params.map((param) => {
+    const inferred = inferControlType(param);
+    return {
+      id: `prop-${param.index}-${param.displayName}`,
+      name: param.displayName,
+      kind: 'property',
+      controlType: inferred,
+      paramIndex: param.index,
+      rawDisplayName: param.displayName,
+      value: decodeParamValue(param, undefined, clip, def),
+      graphicWidth: def?.width ?? 1920,
+      graphicHeight: def?.height ?? 1080,
+      isDuration: param.displayName === 'Duration',
+      children: [],
+    };
+  });
+}
+
+function filterTreeByAllowedNames(
+  nodes: EnrichedPropertyNode[],
+  allowed: Set<string>,
+): EnrichedPropertyNode[] {
+  const result: EnrichedPropertyNode[] = [];
+  for (const node of nodes) {
+    if (node.kind === 'group') {
+      const children = filterTreeByAllowedNames(node.children, allowed);
+      if (children.length > 0) {
+        result.push({ ...node, children });
+      }
+    } else if (allowed.has(node.rawDisplayName ?? node.name)) {
+      result.push(node);
+    }
+  }
+  return result;
+}
+
+export function buildEnrichedPropertyTree(
+  raw: RawSelectionState,
+  resolveDef: (clip: RawSelectedClipInfo) => MogrtDefinition | null,
+): EnrichedPropertyNode[] {
+  if (raw.editableClips.length === 0) return [];
+
+  const firstClip = raw.editableClips[0];
+  const firstDef = resolveDef(firstClip);
+  let nodes = buildSingleClipNodes(firstClip, firstDef);
+
+  if (raw.editableClips.length > 1) {
+    const nameLists = raw.editableClips.map((c) => c.params.map((p) => p.displayName));
+    const common = new Set(intersectClipParamNames(nameLists));
+    nodes = filterTreeByAllowedNames(nodes, common);
+  }
+
+  return [
+    {
+      id: 'section-controls',
+      name: 'Template Controls',
+      kind: 'section',
+      children: nodes,
+    },
+  ];
+}
