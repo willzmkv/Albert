@@ -5,7 +5,7 @@ import type {
   PaletteRecord,
   PresetRecord,
 } from '../shared/types';
-import { getNodeModule } from './fsBridge';
+import { getNodeModule, getNodeProcess } from './fsBridge';
 
 export interface CandidateLibrary {
   id: string;
@@ -21,14 +21,16 @@ export interface ConfigStoreOptions {
 export function getDefaultDataDir(): string {
   const path = getNodeModule('path');
   const os = getNodeModule('os');
-  const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+  const proc = getNodeProcess();
+  const localAppData = proc.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
   return path.join(localAppData, 'Albert');
 }
 
 export function getDefaultLibraryCandidates(): CandidateLibrary[] {
   const path = getNodeModule('path');
   const os = getNodeModule('os');
-  const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+  const proc = getNodeProcess();
+  const appData = proc.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
   return [
     { id: 'mh-export-mogrt', name: 'MH Export (MOGRTs)', path: 'D:\\MH_Export_mogrt' },
     { id: 'mh-export', name: 'MH Export (Mídia)', path: 'D:\\MH_Export' },

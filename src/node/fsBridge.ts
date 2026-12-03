@@ -40,6 +40,31 @@ export function getNodeModule<K extends keyof BuiltinMap>(name: K): BuiltinMap[K
   return cache[name]!;
 }
 
+export function getNodeProcess(): NodeJS.Process {
+  const g = globalThis as unknown as {
+    cep_node?: { process?: NodeJS.Process; require?: (id: string) => unknown };
+    process?: NodeJS.Process;
+  };
+  if (g.cep_node?.process) return g.cep_node.process;
+  if (typeof g.process !== 'undefined') return g.process;
+  try {
+    return getNodeModule('process' as keyof BuiltinMap) as unknown as NodeJS.Process;
+  } catch {
+    throw new Error('Node process object is unavailable in this environment');
+  }
+}
+
+export function getNodeBuffer(): BufferConstructor {
+  const g = globalThis as unknown as {
+    cep_node?: { Buffer?: BufferConstructor; require?: (id: string) => unknown };
+    Buffer?: BufferConstructor;
+  };
+  if (g.cep_node?.Buffer) return g.cep_node.Buffer;
+  if (typeof g.Buffer !== 'undefined') return g.Buffer;
+  const mod = getNodeModule('buffer' as keyof BuiltinMap) as unknown as { Buffer: BufferConstructor };
+  return mod.Buffer;
+}
+
 export function isNodeAvailable(): boolean {
   try {
     getNodeModule('fs');

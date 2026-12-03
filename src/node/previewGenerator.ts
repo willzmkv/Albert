@@ -1,5 +1,5 @@
 import type { AssetItem, PreviewAssets } from '../shared/types';
-import { getNodeModule } from './fsBridge';
+import { getNodeBuffer, getNodeModule, getNodeProcess } from './fsBridge';
 import { extractMogrtThumbnails } from './mogrtParser';
 
 export interface PreviewGeneratorOptions {
@@ -16,7 +16,7 @@ function resolveBinary(explicit: string | undefined, binaryName: string): string
 
   if (explicit && fs.existsSync(explicit)) return explicit;
 
-  const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+  const localAppData = getNodeProcess().env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
   const wingetCandidate = path.join(localAppData, 'Microsoft', 'WinGet', 'Links', `${binaryName}.exe`);
   if (fs.existsSync(wingetCandidate)) return wingetCandidate;
 
@@ -27,6 +27,7 @@ function runProcess(bin: string, args: string[]): Promise<{ code: number; stdout
   const cp = getNodeModule('child_process');
   return new Promise((resolve, reject) => {
     const child = cp.spawn(bin, args, { windowsHide: true });
+    const NodeBuffer = getNodeBuffer();
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
 
@@ -36,8 +37,8 @@ function runProcess(bin: string, args: string[]): Promise<{ code: number; stdout
     child.on('close', (code: number | null) => {
       resolve({
         code: code ?? -1,
-        stdout: Buffer.concat(stdoutChunks),
-        stderr: Buffer.concat(stderrChunks).toString('utf8'),
+        stdout: NodeBuffer.concat(stdoutChunks),
+        stderr: NodeBuffer.concat(stderrChunks).toString('utf8'),
       });
     });
   });

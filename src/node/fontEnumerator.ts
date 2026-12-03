@@ -1,4 +1,4 @@
-import { getNodeModule } from './fsBridge';
+import { getNodeModule, getNodeProcess } from './fsBridge';
 
 let cachedFonts: string[] | null = null;
 
@@ -20,7 +20,7 @@ export function listSystemFonts(): string[] {
   ]);
 
   try {
-    if (process.platform === 'win32') {
+    if (getNodeProcess().platform === 'win32') {
       const out = cp.execFileSync(
         'reg',
         ['query', 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts'],
