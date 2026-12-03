@@ -142,6 +142,20 @@
 
 ---
 
+### Task 8B: Curves Tab (`curvesMath.ts`, `curvesHost.ts`, `CurvesPanel.tsx`)
+
+**Files:**
+- Create: `src/shared/curvesMath.ts`, `src/jsx/curvesHost.ts`, `src/client/components/CurvesPanel.tsx`
+- Modify: `src/shared/types.ts`, `src/jsx/index.ts`, `scripts/build-jsx.mjs`, `src/client/cepBridge.ts`, `src/client/state/useAlbertStore.ts`, `src/client/components/TopBar.tsx`, `src/client/App.tsx`, `src/client/styles/theme.css`
+- Test: `tests/curvesMath.test.ts`, `tests/curvesHost.test.ts`, `tests/useAlbertStore.test.ts`
+
+- [x] **Step 1:** Install `d3`, `bezier-easing`, `@types/d3`, `@types/bezier-easing` locally (100% offline bundle).
+- [x] **Step 2:** Implement pure math & frame-snapped baking in `src/shared/curvesMath.ts` + host ExtendScript `getAnimatedProperties` / `applyBakedCurve` / `resetCurveSegment` in `src/jsx/curvesHost.ts`.
+- [x] **Step 3:** Build interactive `d3` bezier curve editor (`CurvesPanel.tsx`) with draggable handles (allowing overshoot `y` outside `[0,1]`), live preview dot, 6 presets, `samples` slider (`8..60`), explicit ExtendScript selection banner, property & segment scope pickers, Apply, Reset segment, and `"baked / N keys"` readout.
+- [x] **Step 4:** Verify `tsc --noEmit`, `npm run build`, and `npx vitest run`.
+
+---
+
 ### Task 9: Decoupled C++ Bricks Importer (`native/bricks-importer/`), Original AE Starter MOGRT Generator (`ae-tools/`), & CEP Deploy
 
 **Files:**

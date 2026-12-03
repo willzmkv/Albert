@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MogrtControlType, type MogrtDefinition, type RawSelectionState } from '../src/shared/types';
 import { buildEnrichedPropertyTree } from '../src/client/state/selectionEnricher';
+import * as cepBridge from '../src/client/cepBridge';
+import { useAlbertStore } from '../src/client/state/useAlbertStore';
 
 describe('selectionEnricher', () => {
   it('enriches raw MGT properties with cached definition.json groups, slider bounds, dropdown options, and duration', () => {
@@ -184,5 +186,90 @@ describe('selectionEnricher', () => {
 
     const tree = buildEnrichedPropertyTree(raw, () => null);
     expect(tree[0].children.map((n) => n.name)).toEqual(['Opacity']);
+  });
+});
+
+describe('useAlbertStore curves integration', () => {
+  it('bakes samples, stores backup, sets readout, and resets exact original keys', async () => {
+    const tpf = 8467200000; // 30fps ticks/frame
+    const originalKeys = [
+      { ticks: '0', value: 0, interp: 5 },
+      { ticks: String(tpf * 30), value: 100, interp: 5 },
+    ];
+
+    const applySpy = vi.spyOn(cepBridge.hostApi, 'applyBakedCurve').mockResolvedValue({
+      ok: true,
+      bakedCount: 23,
+      totalKeys: 25,
+      originalKeys,
+    });
+    const resetSpy = vi.spyOn(cepBridge.hostApi, 'resetCurveSegment').mockResolvedValue({
+      ok: true,
+      totalKeys: 2,
+    });
+
+    useAlbertStore.setState({
+      animatedPropsState: {
+        hasSequence: true,
+        clipNodeId: 'clip-1',
+        clipName: 'Sample Clip',
+        fps: 30,
+        ticksPerFrame: tpf,
+        properties: [
+          {
+            componentIndex: 1,
+            componentName: 'Opacity',
+            paramIndex: 0,
+            displayName: 'Opacity',
+            keyCount: 2,
+            keys: originalKeys,
+            segments: [
+              {
+                index: 0,
+                startTicks: '0',
+                endTicks: String(tpf * 30),
+                startTimecode: '00:00:00:00',
+                endTimecode: '00:00:01:00',
+              },
+            ],
+          },
+        ],
+      },
+      curveBackups: {},
+      curveStatusReadout: null,
+    });
+
+    await useAlbertStore.getState().applyCurveToProperty({
+      componentIndex: 1,
+      paramIndex: 0,
+      segmentIndex: null,
+      curve: [0.34, 1.56, 0.64, 1],
+      samples: 24,
+    });
+
+    expect(applySpy).toHaveBeenCalledTimes(1);
+    const callArg = applySpy.mock.calls[0][0];
+    expect(callArg.clipNodeId).toBe('clip-1');
+    expect(callArg.samples.length).toBeGreaterThan(10);
+    // Overshoot curve exceeds 100 on intermediate frames
+    expect(callArg.samples.some((s) => Number(s.value) > 100)).toBe(true);
+
+    expect(useAlbertStore.getState().curveStatusReadout).toBe('baked / 25 keys');
+    expect(useAlbertStore.getState().curveBackups['clip-1:1:0']?.originalKeys).toEqual(originalKeys);
+
+    await useAlbertStore.getState().resetCurveProperty(1, 0);
+    expect(resetSpy).toHaveBeenCalledWith({
+      clipNodeId: 'clip-1',
+      componentIndex: 1,
+      paramIndex: 0,
+      rangeStartTicks: '0',
+      rangeEndTicks: String(tpf * 30),
+      originalKeys,
+    });
+    expect(useAlbertStore.getState().curveBackups['clip-1:1:0']).toBeUndefined();
+    expect(useAlbertStore.getState().curveStatusReadout).toBe('reset / 2 keys');
+
+    applySpy.mockRestore();
+    resetSpy.mockRestore();
   });
 });

@@ -233,6 +233,42 @@ export interface InsertMediaPayload {
   asTransition?: boolean;
 }
 
+export interface AnimatedKeyframeSnapshot {
+  ticks: string;
+  ticksNum?: number;
+  seconds?: number;
+  timecode?: string;
+  value: unknown;
+  interp: number;
+}
+
+export interface AnimatedSegmentInfo {
+  index: number;
+  startTicks: string;
+  endTicks: string;
+  startTimecode: string;
+  endTimecode: string;
+}
+
+export interface AnimatedPropertyInfo {
+  componentIndex: number;
+  componentName: string;
+  paramIndex: number;
+  displayName: string;
+  keyCount: number;
+  keys: AnimatedKeyframeSnapshot[];
+  segments: AnimatedSegmentInfo[];
+}
+
+export interface AnimatedPropertiesState {
+  hasSequence: boolean;
+  clipNodeId: string | null;
+  clipName: string | null;
+  fps: number;
+  ticksPerFrame: number;
+  properties: AnimatedPropertyInfo[];
+}
+
 export function isValidMediaExtension(ext: string): boolean {
   return ext.toLowerCase() in ASSET_EXTENSIONS;
 }

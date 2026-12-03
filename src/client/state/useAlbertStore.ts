@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import type {
   AlbertConfig,
+  AnimatedKeyframeSnapshot,
+  AnimatedPropertiesState,
   AssetItem,
   EnrichedPropertyNode,
   FolderNode,
@@ -13,6 +15,7 @@ import type {
   RawSelectionState,
   RgbaColor01,
 } from '../../shared/types';
+import { bakePropertySegments, type CurveTuple } from '../../shared/curvesMath';
 import { ConfigStore } from '../../node/configStore';
 import { filterAssets, scanLibraries } from '../../node/libraryScanner';
 import { PreviewGenerator } from '../../node/previewGenerator';
@@ -28,7 +31,13 @@ import {
 } from '../cepBridge';
 import { buildEnrichedPropertyTree } from './selectionEnricher';
 
-export type ActiveTab = 'browse' | 'edit';
+export type ActiveTab = 'browse' | 'edit' | 'curves';
+
+export interface CurveBackupRecord {
+  rangeStartTicks: string;
+  rangeEndTicks: string;
+  originalKeys: AnimatedKeyframeSnapshot[];
+}
 
 interface AlbertStoreState {
   initialized: boolean;
@@ -58,6 +67,10 @@ interface AlbertStoreState {
   presets: PresetRecord[];
   palettes: PaletteRecord[];
   settingsOpen: boolean;
+
+  animatedPropsState: AnimatedPropertiesState | null;
+  curveBackups: Record<string, CurveBackupRecord>;
+  curveStatusReadout: string | null;
 
   initialize: () => Promise<void>;
   refreshLibraries: () => Promise<void>;
@@ -93,6 +106,15 @@ interface AlbertStoreState {
   deletePalette: (id: string) => void;
   undo: () => Promise<void>;
   redo: () => Promise<void>;
+  refreshAnimatedProperties: () => Promise<void>;
+  applyCurveToProperty: (opts: {
+    componentIndex: number;
+    paramIndex: number;
+    segmentIndex: number | null;
+    curve: CurveTuple;
+    samples: number;
+  }) => Promise<void>;
+  resetCurveProperty: (componentIndex: number, paramIndex: number) => Promise<void>;
   clearError: () => void;
 }
 
@@ -192,6 +214,9 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   presets: [],
   palettes: [],
   settingsOpen: false,
+  animatedPropsState: null,
+  curveBackups: {},
+  curveStatusReadout: null,
 
   initialize: async () => {
     if (get().initialized) return;
@@ -222,13 +247,16 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     await ensureHostInitialized();
     subscribeHostEvent('com.albert.selectionChanged', () => {
       get().refreshSelection().catch(() => {});
+      get().refreshAnimatedProperties().catch(() => {});
     });
     subscribeHostEvent('com.albert.sequenceActivated', () => {
       get().refreshSelection().catch(() => {});
+      get().refreshAnimatedProperties().catch(() => {});
     });
 
     await get().refreshLibraries();
     await get().refreshSelection();
+    await get().refreshAnimatedProperties();
   },
 
   refreshLibraries: async () => {
@@ -553,6 +581,100 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     try {
       await hostApi.redo();
       await get().refreshSelection();
+      await get().refreshAnimatedProperties();
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  refreshAnimatedProperties: async () => {
+    if (!isRunningInCep()) return;
+    try {
+      const animatedPropsState = await hostApi.getAnimatedProperties();
+      set({ animatedPropsState });
+    } catch {
+      // Ignore transient host errors
+    }
+  },
+
+  applyCurveToProperty: async ({ componentIndex, paramIndex, segmentIndex, curve, samples }) => {
+    const { animatedPropsState } = get();
+    if (!animatedPropsState || !animatedPropsState.clipNodeId) return;
+    const prop = animatedPropsState.properties.find(
+      (p) => p.componentIndex === componentIndex && p.paramIndex === paramIndex,
+    );
+    if (!prop || prop.keys.length < 2) return;
+
+    const sortedKeys = prop.keys
+      .slice()
+      .sort((a, b) => Number(a.ticks) - Number(b.ticks));
+
+    const rangeStartTicks =
+      segmentIndex === null ? sortedKeys[0].ticks : sortedKeys[segmentIndex].ticks;
+    const rangeEndTicks =
+      segmentIndex === null
+        ? sortedKeys[sortedKeys.length - 1].ticks
+        : sortedKeys[segmentIndex + 1].ticks;
+
+    const baked = bakePropertySegments({
+      keys: sortedKeys.map((k) => ({ ticks: Number(k.ticks), value: k.value })),
+      segmentIndex,
+      curve,
+      samples,
+      ticksPerFrame: animatedPropsState.ticksPerFrame,
+    });
+
+    try {
+      const res = await hostApi.applyBakedCurve({
+        clipNodeId: animatedPropsState.clipNodeId,
+        componentIndex,
+        paramIndex,
+        rangeStartTicks,
+        rangeEndTicks,
+        samples: baked.map((b) => ({ ticks: String(b.ticks), value: b.value })),
+      });
+      const backupKey = `${animatedPropsState.clipNodeId}:${componentIndex}:${paramIndex}`;
+      set((s) => ({
+        curveBackups: {
+          ...s.curveBackups,
+          [backupKey]: {
+            rangeStartTicks,
+            rangeEndTicks,
+            originalKeys: res.originalKeys,
+          },
+        },
+        curveStatusReadout: `baked / ${res.totalKeys} keys`,
+      }));
+      await get().refreshAnimatedProperties();
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  resetCurveProperty: async (componentIndex, paramIndex) => {
+    const { animatedPropsState, curveBackups } = get();
+    if (!animatedPropsState?.clipNodeId) return;
+    const backupKey = `${animatedPropsState.clipNodeId}:${componentIndex}:${paramIndex}`;
+    const backup = curveBackups[backupKey];
+    if (!backup) return;
+    try {
+      const res = await hostApi.resetCurveSegment({
+        clipNodeId: animatedPropsState.clipNodeId,
+        componentIndex,
+        paramIndex,
+        rangeStartTicks: backup.rangeStartTicks,
+        rangeEndTicks: backup.rangeEndTicks,
+        originalKeys: backup.originalKeys,
+      });
+      set((s) => {
+        const next = { ...s.curveBackups };
+        delete next[backupKey];
+        return {
+          curveBackups: next,
+          curveStatusReadout: `reset / ${res.totalKeys} keys`,
+        };
+      });
+      await get().refreshAnimatedProperties();
     } catch (err) {
       set({ errorMessage: err instanceof Error ? err.message : String(err) });
     }

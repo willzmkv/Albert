@@ -11,7 +11,7 @@
 	</ExtensionList>
 	<ExecutionEnvironment>
 		<HostList>
-			<Host Name="PPRO" Version="24.0" />
+			<Host Name="PPRO" Version="[0.0,99.9]" />
 		</HostList>
 		<LocaleList>
 			<Locale Code="All" />

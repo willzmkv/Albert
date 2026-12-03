@@ -12,6 +12,7 @@ const moduleNames = [
   'mogrtCodecs',
   'importer',
   'selectionEditor',
+  'curvesHost',
   'index',
 ];
 

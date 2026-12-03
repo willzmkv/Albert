@@ -11,6 +11,11 @@ import {
   getSelectionStateAction,
   setPropertyValueAction,
 } from './selectionEditor';
+import {
+  applyBakedCurveAction,
+  getAnimatedPropertiesAction,
+  resetCurveSegmentAction,
+} from './curvesHost';
 
 declare var $: any;
 declare var app: any;
@@ -113,5 +118,14 @@ $.albert = {
   redo: wrapCall(function () {
     if (qe && qe.project && qe.project.redo) qe.project.redo();
     return { ok: true };
+  }),
+  getAnimatedProperties: wrapCall(function () {
+    return getAnimatedPropertiesAction();
+  }),
+  applyBakedCurve: wrapCall(function (opts) {
+    return applyBakedCurveAction(opts);
+  }),
+  resetCurveSegment: wrapCall(function (opts) {
+    return resetCurveSegmentAction(opts);
   }),
 };

@@ -5,6 +5,7 @@ import { TopBar } from './components/TopBar';
 import { FolderTree } from './components/FolderTree';
 import { AssetGrid } from './components/AssetGrid';
 import { EditPanel } from './components/EditPanel';
+import { CurvesPanel } from './components/CurvesPanel';
 import { SettingsModal } from './components/SettingsModal';
 
 export const App: React.FC = () => {
@@ -43,8 +44,10 @@ export const App: React.FC = () => {
             <FolderTree />
             <AssetGrid />
           </>
-        ) : (
+        ) : activeTab === 'edit' ? (
           <EditPanel />
+        ) : (
+          <CurvesPanel />
         )}
       </main>
 

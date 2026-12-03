@@ -1,4 +1,6 @@
 import type {
+  AnimatedKeyframeSnapshot,
+  AnimatedPropertiesState,
   InsertMediaPayload,
   InsertMogrtPayload,
   RawSelectionState,
@@ -131,4 +133,27 @@ export const hostApi = {
     callJsx<{ ok: boolean }>('dropBricks', payload),
   undo: () => callJsx<{ ok: boolean }>('undo'),
   redo: () => callJsx<{ ok: boolean }>('redo'),
+  getAnimatedProperties: () => callJsx<AnimatedPropertiesState>('getAnimatedProperties'),
+  applyBakedCurve: (payload: {
+    clipNodeId: string;
+    componentIndex: number;
+    paramIndex: number;
+    rangeStartTicks: string;
+    rangeEndTicks: string;
+    samples: Array<{ ticks: string; value: unknown }>;
+  }) =>
+    callJsx<{
+      ok: boolean;
+      originalKeys: AnimatedKeyframeSnapshot[];
+      bakedCount: number;
+      totalKeys: number;
+    }>('applyBakedCurve', payload),
+  resetCurveSegment: (payload: {
+    clipNodeId: string;
+    componentIndex: number;
+    paramIndex: number;
+    rangeStartTicks: string;
+    rangeEndTicks: string;
+    originalKeys: AnimatedKeyframeSnapshot[];
+  }) => callJsx<{ ok: boolean; totalKeys: number }>('resetCurveSegment', payload),
 };

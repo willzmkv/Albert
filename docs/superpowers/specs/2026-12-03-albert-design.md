@@ -32,7 +32,11 @@ Build **Albert**, a personal Adobe Premiere Pro CEP extension inspired 1:1 by An
      - `Slider` (with min/max from `definition.json`), `Checkbox`, `Angle`, `Dropdown` (1-based UI <-> 0-based Premiere), `Point2D` (pixel coords <-> normalized `0..1`), `Duration` (updates `"Duration"` MOGRT param + `clip.end`), `Comment` (read-only info), `Media` (informs user to drop media in Premiere Properties panel).
    - **User Presets:** Save/apply/delete parameter presets per MOGRT template (`capsuleID` / template name) in `%LOCALAPPDATA%\Albert\presets.json`.
    - **Grouped Undo/Redo:** Debounced drag transactions + explicit Undo/Redo buttons (`qe.project.undo()` / `redo()`).
-5. **Original AE Starter Generator (`ae-tools/`):**
+5. **Bezier Keyframe Curve Baking (`Curves` Tab):**
+   - Original Smoothify-style easing engine (`bezier-easing` + interactive **d3** SVG curve editor with overshoot `y` outside `[0,1]`, draggable handles `(x1,y1)` / `(x2,y2)`, numeric fields, live ~1s loop preview dot, 6 presets `Ease In/Out`, `Ease Out`, `Ease In`, `Smooth`, `Snappy`, `Overshoot`, and `samples` slider `8..60`, default `24`).
+   - Reproduces custom easing curves reliably despite Premiere ExtendScript lacking bezier temporal handle setters by **baking** dense frame-snapped, deduplicated Linear (`0`) keyframes across each selected segment (preserving endpoints A and B and supporting numbers + multi-dimensional arrays like 2D Position).
+   - Handles Premiere ExtendScript's keyframe selection limitation explicitly in UI: lists the active selected clip's animated properties and segment timecodes so the user targets `"All segments"` or a specific segment, with one-click **Apply**, **Reset segment** (restores serialized original keys), and `"baked / N keys"` readout.
+6. **Original AE Starter Generator (`ae-tools/`):**
    - Pure, original After Effects `.jsx` generator script (`create_albert_starter_pack.jsx`) creating ready-to-export sample MOGRTs across **Transitions**, **Titles & Typography**, and **Graphic Components** with standardized Essential Graphics controls.
 
 ---
@@ -50,7 +54,8 @@ D:\Albert\
 │   └── deploy-cep.mjs                # Copies/syncs dist + CSXS to %APPDATA%\Adobe\CEP\extensions\com.albert.premiere
 ├── src\
 │   ├── shared\
-│   │   └── types.ts                  # Shared types (Items, Folders, Controls, PropertyTree, Presets, Palettes, RPC)
+│   │   ├── types.ts                  # Shared types (Items, Folders, Controls, PropertyTree, Presets, Palettes, Curves, RPC)
+│   │   └── curvesMath.ts             # Pure cubic-bezier easing, multi-dim interpolation, frame-grid snapping & segment baking
 │   ├── node\                         # Runs inside CEP Chromium with --enable-nodejs (also unit-tested in Node)
 │   │   ├── bridge.ts                 # Safe wrapper accessing Node require() inside CEP & Node test envs
 │   │   ├── configStore.ts            # Persistent %LOCALAPPDATA%\Albert\{config,favorites,presets,palettes,definitions}.json
@@ -65,6 +70,7 @@ D:\Albert\
 │   │   ├── trackUtils.ts             # Pure/host helpers: free track selection, time/ticks math, razor/cut alignment
 │   │   ├── importer.ts               # insertMogrt, replaceMogrt, insertMedia, dropBricks (SequenceSnapshot + qe.undo)
 │   │   ├── selectionEditor.ts        # Reads getSelection(), merges with cached definition.json, applies changes/presets/palettes
+│   │   ├── curvesHost.ts             # Enumerates clip animated params (2+ keys), applies baked linear samples & resets segments
 │   │   └── index.ts                  # Exports $.albert API namespace & registers Premiere event listeners -> CSXSEvent
 │   └── client\                       # React 18 + TypeScript CEP UI
 │       ├── index.html
@@ -73,10 +79,11 @@ D:\Albert\
 │       ├── state\useAlbertStore.ts   # Zustand store managing libraries, tree, selection, filters, edit state, presets, palettes
 │       ├── styles\theme.css          # Premiere Pro dark-theme tokens, custom scrollbars, compact pro typography
 │       └── components\
-│           ├── TopBar.tsx            # Browse/Edit tabs, Search, Favorites filter, Add Folder, Settings/Bricks toggle
+│           ├── TopBar.tsx            # Browse/Edit/Curves tabs, Search, Favorites filter, Add Folder, Settings/Bricks toggle
 │           ├── FolderTree.tsx        # Collapsible directory sidebar with item counts
 │           ├── AssetGrid.tsx         # Virtualized/paginated card grid with hover preview, audio waveform, DnD, Add/Replace
 │           ├── EditPanel.tsx         # Multi-selection header, Presets bar, Palettes bar, Undo/Redo, Reset
+│           ├── CurvesPanel.tsx       # Interactive d3 bezier editor, presets, samples slider, property/segment selector, Apply/Reset
 │           ├── PropertyRenderer.tsx  # Renders Section, Group, ColorGroup, TextGroup, Slider, Checkbox, Angle, Dropdown, Point2D, Duration
 │           └── SettingsModal.tsx     # Manage folders, preview cache location, ffmpeg path, C++ Bricks status
 ├── tests\                            # Vitest unit & integration tests
@@ -123,4 +130,4 @@ D:\Albert\
   - Automated check that all deployed files exist in `%APPDATA%\Adobe\CEP\extensions\com.albert.premiere`.
 - **Manual GUI Checks (for user tomorrow):**
   - Open Premiere Pro 2027 -> `Window > Extensions > Albert`.
-  - Visually verify Browse grid, hover WebM/WebP previews, MOGRT timeline insertion, live Edit tab modifications, and optional AE script / C++ `.prm` SDK compilation.
+  - Visually verify Browse grid, hover WebM/WebP previews, MOGRT timeline insertion, live Edit tab modifications, Curves keyframe baking/reset, and optional AE script / C++ `.prm` SDK compilation.

@@ -1,5 +1,14 @@
 import React from 'react';
-import { FolderPlus, RefreshCw, Search, Settings, Sliders, Star, LayoutGrid } from 'lucide-react';
+import {
+  Activity,
+  FolderPlus,
+  RefreshCw,
+  Search,
+  Settings,
+  Sliders,
+  Star,
+  LayoutGrid,
+} from 'lucide-react';
 import { useAlbertStore } from '../state/useAlbertStore';
 
 export const TopBar: React.FC = () => {
@@ -14,6 +23,7 @@ export const TopBar: React.FC = () => {
   const addFolder = useAlbertStore((s) => s.addFolder);
   const setSettingsOpen = useAlbertStore((s) => s.setSettingsOpen);
   const editableCount = useAlbertStore((s) => s.selectionRaw?.editableClips.length ?? 0);
+  const animatedCount = useAlbertStore((s) => s.animatedPropsState?.properties.length ?? 0);
 
   return (
     <header className="topbar">
@@ -39,6 +49,15 @@ export const TopBar: React.FC = () => {
           <Sliders size={13} />
           <span>Edit</span>
           {editableCount > 0 && <span className="tab-badge">{editableCount}</span>}
+        </button>
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === 'curves' ? 'active' : ''}`}
+          onClick={() => setActiveTab('curves')}
+        >
+          <Activity size={13} />
+          <span>Curves</span>
+          {animatedCount > 0 && <span className="tab-badge">{animatedCount}</span>}
         </button>
       </div>
 
