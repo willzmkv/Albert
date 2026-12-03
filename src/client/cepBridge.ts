@@ -47,7 +47,7 @@ export function filePathToUrl(filePath: string): string {
   return encodeURI(`file://${normalized}`).replace(/#/g, '%23');
 }
 
-const EXPECTED_HOST_VERSION = '2026-12-03-v8';
+const EXPECTED_HOST_VERSION = '2026-12-03-v9';
 let jsxReloadPromise: Promise<string | null> | null = null;
 let hostInitPromise: Promise<void> | null = null;
 

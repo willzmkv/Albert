@@ -28,7 +28,12 @@ function ensureQeReady(): void {
 function toStringList(col: any): string[] {
   var out: string[] = [];
   if (!col) return out;
-  var len = typeof col.length === 'number' ? col.length : typeof col.numItems === 'number' ? col.numItems : 0;
+  var len = 0;
+  if (typeof col.length === 'number') {
+    len = col.length;
+  } else if (typeof col.numItems === 'number') {
+    len = col.numItems;
+  }
   for (var i = 0; i < len; i++) {
     try {
       var val = col[i];
@@ -184,14 +189,12 @@ function findMatchingQeClip(
   trackIndex: number,
 ): any {
   if (!qeSeq || !domClip) return null;
-  var qeTrack =
-    trackType === 'audio'
-      ? qeSeq.getAudioTrackAt
-        ? qeSeq.getAudioTrackAt(trackIndex)
-        : null
-      : qeSeq.getVideoTrackAt
-        ? qeSeq.getVideoTrackAt(trackIndex)
-        : null;
+  var qeTrack: any = null;
+  if (trackType === 'audio') {
+    if (qeSeq.getAudioTrackAt) qeTrack = qeSeq.getAudioTrackAt(trackIndex);
+  } else if (qeSeq.getVideoTrackAt) {
+    qeTrack = qeSeq.getVideoTrackAt(trackIndex);
+  }
   if (!qeTrack) return null;
 
   var count = typeof qeTrack.numItems === 'number' ? qeTrack.numItems : 0;
@@ -564,12 +567,12 @@ export function captureClipEffectsPresetAction(opts: {
             for (var k = 0; k < keys.length; k++) {
               var kt = keys[k];
               var kTicks = Number(kt.ticks);
-              var kVal =
-                snap.kind === 'color' && prop.getColorValueAtKey
-                  ? prop.getColorValueAtKey(kt)
-                  : prop.getValueAtKey
-                    ? prop.getValueAtKey(kt)
-                    : snap.value;
+              var kVal: unknown = snap.value;
+              if (snap.kind === 'color' && prop.getColorValueAtKey) {
+                kVal = prop.getColorValueAtKey(kt);
+              } else if (prop.getValueAtKey) {
+                kVal = prop.getValueAtKey(kt);
+              }
               if (isArrayLike(kVal)) {
                 var arr: number[] = [];
                 for (var idx = 0; idx < (kVal as any[]).length; idx++) {

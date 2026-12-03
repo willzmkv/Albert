@@ -404,18 +404,18 @@ export function dropBricksMogrtAction(opts: {
     clip = seq.importMGT(opts.mogrtPath, foundStartTicks, foundVTrack, foundATrack);
   } else {
     var tempAIdx = seq.audioTracks.numTracks;
+    var tempRemoved = false;
     try {
       ensureTracks(seq, 0, 1);
       clip = seq.importMGT(opts.mogrtPath, foundStartTicks, foundVTrack, tempAIdx);
     } catch (eImp) {
       removeTempAudioTrackSafe(tempAIdx);
-      try {
-        clip = seq.importMGT(opts.mogrtPath, foundStartTicks, foundVTrack, foundATrack);
-      } catch (eFallbackImp) {
-        throw eFallbackImp;
-      }
+      tempRemoved = true;
+      clip = seq.importMGT(opts.mogrtPath, foundStartTicks, foundVTrack, foundATrack);
     }
-    removeTempAudioTrackSafe(tempAIdx);
+    if (!tempRemoved) {
+      removeTempAudioTrackSafe(tempAIdx);
+    }
   }
   if (!clip) throw new Error('Falha ao substituir .albertbricks por MOGRT');
   fixMogrtScale(clip);

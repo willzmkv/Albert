@@ -14,10 +14,18 @@ describe('ES3 ExtendScript build output', () => {
     expect(code).not.toMatch(/\blet\s+|\bconst\s+|=>/);
     expect(code).not.toMatch(/[^\x09\x0a\x0d\x20-\x7e]/);
 
-    // Verify zero trailing commas and zero catchless try..finally blocks in ES3 bundle
+    // Verify zero parse diagnostics, trailing commas, catchless try..finally, nested ternaries, or reserved words
+    const reserved = new Set(
+      'abstract,boolean,byte,char,class,const,debugger,default,delete,do,double,else,enum,export,extends,false,final,float,for,function,goto,if,implements,import,in,instanceof,int,interface,let,long,native,new,null,package,private,protected,public,return,short,static,super,switch,synchronized,this,throw,throws,transient,true,try,typeof,var,void,volatile,while,with,yield,await'.split(
+        ',',
+      ),
+    );
     const sf = ts.createSourceFile('albert-ppro.jsx', code, ts.ScriptTarget.ES3, true);
+    expect((sf as ts.SourceFile & { parseDiagnostics?: unknown[] }).parseDiagnostics ?? []).toHaveLength(0);
     let trailingCount = 0;
     let catchlessFinally = 0;
+    let nestedTernary = 0;
+    let reservedUse = 0;
     function walk(node: ts.Node) {
       if (
         (ts.isObjectLiteralExpression(node) && node.properties.hasTrailingComma) ||
@@ -28,11 +36,23 @@ describe('ES3 ExtendScript build output', () => {
       if (ts.isTryStatement(node) && !node.catchClause && node.finallyBlock) {
         catchlessFinally++;
       }
+      if (ts.isConditionalExpression(node) && ts.isConditionalExpression(node.parent)) {
+        nestedTernary++;
+      }
+      if (
+        (ts.isPropertyAssignment(node) && ts.isIdentifier(node.name) && reserved.has(node.name.text)) ||
+        (ts.isPropertyAccessExpression(node) && reserved.has(node.name.text)) ||
+        (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && reserved.has(node.name.text))
+      ) {
+        reservedUse++;
+      }
       ts.forEachChild(node, walk);
     }
     walk(sf);
     expect(trailingCount).toBe(0);
     expect(catchlessFinally).toBe(0);
+    expect(nestedTernary).toBe(0);
+    expect(reservedUse).toBe(0);
 
     // Also ensure CSXS/manifest.xml does not set <ScriptPath> (prevents PlugPlug deadlock)
     const manifest = fs.readFileSync(path.resolve('CSXS/manifest.xml'), 'utf8');
