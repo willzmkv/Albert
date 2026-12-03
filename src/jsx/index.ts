@@ -1,0 +1,117 @@
+import { jsonParse, jsonStringify } from './jsonPolyfill';
+import {
+  dropBricksMogrtAction,
+  insertMediaAction,
+  insertMogrtAction,
+  replaceSelectedMogrtAction,
+} from './importer';
+import {
+  applyPaletteAction,
+  applyPresetAction,
+  getSelectionStateAction,
+  setPropertyValueAction,
+} from './selectionEditor';
+
+declare var $: any;
+declare var app: any;
+declare var qe: any;
+declare var ExternalObject: any;
+declare var CSXSEvent: any;
+
+var initialized = false;
+var plugPlugLoaded = false;
+
+function dispatchCepEvent(type: string, data?: unknown): void {
+  if (!plugPlugLoaded) {
+    try {
+      new ExternalObject('lib:PlugPlugExternalObject');
+      plugPlugLoaded = true;
+    } catch (e) {
+      return;
+    }
+  }
+  try {
+    var ev = new CSXSEvent();
+    ev.type = type;
+    if (data !== undefined) ev.data = jsonStringify(data);
+    ev.dispatch();
+  } catch (e) {}
+}
+
+function wrapCall(fn: (arg: any) => unknown): (raw?: string) => string {
+  return function (raw?: string): string {
+    try {
+      var parsed = raw ? jsonParse(raw) : {};
+      var res = fn(parsed);
+      return jsonStringify({ result: res });
+    } catch (err) {
+      var msg = err && (err as Error).message ? (err as Error).message : String(err);
+      return jsonStringify({ error: msg });
+    }
+  };
+}
+
+function onSelectionChanged(): void {
+  dispatchCepEvent('com.albert.selectionChanged', {});
+}
+
+function onSequenceActivated(): void {
+  dispatchCepEvent('com.albert.sequenceActivated', {});
+}
+
+function onProjectChanged(): void {
+  dispatchCepEvent('com.albert.selectionChanged', {});
+}
+
+export function initializeHost(): { ok: boolean } {
+  try {
+    app.enableQE();
+  } catch (e) {}
+  if (!initialized) {
+    initialized = true;
+    try {
+      app.addEventListener('onActiveSequenceSelectionChanged', onSelectionChanged);
+      app.addEventListener('onSequenceActivated', onSequenceActivated);
+      app.addEventListener('onProjectChanged', onProjectChanged);
+    } catch (e) {}
+  }
+  return { ok: true };
+}
+
+$.albert = {
+  initialize: wrapCall(function () {
+    return initializeHost();
+  }),
+  getSelectionState: wrapCall(function () {
+    return getSelectionStateAction();
+  }),
+  setPropertyValue: wrapCall(function (opts) {
+    return setPropertyValueAction(opts);
+  }),
+  applyPreset: wrapCall(function (opts) {
+    return applyPresetAction(opts);
+  }),
+  applyPalette: wrapCall(function (opts) {
+    return applyPaletteAction(opts);
+  }),
+  insertMogrt: wrapCall(function (opts) {
+    return insertMogrtAction(opts);
+  }),
+  replaceMogrt: wrapCall(function (opts) {
+    return replaceSelectedMogrtAction(opts);
+  }),
+  insertMedia: wrapCall(function (opts) {
+    return insertMediaAction(opts);
+  }),
+  dropBricks: wrapCall(function (opts) {
+    return dropBricksMogrtAction(opts);
+  }),
+  undo: wrapCall(function () {
+    if (qe && qe.project && qe.project.undo) qe.project.undo();
+    return { ok: true };
+  }),
+  redo: wrapCall(function () {
+    if (qe && qe.project && qe.project.redo) qe.project.redo();
+    return { ok: true };
+  }),
+};
