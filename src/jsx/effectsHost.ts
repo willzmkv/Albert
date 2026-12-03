@@ -20,8 +20,13 @@ var MATCHNAME_ALIASES: Record<string, string[]> = {
   'AE.ADBE Mirror': ['Mirror', 'Espelhar'],
   'AE.ADBE Posterize Time': ['Posterize Time', 'Tempo de posteriza\u00e7\u00e3o'],
   'AE.ADBE Warp Stabilizer': ['Warp Stabilizer', 'Estabilizador de distor\u00e7\u00e3o'],
-  'AE.AE_Impact_Push': ['Impact Push', 'Push', 'Empurrar'],
-  'AE.ADBE Push': ['Push', 'Empurrar'],
+  'AE.AE_Impact_Push': ['Push', 'Impact Push', 'Push (Legacy)', 'Empurrar'],
+  'AE.AE_Impact_Glitch': ['Glitch', 'Impact Glitch'],
+  'AE.AE_Impact_Dissolve': ['Cross Dissolve', 'Dissolve'],
+  'AE.AE_Impact_VHS_Damage': ['VHS Damage', 'Impact VHS Damage'],
+  'AE.AE_Impact_Whip': ['Whip', 'Impact Whip'],
+  'AE.AE_Impact_BlurDissolve': ['Blur Dissolve', 'Impact Blur Dissolve'],
+  'AE.ADBE Push': ['Push', 'Push (Legacy)', 'Empurrar'],
   'AE.BCC Damaged TV DissolvePrTr': ['BCC Damaged TV Dissolve', 'BCC Damaged TV'],
   'AE.BCC_VIDEOGLITCHDISSOLVE': ['BCC+Video Glitch Dissolve', 'BCC Video Glitch Dissolve'],
   'AE.ADBE Cross Dissolve New': ['Cross Dissolve', 'Dissolu\u00e7\u00e3o cruzada'],
@@ -295,10 +300,14 @@ function lookupQeItemWithFallbacks(
     }
   }
 
+  // Adobe QE wrappers return empty stub objects ({ name: "" }) for missing plugins,
+  // so direct.name must be non-empty to count as a real match.
   for (var c = 0; c < candidates.length; c++) {
     try {
       var direct = qe.project[getterName](candidates[c]);
-      if (direct && (direct.name || typeof direct === 'object')) return direct;
+      if (direct && direct.name && trimSpaces(String(direct.name)) !== '') {
+        return direct;
+      }
     } catch (e) {}
   }
 
@@ -312,7 +321,23 @@ function lookupQeItemWithFallbacks(
         for (var lIdx = 0; lIdx < list.length; lIdx++) {
           if (normalizeLookupKey(list[lIdx]) === normCand) {
             var matched = qe.project[getterName](list[lIdx]);
-            if (matched) return matched;
+            if (matched && matched.name && trimSpaces(String(matched.name)) !== '') {
+              return matched;
+            }
+          }
+        }
+      }
+      // Second pass: allow category-prefixed list names like "Film Impact\\Push"
+      for (var k2 = 0; k2 < candidates.length; k2++) {
+        var normCand2 = normalizeLookupKey(candidates[k2]);
+        if (!normCand2) continue;
+        for (var l2 = 0; l2 < list.length; l2++) {
+          var leaf = String(list[l2] || '').replace(/^.*[/\\]/, '');
+          if (normalizeLookupKey(leaf) === normCand2) {
+            var matchedLeaf = qe.project[getterName](list[l2]);
+            if (matchedLeaf && matchedLeaf.name && trimSpaces(String(matchedLeaf.name)) !== '') {
+              return matchedLeaf;
+            }
           }
         }
       }
@@ -329,17 +354,19 @@ function buildPluginLookupCandidates(
 ): string[] {
   var candidates: string[] = [];
   var cleanDisp = trimSpaces(displayName);
-  if (matchName && matchName.indexOf('Impact') >= 0 && cleanDisp && cleanDisp.indexOf('Impact') !== 0) {
-    candidates.push('Impact ' + cleanDisp);
+  if (cleanDisp) candidates.push(cleanDisp);
+  if (displayName && displayName !== cleanDisp) candidates.push(displayName);
+  if (instanceName && instanceName !== displayName && instanceName !== cleanDisp) {
+    candidates.push(instanceName);
   }
-  if (displayName) candidates.push(displayName);
-  if (cleanDisp && cleanDisp !== displayName) candidates.push(cleanDisp);
-  if (instanceName && instanceName !== displayName) candidates.push(instanceName);
   if (matchName && MATCHNAME_ALIASES[matchName]) {
     var al = MATCHNAME_ALIASES[matchName];
     for (var a = 0; a < al.length; a++) {
       candidates.push(al[a]);
     }
+  }
+  if (matchName && matchName.indexOf('Impact') >= 0 && cleanDisp && cleanDisp.indexOf('Impact') !== 0) {
+    candidates.push('Impact ' + cleanDisp);
   }
   if (matchName) {
     var noAe = matchName.replace(/^AE\./, '').replace(/PrTr$/i, '').replace(/_/g, ' ');
@@ -995,19 +1022,64 @@ function countTransitionsCol(col: any): number {
   return -1;
 }
 
-function snapshotTrackTransitions(trackObj: any): any[] {
-  var list: any[] = [];
-  if (!trackObj || !trackObj.transitions) return list;
-  var col = trackObj.transitions;
-  var count = countTransitionsCol(col);
-  for (var i = 0; i < count; i++) {
-    list.push(col[i]);
-  }
-  return list;
+function getQeTrackForTransition(
+  qeSeq: any,
+  trackType: 'video' | 'audio',
+  trackIndex: number,
+): any {
+  if (!qeSeq) return null;
+  try {
+    if (trackType === 'audio' && qeSeq.getAudioTrackAt) {
+      return qeSeq.getAudioTrackAt(trackIndex);
+    }
+    if (trackType === 'video' && qeSeq.getVideoTrackAt) {
+      return qeSeq.getVideoTrackAt(trackIndex);
+    }
+  } catch (e) {}
+  return null;
 }
 
-function findNewlyAddedTransitionItem(beforeList: any[], trackObj: any, nearCutTicks: number): any {
-  var afterList = snapshotTrackTransitions(trackObj);
+function snapshotTrackTransitions(domTrack: any, qeTrack: any): {
+  hasApi: boolean;
+  count: number;
+  items: any[];
+} {
+  var items: any[] = [];
+  if (domTrack && domTrack.transitions) {
+    var col = domTrack.transitions;
+    var domCount = countTransitionsCol(col);
+    if (domCount >= 0) {
+      for (var i = 0; i < domCount; i++) {
+        items.push(col[i]);
+      }
+      return { hasApi: true, count: domCount, items: items };
+    }
+  }
+  if (qeTrack && typeof qeTrack.numTransitions === 'number') {
+    var qeCount = Number(qeTrack.numTransitions);
+    if (isFinite(qeCount) && qeCount >= 0) {
+      if (typeof qeTrack.getTransitionAt === 'function') {
+        for (var q = 0; q < qeCount; q++) {
+          try {
+            var qTr = qeTrack.getTransitionAt(q);
+            if (qTr) items.push(qTr);
+          } catch (eQtr) {}
+        }
+      }
+      return { hasApi: true, count: qeCount, items: items };
+    }
+  }
+  return { hasApi: false, count: -1, items: items };
+}
+
+function findNewlyAddedTransitionItem(
+  beforeList: any[],
+  domTrack: any,
+  qeTrack: any,
+  nearCutTicks: number,
+): any {
+  var afterSnap = snapshotTrackTransitions(domTrack, qeTrack);
+  var afterList = afterSnap.items;
   if (afterList.length === 0) return null;
 
   var bestNew: any = null;
@@ -1038,11 +1110,51 @@ function findNewlyAddedTransitionItem(beforeList: any[], trackObj: any, nearCutT
   return afterList[afterList.length - 1];
 }
 
+function applyParamsToTransitionItem(
+  seq: any,
+  trItem: any,
+  spec: { matchName: string; params: Array<Record<string, unknown>> },
+): number {
+  if (!trItem || !spec || !spec.params || spec.params.length === 0) return 0;
+  if (trItem.components && trItem.components.numItems > 0) {
+    return applyCapturedParamsToComponent(seq, trItem, trItem.components[0], spec);
+  }
+  if (typeof trItem.getComponentAt === 'function' && (trItem.numComponents || 0) > 0) {
+    try {
+      var qComp = trItem.getComponentAt(0);
+      if (qComp && typeof qComp.setParamValue === 'function') {
+        var qeNames: string[] =
+          typeof qComp.getParamList === 'function' ? toStringList(qComp.getParamList()) : [];
+        var wrote = 0;
+        for (var i = 0; i < spec.params.length; i++) {
+          var pSpec: any = spec.params[i];
+          if (!pSpec || !pSpec.displayName || pSpec.value === null || pSpec.value === undefined) continue;
+          if (qeNames.length > 0) {
+            var matchedName = '';
+            var targetKey = normalizeLookupKey(String(pSpec.displayName));
+            for (var qn = 0; qn < qeNames.length; qn++) {
+              if (normalizeLookupKey(qeNames[qn]) === targetKey) {
+                matchedName = qeNames[qn];
+                break;
+              }
+            }
+            if (!matchedName) continue;
+            qComp.setParamValue(matchedName, pSpec.value);
+            wrote++;
+          }
+        }
+        return wrote;
+      }
+    } catch (eQeP) {}
+  }
+  return 0;
+}
+
 function formatTransitionDurationTimecodes(
   seq: any,
   clip: any,
   durationTicks?: number,
-): { primaryTc: string; altTc: string; framesStr: string } {
+): { primaryTc: string; altTc: string; shortAltTc: string; framesStr: string } {
   var fps = resolveSequenceFpsForEffects(seq);
   var safeFps = Math.max(1, Math.round(fps));
 
@@ -1068,19 +1180,31 @@ function formatTransitionDurationTimecodes(
 
   var colonTc = padTwoDigits(hh) + ':' + padTwoDigits(mm) + ':' + padTwoDigits(ss) + ':' + padTwoDigits(ff);
   var semiTc = padTwoDigits(hh) + ';' + padTwoDigits(mm) + ';' + padTwoDigits(ss) + ';' + padTwoDigits(ff);
+  var shortSemiTc = String(ss) + ';' + padTwoDigits(ff);
+  var shortColonTc = String(ss) + ':' + padTwoDigits(ff);
+  if (mm > 0 || hh > 0) {
+    shortSemiTc = semiTc;
+    shortColonTc = colonTc;
+  }
   var framesStr = String(totalFrames);
 
   var useSemi = false;
   try {
     var s = seq && seq.getSettings ? seq.getSettings() : null;
-    if (s && s.videoDisplayFormat && String(s.videoDisplayFormat).indexOf('Drop') >= 0) {
-      useSemi = true;
+    if (s && s.videoDisplayFormat !== undefined && s.videoDisplayFormat !== null) {
+      var fmtStr = String(s.videoDisplayFormat);
+      var fmtNum = Number(s.videoDisplayFormat);
+      // 102 = 29.97 Drop, 110 = 59.94 Drop in Premiere Pro SDK
+      if (fmtStr.indexOf('Drop') >= 0 || fmtNum === 102 || fmtNum === 110) {
+        useSemi = true;
+      }
     }
   } catch (eFmt) {}
 
   return {
     primaryTc: useSemi ? semiTc : colonTc,
     altTc: useSemi ? colonTc : semiTc,
+    shortAltTc: useSemi ? shortColonTc : shortSemiTc,
     framesStr: framesStr,
   };
 }
@@ -1090,8 +1214,9 @@ function invokeAddTransitionVariant(
   fxObj: any,
   insertAtStart: boolean,
   variantIndex: number,
-  tcs: { primaryTc: string; altTc: string; framesStr: string },
+  tcs: { primaryTc: string; altTc: string; shortAltTc: string; framesStr: string },
 ): { called: boolean; ret: unknown } {
+  var edgeAlign = insertAtStart ? 0 : 1;
   try {
     var res: unknown = undefined;
     if (variantIndex === 0) {
@@ -1099,11 +1224,19 @@ function invokeAddTransitionVariant(
     } else if (variantIndex === 1) {
       res = qeItem.addTransition(fxObj, insertAtStart, tcs.altTc, '0', 0.5);
     } else if (variantIndex === 2) {
-      res = qeItem.addTransition(fxObj, insertAtStart, tcs.framesStr, '0', 0.5);
+      res = qeItem.addTransition(fxObj, insertAtStart, tcs.primaryTc, '0', edgeAlign);
     } else if (variantIndex === 3) {
+      res = qeItem.addTransition(fxObj, insertAtStart, tcs.altTc, '0', edgeAlign);
+    } else if (variantIndex === 4) {
       res = qeItem.addTransition(fxObj, insertAtStart, tcs.primaryTc);
-    } else {
+    } else if (variantIndex === 5) {
+      res = qeItem.addTransition(fxObj, insertAtStart, tcs.altTc);
+    } else if (variantIndex === 6) {
+      res = qeItem.addTransition(fxObj, insertAtStart, tcs.shortAltTc);
+    } else if (variantIndex === 7) {
       res = qeItem.addTransition(fxObj, insertAtStart);
+    } else {
+      res = qeItem.addTransition(fxObj);
     }
     return { called: true, ret: res };
   } catch (e) {
@@ -1154,6 +1287,7 @@ function applyTransitionToClipMatch(
   } else if (clipInfo.trackType === 'video' && seq.videoTracks) {
     domTrack = seq.videoTracks[clipInfo.trackIndex];
   }
+  var qeTrack = getQeTrackForTransition(qeSeq, clipInfo.trackType, clipInfo.trackIndex);
 
   var tcs = formatTransitionDurationTimecodes(seq, domClip, durationTicks);
   var applied = 0;
@@ -1161,18 +1295,18 @@ function applyTransitionToClipMatch(
 
   for (var i = 0; i < insertFlags.length; i++) {
     var atStart = insertFlags[i];
-    var beforeTrans = snapshotTrackTransitions(domTrack);
-    var hasTransitionsApi = Boolean(domTrack && domTrack.transitions);
-    var countBefore = hasTransitionsApi ? countTransitionsCol(domTrack.transitions) : -1;
+    var beforeSnap = snapshotTrackTransitions(domTrack, qeTrack);
+    var hasTransitionsApi = beforeSnap.hasApi;
+    var countBefore = beforeSnap.count;
 
     var addedOk = false;
-    for (var v = 0; v < 5; v++) {
+    for (var v = 0; v < 9; v++) {
       var inv = invokeAddTransitionVariant(qeItem, fxObj, atStart, v, tcs);
       if (!inv.called) continue;
 
       if (hasTransitionsApi) {
-        var countAfter = countTransitionsCol(domTrack.transitions);
-        if (countAfter > countBefore) {
+        var afterSnap = snapshotTrackTransitions(domTrack, qeTrack);
+        if (afterSnap.count > countBefore) {
           addedOk = true;
           break;
         }
@@ -1196,15 +1330,13 @@ function applyTransitionToClipMatch(
         } else if (!atStart && domClip.end && domClip.end.ticks != null) {
           targetCutTicks = Number(domClip.end.ticks);
         }
-        var newTr = findNewlyAddedTransitionItem(beforeTrans, domTrack, targetCutTicks);
-        if (newTr && newTr.components && newTr.components.numItems > 0) {
-          updatedParams += applyCapturedParamsToComponent(
-            seq,
-            newTr,
-            newTr.components[0],
-            specForParams,
-          );
-        }
+        var newTr = findNewlyAddedTransitionItem(
+          beforeSnap.items,
+          domTrack,
+          qeTrack,
+          targetCutTicks,
+        );
+        updatedParams += applyParamsToTransitionItem(seq, newTr, specForParams);
       }
     }
   }
@@ -2128,6 +2260,10 @@ function applyStackSpecsToMatches(
           spec.matchName,
           spec.instanceName,
         );
+        if (!transFx) {
+          skippedComponents.push((spec.displayName || spec.matchName) + ' (n\u00e3o encontrado)');
+          continue;
+        }
         var resolvedEdge: 'auto' | 'start' | 'end' | 'both' = 'auto';
         if (explicitTransitionEdge && explicitTransitionEdge !== 'auto') {
           resolvedEdge = explicitTransitionEdge;
@@ -2147,7 +2283,7 @@ function applyStackSpecsToMatches(
           appliedComponents += tRes.applied;
           updatedParams += tRes.updatedParams;
         } else {
-          skippedComponents.push(spec.displayName || spec.matchName);
+          skippedComponents.push((spec.displayName || spec.matchName) + ' (borda recusou transi\u00e7\u00e3o)');
         }
         continue;
       }
@@ -2250,6 +2386,32 @@ function findTrackClipAtTicks(
   return nearestClip;
 }
 
+function findBestClipAcrossTracksAtTicks(
+  tracksObj: any,
+  preferredTrackIdx: number,
+  dropTicks: number,
+): { clip: any; trackIndex: number } | null {
+  if (!tracksObj || typeof tracksObj.numTracks !== 'number') return null;
+  var direct = findTrackClipAtTicks(tracksObj, preferredTrackIdx, dropTicks);
+  if (direct) return { clip: direct, trackIndex: preferredTrackIdx };
+
+  var totalTracks = tracksObj.numTracks;
+  var bestOrder: number[] = [];
+  for (var t = totalTracks - 1; t >= 0; t--) {
+    if (t !== preferredTrackIdx) bestOrder.push(t);
+  }
+  bestOrder.sort(function (a, b) {
+    return Math.abs(a - preferredTrackIdx) - Math.abs(b - preferredTrackIdx);
+  });
+
+  for (var i = 0; i < bestOrder.length; i++) {
+    var idx = bestOrder[i];
+    var altClip = findTrackClipAtTicks(tracksObj, idx, dropTicks);
+    if (altClip) return { clip: altClip, trackIndex: idx };
+  }
+  return null;
+}
+
 export function dropBricksEffectAction(opts: {
   payloadKind: 'catalog' | 'preset';
   effects?: Array<{
@@ -2293,15 +2455,23 @@ export function dropBricksEffectAction(opts: {
 
   var dropMatches: Array<{ clip: any; trackType: 'video' | 'audio'; trackIndex: number }> = [];
   if (anchor.hasVideoHit && seq.videoTracks) {
-    var vClip = findTrackClipAtTicks(seq.videoTracks, anchor.foundVTrack, anchor.dropCenterTicks);
-    if (vClip) {
-      dropMatches.push({ clip: vClip, trackType: 'video', trackIndex: anchor.foundVTrack });
+    var vBest = findBestClipAcrossTracksAtTicks(
+      seq.videoTracks,
+      anchor.foundVTrack,
+      anchor.dropCenterTicks,
+    );
+    if (vBest) {
+      dropMatches.push({ clip: vBest.clip, trackType: 'video', trackIndex: vBest.trackIndex });
     }
   }
   if (anchor.hasAudioHit && seq.audioTracks) {
-    var aClip = findTrackClipAtTicks(seq.audioTracks, anchor.foundATrack, anchor.dropCenterTicks);
-    if (aClip) {
-      dropMatches.push({ clip: aClip, trackType: 'audio', trackIndex: anchor.foundATrack });
+    var aBest = findBestClipAcrossTracksAtTicks(
+      seq.audioTracks,
+      anchor.foundATrack,
+      anchor.dropCenterTicks,
+    );
+    if (aBest) {
+      dropMatches.push({ clip: aBest.clip, trackType: 'audio', trackIndex: aBest.trackIndex });
     }
   }
 
@@ -2322,7 +2492,10 @@ export function dropBricksEffectAction(opts: {
     anchor.dropCenterTicks <= (cStart + cEnd) / 2 ? 'start' : 'end';
 
   try {
-    seq.setSelection([primaryMatch.clip]);
+    if (seq.setSelection) seq.setSelection([primaryMatch.clip]);
+    if (primaryMatch.clip && typeof primaryMatch.clip.setSelected === 'function') {
+      primaryMatch.clip.setSelected(true, true);
+    }
   } catch (eSel) {}
 
   if (opts.payloadKind === 'catalog') {

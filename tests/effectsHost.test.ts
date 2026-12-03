@@ -874,6 +874,7 @@ describe('effectsHost ExtendScript bundle', () => {
     };
 
     let trackClips: any[] = [clipA];
+    let track2Clips: any[] = [];
     const trackTransitions: any = Object.assign([], { numItems: 0 });
     const vTrack0: any = {
       get clips() {
@@ -881,12 +882,17 @@ describe('effectsHost ExtendScript bundle', () => {
       },
       transitions: trackTransitions,
     };
+    const vTrack1: any = {
+      get clips() {
+        return Object.assign(track2Clips, { numItems: track2Clips.length });
+      },
+    };
 
     let currentSelection: any[] = [clipA];
     let undoCalls = 0;
     let blockTransitions = false;
 
-    const qeClipA = {
+    const qeClipA: any = {
       name: 'ClipA.mp4',
       start: clipA.start,
       addTransition: (
@@ -931,9 +937,14 @@ describe('effectsHost ExtendScript bundle', () => {
       setSelection: (next: any[]) => {
         currentSelection = next;
       },
-      videoTracks: Object.assign([vTrack0], { numTracks: 1 }),
+      videoTracks: Object.assign([vTrack0, vTrack1], { numTracks: 2 }),
       audioTracks: Object.assign([], { numTracks: 0 }),
     };
+
+    let returnEmptyWrapperForMissing = true;
+    const qeTransitionsList: any[] = [];
+    let useQeTrackOnlyForTransitions = false;
+    let onlyAllowTwoArgTransition = false;
 
     const sandbox: Record<string, unknown> = {
       $: {},
@@ -950,17 +961,29 @@ describe('effectsHost ExtendScript bundle', () => {
           undo: () => {
             undoCalls++;
             trackClips = [clipA];
+            track2Clips = [];
           },
           getVideoTransitionList: () => ['Push', 'BCC+Video Glitch Dissolve'],
           getVideoTransitionByName: (name: string) => {
             if (name === 'Push') return pushTrTemplate;
             if (name === 'BCC+Video Glitch Dissolve') return glitchTrTemplate;
-            return null;
+            // Real Premiere Pro QE returns an empty wrapper object ({ name: "" }) for unknown names
+            return returnEmptyWrapperForMissing ? { name: '' } : null;
           },
           getActiveSequence: () => ({
-            numVideoTracks: 1,
+            numVideoTracks: 2,
             numAudioTracks: 0,
-            getVideoTrackAt: () => ({ numItems: 1, getItemAt: () => qeClipA }),
+            getVideoTrackAt: (tIdx: number) =>
+              tIdx === 0
+                ? {
+                    numItems: 1,
+                    getItemAt: () => qeClipA,
+                    get numTransitions() {
+                      return qeTransitionsList.length;
+                    },
+                    getTransitionAt: (idx: number) => qeTransitionsList[idx] ?? null,
+                  }
+                : { numItems: 0, getItemAt: () => null, numTransitions: 0 },
             getAudioTrackAt: () => null,
           }),
         },
@@ -969,6 +992,35 @@ describe('effectsHost ExtendScript bundle', () => {
       CSXSEvent: class {
         dispatch() {}
       },
+    };
+
+    const origAddTransition = qeClipA.addTransition;
+    qeClipA.addTransition = (
+      fx: { name: string },
+      atStart: boolean,
+      tc?: string,
+      extra0?: unknown,
+      align?: unknown,
+    ) => {
+      if (useQeTrackOnlyForTransitions) {
+        addTransitionCalls.push({ name: fx.name, atStart, tc, extra0, align });
+        if (onlyAllowTwoArgTransition && tc !== undefined) {
+          return undefined;
+        }
+        qeTransitionsList.push({
+          name: fx.name,
+          start: clipA.start,
+          numComponents: 1,
+          getComponentAt: () => ({
+            getParamList: () => ['Slide'],
+            setParamValue: (pName: string, v: unknown) => {
+              if (pName === 'Slide') slideProp.setValue(v);
+            },
+          }),
+        });
+        return undefined;
+      }
+      return origAddTransition(fx, atStart, tc, extra0, align);
     };
 
     vm.runInNewContext(jsxCode, sandbox);
@@ -1067,5 +1119,44 @@ describe('effectsHost ExtendScript bundle', () => {
     });
     expect(currentSelection).toEqual([clipA]);
     expect(addTransitionCalls[addTransitionCalls.length - 1].atStart).toBe(false);
+
+    // 6. Real Premiere scenario: DOM track has NO .transitions (only QETrack.numTransitions), empty QE wrapper on wrong guesses,
+    //    only 2-arg addTransition(fx, atStart) adds to QETrack, and dropping .albertbricks onto empty V2 still targets ClipA on V1.
+    delete vTrack0.transitions;
+    useQeTrackOnlyForTransitions = true;
+    onlyAllowTwoArgTransition = true;
+    slideProp.setValue(0);
+    currentSelection = [];
+    track2Clips = [bricksClip];
+
+    const qeOnlyDrop = JSON.parse(
+      albert.dropBricksEffect(
+        JSON.stringify({
+          payloadKind: 'preset',
+          components: [
+            {
+              displayName: 'Push',
+              matchName: 'AE.AE_Impact_Push',
+              mediaType: 'video',
+              effectKind: 'videoTransition',
+              transitionDurationTicks: TICKS,
+              params: [{ paramIndex: 0, displayName: 'Slide', kind: 'number', value: 1 }],
+            },
+          ],
+        }),
+      ),
+    ).result;
+    expect(undoCalls).toBe(2);
+    expect(qeOnlyDrop).toEqual({
+      dropped: true,
+      clipNodeId: 'clip-a',
+      clipName: 'ClipA.mp4',
+      appliedCount: 1,
+      updatedParams: 1,
+      skipped: [],
+    });
+    expect(slideProp.getValue()).toBe(1);
+    expect(qeTransitionsList).toHaveLength(1);
+    expect(currentSelection).toEqual([clipA]);
   });
 });

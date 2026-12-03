@@ -305,6 +305,7 @@ export const EffectsPanel: React.FC = () => {
 
   const lastClipIdRef = useRef<string | null>(null);
   const activeDragRef = useRef<{ payload: EffectDragPayload; tempBricksPath: string } | null>(null);
+  const dragGhostRef = useRef<HTMLDivElement | null>(null);
 
   const handleEffectDragStart = (e: React.DragEvent, payload: EffectDragPayload) => {
     if (!bricksEnabled || applyingEffects) {
@@ -323,6 +324,10 @@ export const EffectsPanel: React.FC = () => {
     activeDragRef.current = { payload, tempBricksPath: bricksPath };
     e.dataTransfer.setData('com.adobe.cep.dnd.file.0', bricksPath);
     e.dataTransfer.dropEffect = 'copy';
+    if (dragGhostRef.current && e.dataTransfer.setDragImage) {
+      dragGhostRef.current.textContent = payload.label;
+      e.dataTransfer.setDragImage(dragGhostRef.current, 10, 10);
+    }
   };
 
   const handleEffectDragEnd = () => {
@@ -404,6 +409,7 @@ export const EffectsPanel: React.FC = () => {
 
   return (
     <div className="effects-container">
+      <div ref={dragGhostRef} className="effects-drag-ghost" aria-hidden="true" />
       {/* Top Toolbar */}
       <div className="edit-toolbar">
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>

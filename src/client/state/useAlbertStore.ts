@@ -1317,9 +1317,14 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         components: mergedComponents,
         ...(edge !== 'auto' ? { transitionEdge: edge } : {}),
       });
+      if (res.appliedComponents === 0 && res.skippedComponents.length > 0) {
+        throw new Error(
+          `Nenhum efeito aplicado para ${presets.length} preset(s): ${res.skippedComponents.join(', ')}.`,
+        );
+      }
       const skipMsg =
         res.skippedComponents.length > 0
-          ? ` | Não encontrados: ${res.skippedComponents.join(', ')}`
+          ? ` | Não aplicados: ${res.skippedComponents.join(', ')}`
           : '';
       return `${presets.length} preset(s): ${res.appliedComponents} efeito(s) aplicado(s), ${res.updatedParams} param(s)${skipMsg}.`;
     });
@@ -1391,7 +1396,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     return createBricksTempFile({
       tempDir: backend.cfg.getTempDir(),
       label: label || 'AlbertFX',
-      durationSeconds: 0.08,
+      durationSeconds: 0.034,
       hasVideo,
       hasAudio,
     });
@@ -1553,9 +1558,14 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         components: preset.components,
         ...(edge !== 'auto' ? { transitionEdge: edge } : {}),
       });
+      if (res.appliedComponents === 0 && res.skippedComponents.length > 0) {
+        throw new Error(
+          `Preset "${preset.name}": nenhum efeito aplicado (${res.skippedComponents.join(', ')}).`,
+        );
+      }
       const skipMsg =
         res.skippedComponents.length > 0
-          ? ` | Não encontrados: ${res.skippedComponents.join(', ')}`
+          ? ` | Não aplicados: ${res.skippedComponents.join(', ')}`
           : '';
       return `Preset "${preset.name}": ${res.appliedComponents} efeito(s) aplicado(s), ${res.updatedParams} param(s)${skipMsg}.`;
     });
