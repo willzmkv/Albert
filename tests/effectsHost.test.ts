@@ -142,6 +142,21 @@ describe('effectsHost ExtendScript bundle', () => {
           clip2Components.push(c);
           clip2Components.numItems = clip2Components.length;
         },
+        get numComponents() {
+          return clip2Components.length;
+        },
+        getComponentAt: (idx: number) => {
+          const domComp = clip2Components[idx];
+          if (!domComp) return null;
+          return {
+            name: domComp.displayName,
+            matchName: domComp.matchName,
+            remove: () => {
+              clip2Components.splice(idx, 1);
+              clip2Components.numItems = clip2Components.length;
+            },
+          };
+        },
       },
     ];
 
@@ -235,5 +250,12 @@ describe('effectsHost ExtendScript bundle', () => {
     expect(clip2Components).toHaveLength(5);
     expect(clip2Components[3].displayName).toBe('Gaussian Blur');
     expect(clip2Components[4].displayName).toBe('S_Glow');
+
+    // Remove the non-intrinsic component at index 3 (Gaussian Blur) and reject intrinsic Motion (index 0)
+    const remRes = JSON.parse(albert.removeClipEffect(JSON.stringify({ componentIndex: 3 }))).result;
+    expect(remRes).toEqual({ ok: true, removedName: 'Gaussian Blur' });
+    expect(clip2Components).toHaveLength(4);
+    const intrinsicErr = JSON.parse(albert.removeClipEffect(JSON.stringify({ componentIndex: 0 }))).error;
+    expect(intrinsicErr).toContain('não podem ser removidos');
   });
 });

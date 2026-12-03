@@ -87,7 +87,9 @@ interface AlbertStoreState {
   premiereEffectPresets: EffectStackPreset[];
   favoriteEffects: Set<string>;
   selectedCatalogKeys: string[];
+  selectedPresetIds: string[];
   expandedEffectFolders: Record<string, boolean>;
+  capturingPreviewIds: Record<string, boolean>;
   effectsStatusNote: string | null;
   effectsError: string | null;
 
@@ -108,6 +110,7 @@ interface AlbertStoreState {
   updateConfig: (patch: Partial<AlbertConfig>) => void;
 
   requestPreview: (item: AssetItem) => Promise<void>;
+  captureMogrtCardPreview: (item: AssetItem) => Promise<void>;
   insertAsset: (item: AssetItem, replaceSelected?: boolean) => Promise<void>;
   prepareBricksDrag: (item: AssetItem) => string | null;
   finishBricksDrop: (item: AssetItem) => Promise<void>;
@@ -135,7 +138,14 @@ interface AlbertStoreState {
     curve: CurveTuple;
     samples: number;
   }) => Promise<void>;
+  applyCurveToProperties: (opts: {
+    targets: Array<{ componentIndex: number; paramIndex: number }>;
+    segmentIndex: number | null;
+    curve: CurveTuple;
+    samples: number;
+  }) => Promise<void>;
   resetCurveProperty: (componentIndex: number, paramIndex: number) => Promise<void>;
+  resetCurveProperties: (targets: Array<{ componentIndex: number; paramIndex: number }>) => Promise<void>;
 
   refreshEffectsCatalog: () => Promise<void>;
   refreshClipEffects: () => Promise<void>;
@@ -146,6 +156,15 @@ interface AlbertStoreState {
   ) => Promise<void>;
   toggleSelectedCatalogEffect: (effectKey: string) => void;
   clearSelectedCatalogEffects: () => void;
+  toggleSelectedPreset: (presetId: string) => void;
+  clearSelectedPresets: () => void;
+  applySelectedEffectPresets: (presets: EffectStackPreset[]) => Promise<void>;
+  saveCombinedPresetsAsStack: (
+    name: string,
+    presets: EffectStackPreset[],
+    folderPath?: string,
+  ) => Promise<boolean>;
+  removeClipEffect: (componentIndex: number) => Promise<void>;
   setEffectFolderExpanded: (folderPath: string, expanded: boolean) => void;
   setEffectFoldersExpandedBatch: (patch: Record<string, boolean>) => void;
   setClipEffectParam: (opts: {
@@ -378,7 +397,9 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   premiereEffectPresets: [],
   favoriteEffects: new Set(),
   selectedCatalogKeys: [],
+  selectedPresetIds: [],
   expandedEffectFolders: {},
+  capturingPreviewIds: {},
   effectsStatusNote: null,
   effectsError: null,
 
@@ -665,10 +686,45 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     }
   },
 
+  captureMogrtCardPreview: async (item) => {
+    if (item.kind !== 'mogrt' || !isRunningInCep()) return;
+    const backend = getBackend();
+    if (!backend) return;
+    set((s) => ({
+      capturingPreviewIds: { ...s.capturingPreviewIds, [item.id]: true },
+    }));
+    try {
+      const targetPng = backend.prev.getMogrtCaptureTargetPath(item);
+      for (const sampleRatio of [0.45, 0.72]) {
+        const cap = await hostApi.captureMogrtPreview({
+          mogrtPath: item.path,
+          outputPath: targetPng,
+          durationSeconds: item.durationSeconds ?? 4,
+          sampleRatio,
+        });
+        if (!cap.ok) continue;
+        const preview = await backend.prev.finalizeCapturedMogrtPoster(item, targetPng);
+        if (preview) {
+          set((s) => ({ previews: { ...s.previews, [item.id]: preview } }));
+          break;
+        }
+      }
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    } finally {
+      set((s) => {
+        const next = { ...s.capturingPreviewIds };
+        delete next[item.id];
+        return { capturingPreviewIds: next };
+      });
+    }
+  },
+
   insertAsset: async (item, replaceSelected = false) => {
     const { config } = get();
     set({ errorMessage: null });
     try {
+      let insertedClipId: string | null = null;
       if (item.kind === 'mogrt') {
         const payload = {
           mogrtPath: item.path,
@@ -684,7 +740,8 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         if (replaceSelected) {
           await hostApi.replaceMogrt(payload);
         } else {
-          await hostApi.insertMogrt(payload);
+          const insRes = await hostApi.insertMogrt(payload);
+          insertedClipId = insRes?.clipNodeId ?? null;
         }
       } else {
         await hostApi.insertMedia({
@@ -694,6 +751,31 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         });
       }
       await get().refreshSelection();
+      if (item.kind === 'mogrt' && !get().previews[item.id]?.posterPath) {
+        const backend = getBackend();
+        if (backend && isRunningInCep()) {
+          void (async () => {
+            try {
+              const targetPng = backend.prev.getMogrtCaptureTargetPath(item);
+              for (const ratio of [0.45, 0.72]) {
+                const cap = await hostApi.captureClipPreviewFrame({
+                  clipNodeId: insertedClipId ?? undefined,
+                  outputPath: targetPng,
+                  sampleRatio: ratio,
+                });
+                if (!cap.ok) continue;
+                const finalized = await backend.prev.finalizeCapturedMogrtPoster(item, targetPng);
+                if (finalized) {
+                  set((s) => ({ previews: { ...s.previews, [item.id]: finalized } }));
+                  break;
+                }
+              }
+            } catch {
+              // Auto-capture is opportunistic; never fail asset insertion
+            }
+          })();
+        }
+      }
     } catch (err) {
       set({ errorMessage: err instanceof Error ? err.message : String(err) });
     }
@@ -715,11 +797,36 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   finishBricksDrop: async (item) => {
     const { config } = get();
     try {
-      await hostApi.dropBricks({
+      const dropRes = await hostApi.dropBricks({
         mogrtPath: item.path,
         withAudio: config.includeAudioOnInsert,
       });
       await get().refreshSelection();
+      if (item.kind === 'mogrt' && !get().previews[item.id]?.posterPath) {
+        const backend = getBackend();
+        if (backend && isRunningInCep()) {
+          void (async () => {
+            try {
+              const targetPng = backend.prev.getMogrtCaptureTargetPath(item);
+              for (const ratio of [0.45, 0.72]) {
+                const cap = await hostApi.captureClipPreviewFrame({
+                  clipNodeId: dropRes?.clipNodeId ?? undefined,
+                  outputPath: targetPng,
+                  sampleRatio: ratio,
+                });
+                if (!cap.ok) continue;
+                const finalized = await backend.prev.finalizeCapturedMogrtPoster(item, targetPng);
+                if (finalized) {
+                  set((s) => ({ previews: { ...s.previews, [item.id]: finalized } }));
+                  break;
+                }
+              }
+            } catch {
+              // opportunistic capture
+            }
+          })();
+        }
+      }
     } catch (err) {
       set({ errorMessage: err instanceof Error ? err.message : String(err) });
     }
@@ -925,83 +1032,130 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   },
 
   applyCurveToProperty: async ({ componentIndex, paramIndex, segmentIndex, curve, samples }) => {
-    const { animatedPropsState } = get();
-    if (!animatedPropsState || !animatedPropsState.clipNodeId) return;
-    const prop = animatedPropsState.properties.find(
-      (p) => p.componentIndex === componentIndex && p.paramIndex === paramIndex,
-    );
-    if (!prop || prop.keys.length < 2) return;
-
-    const sortedKeys = prop.keys
-      .slice()
-      .sort((a, b) => Number(a.ticks) - Number(b.ticks));
-
-    const rangeStartTicks =
-      segmentIndex === null ? sortedKeys[0].ticks : sortedKeys[segmentIndex].ticks;
-    const rangeEndTicks =
-      segmentIndex === null
-        ? sortedKeys[sortedKeys.length - 1].ticks
-        : sortedKeys[segmentIndex + 1].ticks;
-
-    const baked = bakePropertySegments({
-      keys: sortedKeys.map((k) => ({ ticks: Number(k.ticks), value: k.value })),
+    await get().applyCurveToProperties({
+      targets: [{ componentIndex, paramIndex }],
       segmentIndex,
       curve,
       samples,
-      ticksPerFrame: animatedPropsState.ticksPerFrame,
     });
+  },
+
+  applyCurveToProperties: async ({ targets, segmentIndex, curve, samples }) => {
+    const { animatedPropsState } = get();
+    if (!animatedPropsState || !animatedPropsState.clipNodeId || targets.length === 0) return;
+
+    let appliedCount = 0;
+    let lastTotalKeys = 0;
+    const newBackups: Record<string, CurveBackupRecord> = {};
 
     try {
-      const res = await hostApi.applyBakedCurve({
-        clipNodeId: animatedPropsState.clipNodeId,
-        componentIndex,
-        paramIndex,
-        rangeStartTicks,
-        rangeEndTicks,
-        samples: baked.map((b) => ({ ticks: String(b.ticks), value: b.value })),
-      });
-      const backupKey = `${animatedPropsState.clipNodeId}:${componentIndex}:${paramIndex}`;
-      set((s) => ({
-        curveBackups: {
-          ...s.curveBackups,
-          [backupKey]: s.curveBackups[backupKey] ?? {
-            rangeStartTicks,
-            rangeEndTicks,
-            originalKeys: res.originalKeys,
-          },
-        },
-        curveStatusReadout: `baked / ${res.totalKeys} keys`,
-      }));
-      await get().refreshAnimatedProperties();
+      for (const tgt of targets) {
+        const prop = animatedPropsState.properties.find(
+          (p) => p.componentIndex === tgt.componentIndex && p.paramIndex === tgt.paramIndex,
+        );
+        if (!prop || prop.keys.length < 2) continue;
+
+        const sortedKeys = prop.keys.slice().sort((a, b) => Number(a.ticks) - Number(b.ticks));
+        const segIdx =
+          segmentIndex !== null && segmentIndex < sortedKeys.length - 1 ? segmentIndex : null;
+
+        const rangeStartTicks =
+          segIdx === null ? sortedKeys[0].ticks : sortedKeys[segIdx].ticks;
+        const rangeEndTicks =
+          segIdx === null
+            ? sortedKeys[sortedKeys.length - 1].ticks
+            : sortedKeys[segIdx + 1].ticks;
+
+        const baked = bakePropertySegments({
+          keys: sortedKeys.map((k) => ({ ticks: Number(k.ticks), value: k.value })),
+          segmentIndex: segIdx,
+          curve,
+          samples,
+          ticksPerFrame: animatedPropsState.ticksPerFrame,
+        });
+
+        const res = await hostApi.applyBakedCurve({
+          clipNodeId: animatedPropsState.clipNodeId,
+          componentIndex: tgt.componentIndex,
+          paramIndex: tgt.paramIndex,
+          rangeStartTicks,
+          rangeEndTicks,
+          samples: baked.map((b) => ({ ticks: String(b.ticks), value: b.value })),
+        });
+
+        const backupKey = `${animatedPropsState.clipNodeId}:${tgt.componentIndex}:${tgt.paramIndex}`;
+        newBackups[backupKey] = {
+          rangeStartTicks,
+          rangeEndTicks,
+          originalKeys: res.originalKeys,
+        };
+        appliedCount++;
+        lastTotalKeys = res.totalKeys;
+      }
+
+      if (appliedCount > 0) {
+        set((s) => {
+          const mergedBackups = { ...s.curveBackups };
+          for (const [k, bk] of Object.entries(newBackups)) {
+            mergedBackups[k] = s.curveBackups[k] ?? bk;
+          }
+          return {
+            curveBackups: mergedBackups,
+            curveStatusReadout:
+              appliedCount > 1
+                ? `baked / ${appliedCount} props`
+                : `baked / ${lastTotalKeys} keys`,
+          };
+        });
+        await get().refreshAnimatedProperties();
+      }
     } catch (err) {
       set({ errorMessage: err instanceof Error ? err.message : String(err) });
     }
   },
 
   resetCurveProperty: async (componentIndex, paramIndex) => {
+    await get().resetCurveProperties([{ componentIndex, paramIndex }]);
+  },
+
+  resetCurveProperties: async (targets) => {
     const { animatedPropsState, curveBackups } = get();
-    if (!animatedPropsState?.clipNodeId) return;
-    const backupKey = `${animatedPropsState.clipNodeId}:${componentIndex}:${paramIndex}`;
-    const backup = curveBackups[backupKey];
-    if (!backup) return;
+    if (!animatedPropsState?.clipNodeId || targets.length === 0) return;
+
+    const clearedKeys: string[] = [];
+    let lastTotalKeys = 0;
+
     try {
-      const res = await hostApi.resetCurveSegment({
-        clipNodeId: animatedPropsState.clipNodeId,
-        componentIndex,
-        paramIndex,
-        rangeStartTicks: backup.rangeStartTicks,
-        rangeEndTicks: backup.rangeEndTicks,
-        originalKeys: backup.originalKeys,
-      });
-      set((s) => {
-        const next = { ...s.curveBackups };
-        delete next[backupKey];
-        return {
-          curveBackups: next,
-          curveStatusReadout: `reset / ${res.totalKeys} keys`,
-        };
-      });
-      await get().refreshAnimatedProperties();
+      for (const tgt of targets) {
+        const backupKey = `${animatedPropsState.clipNodeId}:${tgt.componentIndex}:${tgt.paramIndex}`;
+        const backup = curveBackups[backupKey];
+        if (!backup) continue;
+        const res = await hostApi.resetCurveSegment({
+          clipNodeId: animatedPropsState.clipNodeId,
+          componentIndex: tgt.componentIndex,
+          paramIndex: tgt.paramIndex,
+          rangeStartTicks: backup.rangeStartTicks,
+          rangeEndTicks: backup.rangeEndTicks,
+          originalKeys: backup.originalKeys,
+        });
+        clearedKeys.push(backupKey);
+        lastTotalKeys = res.totalKeys;
+      }
+
+      if (clearedKeys.length > 0) {
+        set((s) => {
+          const next = { ...s.curveBackups };
+          for (const k of clearedKeys) delete next[k];
+          return {
+            curveBackups: next,
+            curveStatusReadout:
+              clearedKeys.length > 1
+                ? `reset / ${clearedKeys.length} props`
+                : `reset / ${lastTotalKeys} keys`,
+          };
+        });
+        await get().refreshAnimatedProperties();
+      }
     } catch (err) {
       set({ errorMessage: err instanceof Error ? err.message : String(err) });
     }
@@ -1089,6 +1243,86 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     }),
 
   clearSelectedCatalogEffects: () => set({ selectedCatalogKeys: [] }),
+
+  toggleSelectedPreset: (presetId) =>
+    set((s) => {
+      const exists = s.selectedPresetIds.includes(presetId);
+      return {
+        selectedPresetIds: exists
+          ? s.selectedPresetIds.filter((id) => id !== presetId)
+          : [...s.selectedPresetIds, presetId],
+      };
+    }),
+
+  clearSelectedPresets: () => set({ selectedPresetIds: [] }),
+
+  applySelectedEffectPresets: async (presets) => {
+    if (presets.length === 0) return;
+    const mergedComponents: EffectPresetComponentSnapshot[] = [];
+    for (const p of presets) {
+      for (const c of p.components) mergedComponents.push(c);
+    }
+    if (mergedComponents.length === 0) return;
+    set({ errorMessage: null });
+    try {
+      const res = await hostApi.applyEffectStackPreset({ components: mergedComponents });
+      const skipMsg =
+        res.skippedComponents.length > 0
+          ? ` | Não encontrados: ${res.skippedComponents.join(', ')}`
+          : '';
+      set({
+        effectsStatusNote: `${presets.length} preset(s): ${res.appliedComponents} efeito(s) aplicado(s), ${res.updatedParams} param(s)${skipMsg}.`,
+      });
+      await get().refreshClipEffects();
+      await get().refreshAnimatedProperties();
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  saveCombinedPresetsAsStack: async (name, presets, folderPath = 'Albert Stacks') => {
+    const cleanName = name.trim();
+    if (!cleanName || presets.length === 0) return false;
+    const mergedComponents: EffectPresetComponentSnapshot[] = [];
+    for (const p of presets) {
+      for (const c of p.components) mergedComponents.push(c);
+    }
+    if (mergedComponents.length === 0) return false;
+
+    const preset = buildEffectStackPreset(cleanName, folderPath, mergedComponents);
+    try {
+      const backend = getBackend();
+      if (backend) {
+        const albertEffectPresets = backend.cfg.saveEffectPreset(preset);
+        set({
+          albertEffectPresets,
+          effectsStatusNote: `Stack "${cleanName}" salvo combinando ${presets.length} preset(s) (${mergedComponents.length} efeito(s)).`,
+        });
+      } else {
+        set((s) => ({
+          albertEffectPresets: [...s.albertEffectPresets, preset],
+          effectsStatusNote: `Stack "${cleanName}" salvo combinando ${presets.length} preset(s) (${mergedComponents.length} efeito(s)).`,
+        }));
+      }
+      return true;
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+      return false;
+    }
+  },
+
+  removeClipEffect: async (componentIndex) => {
+    const clipNodeId = get().clipEffectsState?.clipNodeId ?? undefined;
+    set({ errorMessage: null });
+    try {
+      const res = await hostApi.removeClipEffect({ clipNodeId, componentIndex });
+      set({ effectsStatusNote: `Efeito "${res.removedName}" removido do clipe.` });
+      await get().refreshClipEffects();
+      await get().refreshAnimatedProperties();
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    }
+  },
 
   setEffectFolderExpanded: (folderPath, expanded) =>
     set((s) => ({
@@ -1240,10 +1474,14 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   deleteEffectPreset: (presetId) => {
     const backend = getBackend();
     if (backend) {
-      set({ albertEffectPresets: backend.cfg.deleteEffectPreset(presetId) });
+      set((s) => ({
+        albertEffectPresets: backend.cfg.deleteEffectPreset(presetId),
+        selectedPresetIds: s.selectedPresetIds.filter((id) => id !== presetId),
+      }));
     } else {
       set((s) => ({
         albertEffectPresets: s.albertEffectPresets.filter((p) => p.id !== presetId),
+        selectedPresetIds: s.selectedPresetIds.filter((id) => id !== presetId),
       }));
     }
   },

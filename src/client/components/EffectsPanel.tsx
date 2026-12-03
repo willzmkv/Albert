@@ -12,6 +12,7 @@ import {
   List,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Sparkles,
   Star,
@@ -59,6 +60,7 @@ export const EffectsPanel: React.FC = () => {
   const premiereEffectPresets = useAlbertStore((s) => s.premiereEffectPresets);
   const favoriteEffects = useAlbertStore((s) => s.favoriteEffects);
   const selectedCatalogKeys = useAlbertStore((s) => s.selectedCatalogKeys);
+  const selectedPresetIds = useAlbertStore((s) => s.selectedPresetIds);
   const expandedEffectFolders = useAlbertStore((s) => s.expandedEffectFolders);
   const effectsStatusNote = useAlbertStore((s) => s.effectsStatusNote);
   const effectsError = useAlbertStore((s) => s.effectsError);
@@ -71,6 +73,11 @@ export const EffectsPanel: React.FC = () => {
   const applySelectedCatalogEffects = useAlbertStore((s) => s.applySelectedCatalogEffects);
   const toggleSelectedCatalogEffect = useAlbertStore((s) => s.toggleSelectedCatalogEffect);
   const clearSelectedCatalogEffects = useAlbertStore((s) => s.clearSelectedCatalogEffects);
+  const toggleSelectedPreset = useAlbertStore((s) => s.toggleSelectedPreset);
+  const clearSelectedPresets = useAlbertStore((s) => s.clearSelectedPresets);
+  const applySelectedEffectPresets = useAlbertStore((s) => s.applySelectedEffectPresets);
+  const saveCombinedPresetsAsStack = useAlbertStore((s) => s.saveCombinedPresetsAsStack);
+  const removeClipEffect = useAlbertStore((s) => s.removeClipEffect);
   const setEffectFolderExpanded = useAlbertStore((s) => s.setEffectFolderExpanded);
   const setEffectFoldersExpandedBatch = useAlbertStore((s) => s.setEffectFoldersExpandedBatch);
   const setClipEffectParam = useAlbertStore((s) => s.setClipEffectParam);
@@ -94,6 +101,9 @@ export const EffectsPanel: React.FC = () => {
   const [presetFolderFilter, setPresetFolderFilter] = useState<string>('all');
   const [presetQuery, setPresetQuery] = useState<string>('');
   const [presetLimit, setPresetLimit] = useState<number>(120);
+  const [presetViewMode, setPresetViewMode] = useState<'flat' | 'tree'>('flat');
+  const [expandedPresetFolders, setExpandedPresetFolders] = useState<Record<string, boolean>>({});
+  const [presetStackName, setPresetStackName] = useState<string>('');
 
   const [expandedCompIndices, setExpandedCompIndices] = useState<Record<number, boolean>>({});
   const [selectedForStack, setSelectedForStack] = useState<Record<number, boolean>>({});
@@ -177,6 +187,23 @@ export const EffectsPanel: React.FC = () => {
     return [...albertEffectPresets, ...premiereEffectPresets];
   }, [albertEffectPresets, premiereEffectPresets]);
 
+  const presetById = useMemo(() => {
+    const map = new Map<string, EffectStackPreset>();
+    for (const p of combinedPresets) map.set(p.id, p);
+    return map;
+  }, [combinedPresets]);
+
+  const selectedPresetIdSet = useMemo(() => new Set(selectedPresetIds), [selectedPresetIds]);
+
+  const selectedPresetItems = useMemo(() => {
+    const out: EffectStackPreset[] = [];
+    for (const id of selectedPresetIds) {
+      const p = presetById.get(id);
+      if (p) out.push(p);
+    }
+    return out;
+  }, [selectedPresetIds, presetById]);
+
   const presetFolders = useMemo(() => {
     const set = new Set<string>();
     for (const p of combinedPresets) set.add(p.folderPath || 'Outros');
@@ -196,6 +223,26 @@ export const EffectsPanel: React.FC = () => {
       return true;
     });
   }, [combinedPresets, presetSourceFilter, presetFolderFilter, presetQuery]);
+
+  const groupedPresetsByFolder = useMemo(() => {
+    const map = new Map<string, EffectStackPreset[]>();
+    for (const p of filteredPresets) {
+      const folder = p.folderPath || 'Outros';
+      const arr = map.get(folder) ?? [];
+      arr.push(p);
+      map.set(folder, arr);
+    }
+    return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  }, [filteredPresets]);
+
+  const handleSavePresetsStack = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!presetStackName.trim() || selectedPresetItems.length === 0) return;
+    const ok = await saveCombinedPresetsAsStack(presetStackName, selectedPresetItems);
+    if (ok) {
+      setPresetStackName('');
+    }
+  };
 
   const lastClipIdRef = useRef<string | null>(null);
 
@@ -343,6 +390,16 @@ export const EffectsPanel: React.FC = () => {
                 }}
                 placeholder="Buscar Sapphire, BCC, Universe, Lumetri, VST..."
               />
+              {catalogQuery && (
+                <button
+                  type="button"
+                  className="search-clear-btn"
+                  title="Limpar busca"
+                  onClick={() => setCatalogQuery('')}
+                >
+                  <X size={11} />
+                </button>
+              )}
             </div>
 
             <div className="chip-group" style={{ flexWrap: 'wrap' }}>
@@ -568,6 +625,16 @@ export const EffectsPanel: React.FC = () => {
                 }}
                 placeholder="Buscar presets (.prfpset do Premiere ou Albert)..."
               />
+              {presetQuery && (
+                <button
+                  type="button"
+                  className="search-clear-btn"
+                  title="Limpar busca"
+                  onClick={() => setPresetQuery('')}
+                >
+                  <X size={11} />
+                </button>
+              )}
             </div>
 
             <div className="chip-group" style={{ flexWrap: 'wrap' }}>
@@ -589,72 +656,163 @@ export const EffectsPanel: React.FC = () => {
               ))}
             </div>
 
-            <select
-              className="prop-select"
-              value={presetFolderFilter}
-              onChange={(e) => setPresetFolderFilter(e.target.value)}
-            >
-              <option value="all">Todas as pastas de presets</option>
-              {presetFolders
-                .filter((f) => f !== 'all')
-                .map((f) => (
-                  <option key={f} value={f}>
-                    {f}
-                  </option>
-                ))}
-            </select>
+            <div className="effects-toolbar-row">
+              <select
+                className="prop-select"
+                style={{ flex: 1, minWidth: 0 }}
+                value={presetFolderFilter}
+                onChange={(e) => setPresetFolderFilter(e.target.value)}
+              >
+                <option value="all">Todas as pastas de presets</option>
+                {presetFolders
+                  .filter((f) => f !== 'all')
+                  .map((f) => (
+                    <option key={f} value={f}>
+                      {f}
+                    </option>
+                  ))}
+              </select>
+
+              <div className="chip-group" style={{ flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className={`chip-btn ${presetViewMode === 'tree' ? 'active' : ''}`}
+                  onClick={() => setPresetViewMode('tree')}
+                >
+                  <Folder size={11} style={{ verticalAlign: 'middle', marginRight: 3 }} />
+                  Pastas
+                </button>
+                <button
+                  type="button"
+                  className={`chip-btn ${presetViewMode === 'flat' ? 'active' : ''}`}
+                  onClick={() => setPresetViewMode('flat')}
+                >
+                  <List size={11} style={{ verticalAlign: 'middle', marginRight: 3 }} />
+                  Lista
+                </button>
+              </div>
+            </div>
           </div>
+
+          {selectedPresetItems.length > 0 ? (
+            <div className="effects-batch-bar">
+              <div className="curves-section-head">
+                <span style={{ fontWeight: 600, fontSize: 11 }}>
+                  {selectedPresetItems.length} preset(s) selecionado(s)
+                </span>
+                <button
+                  type="button"
+                  className="chip-btn"
+                  style={{ padding: '1px 6px', fontSize: 10 }}
+                  onClick={clearSelectedPresets}
+                >
+                  Limpar
+                </button>
+              </div>
+              <div
+                className="effects-row-sub"
+                title={selectedPresetItems.map((p) => p.name).join(' + ')}
+              >
+                Ordem: {selectedPresetItems.map((p) => p.name).join(' + ')} (
+                {selectedPresetItems.reduce((sum, p) => sum + p.components.length, 0)} efeito(s))
+              </div>
+              <form className="effects-batch-actions" onSubmit={handleSavePresetsStack}>
+                <button
+                  type="button"
+                  className="curves-apply-btn"
+                  style={{ flex: '0 0 auto', padding: '0 10px', height: 26 }}
+                  onClick={() => void applySelectedEffectPresets(selectedPresetItems)}
+                >
+                  <Sparkles size={11} />
+                  <span>Aplicar ({selectedPresetItems.length})</span>
+                </button>
+                <input
+                  type="text"
+                  className="prop-input"
+                  style={{ flex: 1, minWidth: 110, height: 26 }}
+                  value={presetStackName}
+                  placeholder="Nome do Stack..."
+                  onChange={(e) => setPresetStackName(e.target.value)}
+                />
+                <button
+                  type="submit"
+                  className="btn-secondary"
+                  style={{ flex: '0 0 auto', height: 26, padding: '0 8px' }}
+                  disabled={!presetStackName.trim()}
+                >
+                  <BookmarkPlus size={12} />
+                  <span>Salvar Stack</span>
+                </button>
+              </form>
+            </div>
+          ) : (
+            <div className="effects-catalog-hint">
+              Marque múltiplos presets abaixo para aplicar em lote ou salvar como Stack.
+            </div>
+          )}
 
           <div className="effects-scroll">
             {filteredPresets.length === 0 ? (
               <div className="empty-state">
                 <div style={{ fontWeight: 600 }}>Nenhum preset encontrado</div>
                 <div style={{ fontSize: 11 }}>
-                  Vá em <strong>Effect Controls</strong> para salvar múltiplos efeitos aplicados como um
-                  único preset, ou clique em <strong>Importar .prfpset</strong>.
+                  Marque múltiplos presets ou efeitos em <strong>Efeitos</strong>/<strong>Effect Controls</strong> para criar um Stack, ou clique em <strong>Importar .prfpset</strong>.
                 </div>
+              </div>
+            ) : presetViewMode === 'tree' ? (
+              <div className="effects-tree-root">
+                {groupedPresetsByFolder.map(([folderName, groupItems]) => {
+                  const hasExp = Object.prototype.hasOwnProperty.call(
+                    expandedPresetFolders,
+                    folderName,
+                  );
+                  const expanded = presetQuery.trim().length > 0 || (hasExp ? expandedPresetFolders[folderName] : groupedPresetsByFolder.length <= 3);
+                  return (
+                    <div key={folderName} className="effects-folder-group">
+                      <button
+                        type="button"
+                        className="effects-folder-row"
+                        onClick={() =>
+                          setExpandedPresetFolders((prev) => ({ ...prev, [folderName]: !expanded }))
+                        }
+                      >
+                        <span style={{ display: 'inline-flex', width: 14, justifyContent: 'center', flexShrink: 0 }}>
+                          {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                        </span>
+                        {expanded ? <FolderOpen size={13} color="#e6b450" /> : <Folder size={13} color="#e6b450" />}
+                        <span className="effects-folder-name">{folderName}</span>
+                        <span className="tree-count">{groupItems.length}</span>
+                      </button>
+                      {expanded && (
+                        <div className="effects-list" style={{ paddingLeft: 14, marginTop: 4, marginBottom: 4 }}>
+                          {groupItems.map((preset) => (
+                            <PresetRowCard
+                              key={preset.id}
+                              preset={preset}
+                              selected={selectedPresetIdSet.has(preset.id)}
+                              onToggleSelect={() => toggleSelectedPreset(preset.id)}
+                              onApply={() => void applyEffectStackPreset(preset)}
+                              onDelete={() => deleteEffectPreset(preset.id)}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             ) : (
               <>
                 <div className="effects-list">
                   {filteredPresets.slice(0, presetLimit).map((preset) => (
-                    <div key={preset.id} className="effects-row-card">
-                      <div className="effects-row-meta">
-                        <div className="effects-row-title">
-                          <span>{preset.name}</span>
-                          <span
-                            className={`effects-source-badge ${preset.source}`}
-                          >
-                            {preset.source === 'albert' ? 'Albert Stack' : '.prfpset'}
-                          </span>
-                        </div>
-                        <div className="effects-row-sub">
-                          {preset.folderPath} · {preset.components.length} efeito(s):{' '}
-                          {preset.components.map((c) => c.displayName).join(' + ')}
-                        </div>
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                        <button
-                          type="button"
-                          className="effects-apply-chip"
-                          title="Aplicar todos os efeitos deste preset no clipe selecionado"
-                          onClick={() => void applyEffectStackPreset(preset)}
-                        >
-                          <Sparkles size={11} />
-                          <span>Aplicar</span>
-                        </button>
-                        {preset.source === 'albert' && (
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            title="Excluir preset Albert"
-                            onClick={() => deleteEffectPreset(preset.id)}
-                          >
-                            <Trash2 size={12} />
-                          </button>
-                        )}
-                      </div>
-                    </div>
+                    <PresetRowCard
+                      key={preset.id}
+                      preset={preset}
+                      selected={selectedPresetIdSet.has(preset.id)}
+                      onToggleSelect={() => toggleSelectedPreset(preset.id)}
+                      onApply={() => void applyEffectStackPreset(preset)}
+                      onDelete={() => deleteEffectPreset(preset.id)}
+                    />
                   ))}
                 </div>
                 {filteredPresets.length > presetLimit && (
@@ -673,7 +831,7 @@ export const EffectsPanel: React.FC = () => {
         </div>
       )}
 
-      {/* SUBVIEW 3: EFFECT CONTROLS + SAVE MULTIPLE EFFECTS AS PRESET */}
+      {/* SUBVIEW 3: EFFECT CONTROLS (Premiere-like Sliders + Keyframes + Curve Graph + Remove) */}
       {subView === 'controls' && (
         <div className="effects-body">
           {!clipEffectsState?.clipNodeId ? (
@@ -681,19 +839,18 @@ export const EffectsPanel: React.FC = () => {
               <Wand2 size={28} color="#6e6e78" />
               <div style={{ fontWeight: 600 }}>Nenhum clipe selecionado na Timeline</div>
               <div style={{ fontSize: 11, maxWidth: 280 }}>
-                Selecione um clipe de vídeo ou áudio na sequência ativa para visualizar/editar seus
-                parâmetros de Effect Controls e salvar múltiplos efeitos como um único preset.
+                Selecione um clipe de vídeo ou áudio na sequência ativa para ajustar sliders,
+                keyframes, curvas e remover ou salvar efeitos como preset.
               </div>
             </div>
           ) : (
             <div className="effects-scroll">
-              {/* Save multiple applied effects into one stack preset */}
               <form className="effects-stack-box" onSubmit={handleSaveStack}>
                 <div className="curves-section-head">
                   <span style={{ fontWeight: 600, fontSize: 11 }}>
-                    Salvar múltiplos efeitos como 1 Preset ({selectedStackIndices.length} selecionado(s))
+                    Salvar efeitos aplicados em 1 Stack ({selectedStackIndices.length} marcado(s))
                   </span>
-                  <span className="curves-badge">Marque os efeitos abaixo</span>
+                  <span className="curves-badge">Marque "Preset" nos fx abaixo</span>
                 </div>
                 <div style={{ display: 'flex', gap: 6 }}>
                   <input
@@ -715,15 +872,39 @@ export const EffectsPanel: React.FC = () => {
                 </div>
               </form>
 
+              <div className="ec-timeline-header">
+                <div className="ec-timeline-clip-meta">
+                  <strong style={{ fontSize: 11 }}>{clipEffectsState.clipName}</strong>
+                  <span className="ec-meta-sub">
+                    {clipEffectsState.sequenceWidth ?? 1920}x{clipEffectsState.sequenceHeight ?? 1080} ·{' '}
+                    {Math.round(clipEffectsState.fps)}fps
+                  </span>
+                </div>
+                <div className="ec-timeline-ruler">
+                  <span>0.0s</span>
+                  <div className="ec-ruler-bar">
+                    <div
+                      className="ec-playhead-marker"
+                      style={{ left: `${(clipEffectsState.playheadRatio ?? 0) * 100}%` }}
+                    />
+                  </div>
+                  <span>{clipEffectsState.durationSeconds.toFixed(1)}s</span>
+                </div>
+              </div>
+
               {components.map((comp) => (
                 <EffectComponentCard
                   key={`${comp.componentIndex}:${comp.matchName}`}
                   clipNodeId={clipEffectsState.clipNodeId!}
                   component={comp}
+                  playheadRatio={clipEffectsState.playheadRatio ?? 0}
+                  seqWidth={clipEffectsState.sequenceWidth ?? 1920}
+                  seqHeight={clipEffectsState.sequenceHeight ?? 1080}
                   expanded={Boolean(expandedCompIndices[comp.componentIndex])}
                   checkedForStack={Boolean(selectedForStack[comp.componentIndex])}
                   onToggleExpanded={() => toggleExpanded(comp.componentIndex)}
                   onToggleChecked={() => toggleCheckedForStack(comp.componentIndex)}
+                  onRemoveComponent={() => void removeClipEffect(comp.componentIndex)}
                   onUpdateParam={setClipEffectParam}
                   onOpenCurves={() => setActiveTab('curves')}
                 />
@@ -736,13 +917,228 @@ export const EffectsPanel: React.FC = () => {
   );
 };
 
+interface PresetRowCardProps {
+  preset: EffectStackPreset;
+  selected: boolean;
+  onToggleSelect: () => void;
+  onApply: () => void;
+  onDelete: () => void;
+}
+
+const PresetRowCard: React.FC<PresetRowCardProps> = ({
+  preset,
+  selected,
+  onToggleSelect,
+  onApply,
+  onDelete,
+}) => (
+  <div className={`effects-row-card ${selected ? 'selected' : ''}`}>
+    <label
+      className="effects-catalog-check"
+      title="Selecionar para aplicar em lote ou salvar como Stack"
+      onClick={(e) => e.stopPropagation()}
+    >
+      <input type="checkbox" checked={selected} onChange={onToggleSelect} />
+    </label>
+    <div
+      className="effects-row-meta"
+      style={{ cursor: 'pointer' }}
+      onClick={onToggleSelect}
+      title="Clique para selecionar/desmarcar"
+    >
+      <div className="effects-row-title">
+        <span>{preset.name}</span>
+        <span className={`effects-source-badge ${preset.source}`}>
+          {preset.source === 'albert' ? 'Albert Stack' : '.prfpset'}
+        </span>
+      </div>
+      <div className="effects-row-sub">
+        {preset.folderPath} · {preset.components.length} efeito(s):{' '}
+        {preset.components.map((c) => c.displayName).join(' + ')}
+      </div>
+    </div>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+      <button
+        type="button"
+        className="effects-apply-chip"
+        title="Aplicar todos os efeitos deste preset no clipe selecionado"
+        onClick={onApply}
+      >
+        <Sparkles size={11} />
+        <span>Aplicar</span>
+      </button>
+      {preset.source === 'albert' && (
+        <button
+          type="button"
+          className="icon-btn"
+          title="Excluir preset Albert"
+          onClick={onDelete}
+        >
+          <Trash2 size={12} />
+        </button>
+      )}
+    </div>
+  </div>
+);
+
+function inferEffectParamBounds(
+  name: string,
+  val: number,
+  minValue?: number,
+  maxValue?: number,
+): { min: number; max: number; step: number } {
+  if (
+    typeof minValue === 'number' &&
+    typeof maxValue === 'number' &&
+    Number.isFinite(minValue) &&
+    Number.isFinite(maxValue) &&
+    maxValue > minValue
+  ) {
+    const span = maxValue - minValue;
+    return { min: minValue, max: maxValue, step: span <= 5 ? 0.05 : span <= 50 ? 0.5 : 1 };
+  }
+  const n = name.toLowerCase();
+  if (/opacity|feather|blend|strength|opacidade/.test(n)) return { min: 0, max: 100, step: 0.5 };
+  if (/scale|escala/.test(n)) {
+    return { min: 0, max: Math.max(300, Math.ceil(val * 1.5)), step: 0.5 };
+  }
+  if (/rotation|angle|hue|phase|twirl|tilt|yaw|pitch|roll|rota/.test(n)) {
+    return { min: -360, max: 360, step: 0.5 };
+  }
+  if (/skew/.test(n)) return { min: -70, max: 70, step: 0.5 };
+  if (/blur|radius|soft|size|glow|spread|dist|crop|desfoque/.test(n)) {
+    return { min: 0, max: Math.max(200, Math.ceil(val * 2)), step: 0.5 };
+  }
+  if (/bright|contrast|expos|highl|shadow|satur|vibran|temp|tint/.test(n)) {
+    return { min: -100, max: 100, step: 0.5 };
+  }
+  const min = Math.min(0, Math.floor(val - 50));
+  const max = Math.max(100, Math.ceil(val * 2 + 50));
+  return { min, max, step: 0.5 };
+}
+
+function inferEffectParamResetValue(param: ClipEffectParamInfo): {
+  kind: string;
+  value?: unknown;
+  colorValue?: [number, number, number, number];
+} {
+  if (param.kind === 'boolean') {
+    const defBool = /uniform|comp/i.test(param.displayName);
+    return { kind: 'boolean', value: defBool };
+  }
+  if (param.kind === 'point2d') return { kind: 'point2d', value: [0.5, 0.5] };
+  if (param.kind === 'color') return { kind: 'color', colorValue: [255, 255, 255, 255] };
+  const n = param.displayName.toLowerCase();
+  if (/scale|opacity|opacidade|escala/.test(n)) return { kind: 'number', value: 100 };
+  if (/gamma/.test(n)) return { kind: 'number', value: 1 };
+  return { kind: 'number', value: 0 };
+}
+
+function keyframeScalarValue(val: unknown): number {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (Array.isArray(val) && val.length > 0) {
+    return Math.hypot(Number(val[0]) || 0, Number(val[1]) || 0);
+  }
+  return 0;
+}
+
+const EffectKeyframeCurveSvg: React.FC<{
+  keyframes: NonNullable<ClipEffectParamInfo['keyframes']>;
+  playheadRatio: number;
+  onOpenCurves: () => void;
+}> = ({ keyframes, playheadRatio, onOpenCurves }) => {
+  const sorted = keyframes.slice().sort((a, b) => a.offsetRatio - b.offsetRatio);
+  const scalars = sorted.map((k) => keyframeScalarValue(k.value));
+  const minV = Math.min(...scalars);
+  const maxV = Math.max(...scalars);
+  const span = maxV - minV;
+
+  const w = 220;
+  const h = 44;
+  const px = 6;
+  const py = 6;
+  const xPos = (ratio: number) => px + Math.max(0, Math.min(1, ratio)) * (w - px * 2);
+  const yPos = (val: number) => {
+    if (span <= 0.0001) return h / 2;
+    return h - py - ((val - minV) / span) * (h - py * 2);
+  };
+
+  let d = '';
+  for (let i = 0; i < sorted.length; i++) {
+    const x = xPos(sorted[i].offsetRatio);
+    const y = yPos(scalars[i]);
+    if (i === 0) {
+      d += `M ${x.toFixed(1)} ${y.toFixed(1)}`;
+    } else {
+      const px0 = xPos(sorted[i - 1].offsetRatio);
+      const py0 = yPos(scalars[i - 1]);
+      const interp = sorted[i - 1].interp;
+      if (interp === 4) {
+        d += ` H ${x.toFixed(1)} V ${y.toFixed(1)}`;
+      } else if (interp === 0) {
+        d += ` L ${x.toFixed(1)} ${y.toFixed(1)}`;
+      } else {
+        const mx = (px0 + x) / 2;
+        d += ` C ${mx.toFixed(1)} ${py0.toFixed(1)}, ${mx.toFixed(1)} ${y.toFixed(1)}, ${x.toFixed(1)} ${y.toFixed(1)}`;
+      }
+    }
+  }
+
+  const phX = xPos(playheadRatio);
+
+  return (
+    <div className="ec-curve-drawer">
+      <svg viewBox={`0 0 ${w} ${h}`} className="ec-curve-svg" preserveAspectRatio="none">
+        <line x1={px} y1={h / 2} x2={w - px} y2={h / 2} stroke="rgba(255,255,255,0.08)" strokeWidth="1" />
+        <line x1={phX} y1={2} x2={phX} y2={h - 2} stroke="rgba(61,139,255,0.75)" strokeWidth="1" />
+        <path d={d} fill="none" stroke="#4c9dff" strokeWidth="1.6" />
+        {sorted.map((k, idx) => {
+          const cx = xPos(k.offsetRatio);
+          const cy = yPos(scalars[idx]);
+          return (
+            <rect
+              key={idx}
+              x={cx - 2.6}
+              y={cy - 2.6}
+              width={5.2}
+              height={5.2}
+              transform={`rotate(45 ${cx} ${cy})`}
+              fill={k.interp !== 0 ? '#4cc9b0' : '#f5b942'}
+              stroke="#141418"
+              strokeWidth="0.8"
+            />
+          );
+        })}
+      </svg>
+      <div className="ec-curve-meta">
+        <span>
+          {sorted.length} keyframes ({minV.toFixed(1)} .. {maxV.toFixed(1)})
+        </span>
+        <button
+          type="button"
+          className="chip-btn"
+          style={{ padding: '1px 6px', fontSize: 10 }}
+          onClick={onOpenCurves}
+        >
+          <Activity size={10} style={{ verticalAlign: 'middle', marginRight: 2 }} />
+          Curves ↗
+        </button>
+      </div>
+    </div>
+  );
+};
+
 interface EffectComponentCardProps {
   clipNodeId: string;
   component: ClipEffectComponentInfo;
+  playheadRatio: number;
+  seqWidth: number;
+  seqHeight: number;
   expanded: boolean;
   checkedForStack: boolean;
   onToggleExpanded: () => void;
   onToggleChecked: () => void;
+  onRemoveComponent: () => void;
   onUpdateParam: (opts: {
     clipNodeId?: string;
     componentIndex: number;
@@ -758,38 +1154,62 @@ interface EffectComponentCardProps {
 const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
   clipNodeId,
   component,
+  playheadRatio,
+  seqWidth,
+  seqHeight,
   expanded,
   checkedForStack,
   onToggleExpanded,
   onToggleChecked,
+  onRemoveComponent,
   onUpdateParam,
   onOpenCurves,
 }) => {
   return (
     <div className="prop-group">
-      <div className="prop-group-header" style={{ justifyContent: 'space-between' }}>
+      <div className="prop-group-header" style={{ justifyContent: 'space-between', gap: 6 }}>
         <div
-          style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, cursor: 'pointer' }}
+          style={{ display: 'flex', alignItems: 'center', gap: 5, flex: 1, minWidth: 0, cursor: 'pointer' }}
           onClick={onToggleExpanded}
         >
           {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-          <span>{component.displayName}</span>
+          <span className="ec-fx-badge">fx</span>
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {component.displayName}
+          </span>
           {component.isIntrinsic && <span className="curves-pill">Nativo</span>}
         </div>
-        <label
-          className="effects-stack-check"
-          title="Incluir este efeito ao salvar preset combinado"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <input type="checkbox" checked={checkedForStack} onChange={onToggleChecked} />
-          <Check size={10} />
-        </label>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+          <label
+            className={`effects-stack-pill ${checkedForStack ? 'active' : ''}`}
+            title="Marcar para incluir ao salvar múltiplos efeitos como 1 Preset Stack"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <input type="checkbox" checked={checkedForStack} onChange={onToggleChecked} />
+            <Check size={10} />
+            <span>Preset</span>
+          </label>
+          {!component.isIntrinsic && (
+            <button
+              type="button"
+              className="icon-btn ec-remove-btn"
+              style={{ height: 20, padding: '0 5px' }}
+              title="Remover este efeito do clipe"
+              onClick={(e) => {
+                e.stopPropagation();
+                onRemoveComponent();
+              }}
+            >
+              <Trash2 size={11} />
+            </button>
+          )}
+        </div>
       </div>
 
       {expanded && (
-        <div className="prop-group-body">
+        <div className="prop-group-body" style={{ padding: '4px 6px' }}>
           {component.properties.length === 0 ? (
-            <div style={{ fontSize: 11, color: '#9b9ba5' }}>
+            <div style={{ fontSize: 11, color: '#9b9ba5', padding: '4px 2px' }}>
               Nenhum parâmetro exposto pelo host. Use a UI nativa do plugin no Premiere se houver.
             </div>
           ) : (
@@ -799,6 +1219,9 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
                 clipNodeId={clipNodeId}
                 componentIndex={component.componentIndex}
                 param={param}
+                playheadRatio={playheadRatio}
+                seqWidth={seqWidth}
+                seqHeight={seqHeight}
                 onUpdateParam={onUpdateParam}
                 onOpenCurves={onOpenCurves}
               />
@@ -814,6 +1237,9 @@ interface EffectParamControlProps {
   clipNodeId: string;
   componentIndex: number;
   param: ClipEffectParamInfo;
+  playheadRatio: number;
+  seqWidth: number;
+  seqHeight: number;
   onUpdateParam: EffectComponentCardProps['onUpdateParam'];
   onOpenCurves: () => void;
 }
@@ -822,9 +1248,17 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
   clipNodeId,
   componentIndex,
   param,
+  playheadRatio,
+  seqWidth,
+  seqHeight,
   onUpdateParam,
   onOpenCurves,
 }) => {
+  const [curveOpen, setCurveOpen] = useState<boolean>(false);
+  const kfs = param.keyframes ?? [];
+  const hasCurveData = kfs.length >= 2;
+  const showCurveDrawer = curveOpen || (hasCurveData && param.kind !== 'opaque');
+
   const send = (patch: Partial<Parameters<EffectComponentCardProps['onUpdateParam']>[0]>) => {
     void onUpdateParam({
       clipNodeId,
@@ -835,110 +1269,179 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
     });
   };
 
+  const numVal = Number.isFinite(Number(param.value)) ? Number(param.value) : 0;
+  const bounds = inferEffectParamBounds(
+    param.displayName,
+    numVal,
+    param.minValue,
+    param.maxValue,
+  );
+  const sliderMin = Math.min(bounds.min, Math.floor(numVal));
+  const sliderMax = Math.max(bounds.max, Math.ceil(numVal));
+
+  const resetSpec = inferEffectParamResetValue(param);
+
   return (
-    <div className="prop-row">
-      <div className="prop-row-head">
-        <span className="prop-label">{param.displayName}</span>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-          {param.keyCount >= 2 && (
+    <div className="ec-param-wrap">
+      <div className="ec-param-row">
+        <div className="ec-param-left">
+          <div className="ec-param-head">
             <button
               type="button"
-              className="chip-btn"
-              style={{ padding: '1px 6px', fontSize: 10 }}
-              title="Editar easing na aba Curves"
-              onClick={onOpenCurves}
+              className="ec-chevron-btn"
+              disabled={!hasCurveData}
+              style={{ opacity: hasCurveData ? 1 : 0.25 }}
+              title={hasCurveData ? 'Expandir/recolher gráfico da curva' : 'Sem curva (0-1 keyframes)'}
+              onClick={() => setCurveOpen((v) => !v)}
             >
-              <Activity size={10} style={{ verticalAlign: 'middle', marginRight: 2 }} />
-              Curvas ({param.keyCount})
+              {showCurveDrawer ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
             </button>
-          )}
-          <button
-            type="button"
-            className={`icon-btn ${param.isTimeVarying ? 'active' : ''}`}
-            style={{ height: 20, padding: '0 5px' }}
-            title="Alternar Keyframes (Stopwatch)"
-            onClick={() => send({ setTimeVarying: !param.isTimeVarying })}
-          >
-            <Clock size={11} />
-          </button>
+            <button
+              type="button"
+              className={`ec-stopwatch-btn ${param.isTimeVarying ? 'active' : ''}`}
+              title="Alternar Keyframes (Stopwatch)"
+              onClick={() => send({ setTimeVarying: !param.isTimeVarying })}
+            >
+              <Clock size={11} />
+            </button>
+            <span className="ec-param-name" title={param.displayName}>
+              {param.displayName}
+            </span>
+            {param.kind !== 'opaque' && (
+              <button
+                type="button"
+                className="ec-reset-btn"
+                title="Resetar parâmetro"
+                onClick={() => send(resetSpec)}
+              >
+                <RotateCcw size={10} />
+              </button>
+            )}
+          </div>
+
+          <div className="ec-param-value-area">
+            {param.kind === 'number' && (
+              <div className="ec-slider-row">
+                <input
+                  type="range"
+                  min={sliderMin}
+                  max={sliderMax}
+                  step={bounds.step}
+                  value={numVal}
+                  onChange={(e) => send({ value: Number(e.target.value) })}
+                />
+                <input
+                  type="number"
+                  step={bounds.step}
+                  className="prop-input ec-num-input"
+                  value={Number(numVal.toFixed(2))}
+                  onChange={(e) => {
+                    const v = parseFloat(e.target.value);
+                    if (Number.isFinite(v)) send({ value: v });
+                  }}
+                />
+              </div>
+            )}
+
+            {param.kind === 'boolean' && (
+              <label className="toggle-label" style={{ paddingLeft: 18 }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(param.value)}
+                  onChange={(e) => send({ value: e.target.checked })}
+                />
+                <span style={{ fontSize: 11 }}>{param.value ? 'Ativado' : 'Desativado'}</span>
+              </label>
+            )}
+
+            {param.kind === 'color' && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 18 }}>
+                <input
+                  type="color"
+                  value={rgba255ToHex(param.colorValue)}
+                  onChange={(e) =>
+                    send({ colorValue: hexToRgba255(e.target.value, param.colorValue?.[0] ?? 255) })
+                  }
+                />
+                <span style={{ fontSize: 10, color: '#9b9ba5', fontVariantNumeric: 'tabular-nums' }}>
+                  {rgba255ToHex(param.colorValue).toUpperCase()}
+                </span>
+              </div>
+            )}
+
+            {param.kind === 'point2d' && Array.isArray(param.value) && (
+              <div className="ec-point-row">
+                <input
+                  type="number"
+                  step={0.01}
+                  className="prop-input ec-num-input"
+                  style={{ flex: 1 }}
+                  value={Number(param.value[0] ?? 0).toFixed(3)}
+                  onChange={(e) => {
+                    const x = parseFloat(e.target.value);
+                    if (Number.isFinite(x)) {
+                      send({ value: [x, Number((param.value as number[])[1] ?? 0)] });
+                    }
+                  }}
+                />
+                <input
+                  type="number"
+                  step={0.01}
+                  className="prop-input ec-num-input"
+                  style={{ flex: 1 }}
+                  value={Number(param.value[1] ?? 0).toFixed(3)}
+                  onChange={(e) => {
+                    const y = parseFloat(e.target.value);
+                    if (Number.isFinite(y)) {
+                      send({ value: [Number((param.value as number[])[0] ?? 0), y] });
+                    }
+                  }}
+                />
+                <span className="ec-point-px" title="Equivalente em pixels na sequência">
+                  {Math.round(Number(param.value[0] ?? 0) * seqWidth)}×
+                  {Math.round(Number(param.value[1] ?? 0) * seqHeight)}
+                </span>
+              </div>
+            )}
+
+            {param.kind === 'opaque' && (
+              <div style={{ fontSize: 10, color: '#6e6e78', paddingLeft: 18 }}>
+                Parâmetro customizado do plugin
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div
+          className="ec-param-timeline"
+          title={
+            kfs.length > 0
+              ? `${kfs.length} keyframe(s) — clique para ver/editar curva`
+              : 'Linha de keyframes do clipe'
+          }
+          onClick={() => {
+            if (hasCurveData) setCurveOpen((v) => !v);
+          }}
+        >
+          <div className="ec-track-line" />
+          <div className="ec-playhead-marker" style={{ left: `${playheadRatio * 100}%` }} />
+          {kfs.map((kf, idx) => (
+            <span
+              key={idx}
+              className={`ec-kf-diamond ${kf.interp !== 0 ? 'bezier' : ''}`}
+              style={{ left: `${Math.max(0, Math.min(1, kf.offsetRatio)) * 100}%` }}
+              title={`t=${kf.relSeconds.toFixed(2)}s`}
+            />
+          ))}
         </div>
       </div>
 
-      {param.kind === 'boolean' && (
-        <label className="toggle-label">
-          <input
-            type="checkbox"
-            checked={Boolean(param.value)}
-            onChange={(e) => send({ value: e.target.checked })}
-          />
-          <span>{param.value ? 'Ativado' : 'Desativado'}</span>
-        </label>
-      )}
-
-      {param.kind === 'color' && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <input
-            type="color"
-            value={rgba255ToHex(param.colorValue)}
-            onChange={(e) =>
-              send({ colorValue: hexToRgba255(e.target.value, param.colorValue?.[0] ?? 255) })
-            }
-          />
-          <span style={{ fontSize: 11, color: '#9b9ba5', fontVariantNumeric: 'tabular-nums' }}>
-            {rgba255ToHex(param.colorValue).toUpperCase()}
-          </span>
-        </div>
-      )}
-
-      {param.kind === 'point2d' && Array.isArray(param.value) && (
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-          <input
-            type="number"
-            step={0.01}
-            className="prop-input num-box"
-            style={{ width: '100%' }}
-            value={Number(param.value[0] ?? 0).toFixed(3)}
-            onChange={(e) => {
-              const x = parseFloat(e.target.value);
-              if (Number.isFinite(x)) {
-                send({ value: [x, Number((param.value as number[])[1] ?? 0)] });
-              }
-            }}
-          />
-          <input
-            type="number"
-            step={0.01}
-            className="prop-input num-box"
-            style={{ width: '100%' }}
-            value={Number(param.value[1] ?? 0).toFixed(3)}
-            onChange={(e) => {
-              const y = parseFloat(e.target.value);
-              if (Number.isFinite(y)) {
-                send({ value: [Number((param.value as number[])[0] ?? 0), y] });
-              }
-            }}
-          />
-        </div>
-      )}
-
-      {param.kind === 'number' && (
-        <input
-          type="number"
-          step={0.1}
-          className="prop-input num-box"
-          style={{ width: '100%' }}
-          value={Number.isFinite(Number(param.value)) ? Number(param.value) : 0}
-          onChange={(e) => {
-            const v = parseFloat(e.target.value);
-            if (Number.isFinite(v)) send({ value: v });
-          }}
+      {showCurveDrawer && hasCurveData && (
+        <EffectKeyframeCurveSvg
+          keyframes={kfs}
+          playheadRatio={playheadRatio}
+          onOpenCurves={onOpenCurves}
         />
-      )}
-
-      {param.kind === 'opaque' && (
-        <div style={{ fontSize: 10, color: '#6e6e78' }}>
-          Parâmetro/UI customizada do plugin (ajuste no Effect Controls nativo se necessário).
-        </div>
       )}
     </div>
   );

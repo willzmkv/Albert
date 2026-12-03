@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import JSZip from 'jszip';
 import { PreviewGenerator } from '../src/node/previewGenerator';
 import type { AssetItem } from '../src/shared/types';
 
@@ -104,5 +106,75 @@ describe('PreviewGenerator', () => {
       expect(res.previewWebpPath).toBeTruthy();
       expect(fs.existsSync(res.previewWebpPath!)).toBe(true);
     }
+
+    const blackSample =
+      'G:\\(a)Premiere - MOGRT - Organizados (06-04)\\MOGRT\\3D Text Animation\\Text Animation 01.mogrt';
+    if (fs.existsSync(blackSample)) {
+      const stat = fs.statSync(blackSample);
+      const item: AssetItem = {
+        id: 'mog-black',
+        name: 'Text Animation 01',
+        fileName: 'Text Animation 01.mogrt',
+        ext: '.mogrt',
+        kind: 'mogrt',
+        path: blackSample,
+        rootId: 'g-mogrts',
+        folderPath: path.dirname(blackSample),
+        relativeFolder: '3D Text Animation',
+        sizeBytes: stat.size,
+        mtimeMs: stat.mtimeMs,
+      };
+      const res = await gen.generatePreview(item);
+      expect(res.posterPath).toBeNull();
+    }
   }, 30000);
+
+  it('rejects all-black embedded MOGRT thumb.png and promotes non-blank captured posters', async () => {
+    const ffmpegBin = path.join(
+      process.env.LOCALAPPDATA || '',
+      'Microsoft',
+      'WinGet',
+      'Links',
+      'ffmpeg.exe',
+    );
+    if (!fs.existsSync(ffmpegBin)) return;
+
+    const libDir = path.join(tmpDir, 'mogrt-lib');
+    fs.mkdirSync(libDir, { recursive: true });
+    const blackPngPath = path.join(tmpDir, 'black.png');
+    const brightPngPath = path.join(tmpDir, 'bright.png');
+    execFileSync(ffmpegBin, ['-y', '-f', 'lavfi', '-i', 'color=c=black:s=64x36:d=1', '-frames:v', '1', blackPngPath]);
+    execFileSync(ffmpegBin, ['-y', '-f', 'lavfi', '-i', 'color=c=#3d8bff:s=64x36:d=1', '-frames:v', '1', brightPngPath]);
+
+    const zip = new JSZip();
+    zip.file('definition.json', JSON.stringify({ capsuleID: 'blank-id', clientControls: [] }));
+    zip.file('thumb.png', fs.readFileSync(blackPngPath));
+    const mogrtPath = path.join(libDir, 'BlankIntro.mogrt');
+    fs.writeFileSync(mogrtPath, await zip.generateAsync({ type: 'nodebuffer' }));
+
+    const item: AssetItem = {
+      id: 'mog-blank-test',
+      name: 'BlankIntro',
+      fileName: 'BlankIntro.mogrt',
+      ext: '.mogrt',
+      kind: 'mogrt',
+      path: mogrtPath,
+      rootId: 'lib',
+      folderPath: libDir,
+      relativeFolder: '',
+      sizeBytes: fs.statSync(mogrtPath).size,
+      mtimeMs: 1000,
+    };
+
+    const gen = new PreviewGenerator({ cacheDir: path.join(tmpDir, 'cache'), ffmpegPath: ffmpegBin });
+    const blankRes = await gen.generatePreview(item);
+    expect(blankRes.posterPath).toBeNull();
+
+    // Reject black captured frame, then accept bright captured frame
+    expect(await gen.finalizeCapturedMogrtPoster(item, blackPngPath)).toBeNull();
+    const captured = await gen.finalizeCapturedMogrtPoster(item, brightPngPath);
+    expect(captured?.posterPath).toBeTruthy();
+    expect(fs.existsSync(captured!.posterPath!)).toBe(true);
+    expect(gen.getCachedPreview(item)?.posterPath).toBe(captured!.posterPath);
+  }, 20000);
 });

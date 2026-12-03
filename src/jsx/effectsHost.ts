@@ -265,7 +265,60 @@ function resolveSequenceFpsForEffects(seq: any): number {
   return 30;
 }
 
-function readParamSnapshot(prop: any, paramIndex: number): Record<string, unknown> {
+function readPropKeyframesSafe(
+  prop: any,
+  kind: string,
+  fallbackValue: unknown,
+  clipStartTicks: number,
+  clipSpan: number,
+): Array<Record<string, unknown>> {
+  var kfsOut: Array<Record<string, unknown>> = [];
+  if (!prop || !prop.getKeys) return kfsOut;
+  try {
+    var keys = prop.getKeys() || [];
+    for (var k = 0; k < keys.length; k++) {
+      var kt = keys[k];
+      var kTicks = Number(kt.ticks);
+      var kVal: unknown = fallbackValue;
+      try {
+        if (kind === 'color' && prop.getColorValueAtKey) {
+          kVal = prop.getColorValueAtKey(kt);
+        } else if (prop.getValueAtKey) {
+          kVal = prop.getValueAtKey(kt);
+        }
+      } catch (eKv) {}
+      if (isArrayLike(kVal)) {
+        var arr: number[] = [];
+        for (var idx = 0; idx < (kVal as any[]).length; idx++) {
+          arr.push(Number((kVal as any[])[idx]));
+        }
+        kVal = arr;
+      }
+      var ratio = clipSpan > 0 ? Math.max(0, Math.min(1, (kTicks - clipStartTicks) / clipSpan)) : 0;
+      var relSec = (kTicks - clipStartTicks) / EFFECT_TICKS_PER_SEC;
+      var interp = 0;
+      try {
+        if (prop.getInterpolationTypeAtKey) interp = Number(prop.getInterpolationTypeAtKey(kt));
+      } catch (e) {}
+      kfsOut.push({
+        ticks: String(kt.ticks || Math.round(kTicks)),
+        offsetRatio: ratio,
+        relSeconds: relSec,
+        value: kVal,
+        interp: interp,
+      });
+    }
+  } catch (e) {}
+  return kfsOut;
+}
+
+function readParamSnapshot(
+  prop: any,
+  paramIndex: number,
+  clipStartTicks = 0,
+  clipSpan = 0,
+  includeKeyframes = false,
+): Record<string, unknown> {
   var displayName = String(prop.displayName || 'Param ' + (paramIndex + 1));
   var colorVal = tryReadColor(prop);
   var rawVal: unknown = null;
@@ -294,13 +347,34 @@ function readParamSnapshot(prop: any, paramIndex: number): Record<string, unknow
 
   var isTV = false;
   var keyCount = 0;
+  var keyframes: Array<Record<string, unknown>> | undefined = undefined;
   try {
     isTV = prop.isTimeVarying ? Boolean(prop.isTimeVarying()) : false;
     if (isTV && prop.getKeys) {
-      var ks = prop.getKeys();
-      keyCount = ks ? ks.length : 0;
+      if (includeKeyframes) {
+        keyframes = readPropKeyframesSafe(prop, kind, rawVal, clipStartTicks, clipSpan);
+        keyCount = keyframes.length;
+      } else {
+        var ks = prop.getKeys();
+        keyCount = ks ? ks.length : 0;
+      }
     }
   } catch (e) {}
+
+  var minVal: number | undefined = undefined;
+  var maxVal: number | undefined = undefined;
+  try {
+    if (kind === 'number') {
+      if (typeof prop.getMinValue === 'function') {
+        var mn = Number(prop.getMinValue());
+        if (isFinite(mn)) minVal = mn;
+      }
+      if (typeof prop.getMaxValue === 'function') {
+        var mx = Number(prop.getMaxValue());
+        if (isFinite(mx)) maxVal = mx;
+      }
+    }
+  } catch (eB) {}
 
   return {
     paramIndex: paramIndex,
@@ -310,6 +384,9 @@ function readParamSnapshot(prop: any, paramIndex: number): Record<string, unknow
     colorValue: colorVal || undefined,
     isTimeVarying: isTV,
     keyCount: keyCount,
+    minValue: minVal,
+    maxValue: maxVal,
+    keyframes: keyframes,
   };
 }
 
@@ -384,10 +461,21 @@ export function getClipEffectsStateAction(): Record<string, unknown> {
   }
 
   var clip = match.clip;
+  var clipStartTicks = clip.start ? Number(clip.start.ticks) : 0;
+  var clipEndTicks = clip.end ? Number(clip.end.ticks) : clipStartTicks;
+  var clipSpan = clipEndTicks - clipStartTicks;
   var durationSeconds = 0;
   try {
     durationSeconds = Number(clip.end.seconds) - Number(clip.start.seconds);
   } catch (e) {}
+
+  var playheadRatio = 0;
+  try {
+    var pos = seq.getPlayerPosition ? seq.getPlayerPosition() : null;
+    if (pos && pos.ticks != null && clipSpan > 0) {
+      playheadRatio = Math.max(0, Math.min(1, (Number(pos.ticks) - clipStartTicks) / clipSpan));
+    }
+  } catch (ePos) {}
 
   var components: Array<Record<string, unknown>> = [];
   for (var c = 0; c < clip.components.numItems; c++) {
@@ -398,7 +486,7 @@ export function getClipEffectsStateAction(): Record<string, unknown> {
 
     if (comp.properties) {
       for (var p = 0; p < comp.properties.numItems; p++) {
-        propsOut.push(readParamSnapshot(comp.properties[p], p));
+        propsOut.push(readParamSnapshot(comp.properties[p], p, clipStartTicks, clipSpan, true));
       }
     }
 
@@ -419,6 +507,9 @@ export function getClipEffectsStateAction(): Record<string, unknown> {
     mediaType: match.trackType,
     durationSeconds: durationSeconds > 0 ? durationSeconds : 0,
     fps: fps,
+    playheadRatio: playheadRatio,
+    sequenceWidth: Number(seq.frameSizeHorizontal || 1920),
+    sequenceHeight: Number(seq.frameSizeVertical || 1080),
     components: components,
   };
 }
@@ -616,6 +707,87 @@ export function setClipEffectParamAction(opts: {
   return { ok: true };
 }
 
+export function removeClipEffectAction(opts: {
+  clipNodeId?: string;
+  componentIndex: number;
+}): { ok: boolean; removedName: string } {
+  ensureQeReady();
+  var seq = app.project ? app.project.activeSequence : null;
+  var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
+  if (!seq) throw new Error('Nenhuma sequência ativa.');
+
+  var match = findDomClipWithTrack(seq, opts.clipNodeId);
+  if (!match || !match.clip || !match.clip.components) {
+    throw new Error('Clipe não encontrado.');
+  }
+
+  var comp = match.clip.components[opts.componentIndex];
+  if (!comp) throw new Error('Componente não encontrado no clipe.');
+  var compMatch = String(comp.matchName || '');
+  var compDisp = String(comp.displayName || compMatch || 'Effect');
+  if (isIntrinsicEffectMatchName(compMatch)) {
+    throw new Error('Efeitos nativos do clipe (' + compDisp + ') não podem ser removidos.');
+  }
+
+  var nth = 0;
+  for (var i = 0; i < opts.componentIndex; i++) {
+    if (componentMatchesSpec(match.clip.components[i], compMatch, compDisp)) {
+      nth++;
+    }
+  }
+
+  var removed = false;
+  if (qeSeq) {
+    var qeItem = findMatchingQeClip(qeSeq, match.clip, match.trackType, match.trackIndex);
+    if (qeItem) {
+      var qCount = typeof qeItem.numComponents === 'number' ? qeItem.numComponents : 0;
+      var seenQe = 0;
+      for (var q = 0; q < qCount; q++) {
+        var qComp = qeItem.getComponentAt ? qeItem.getComponentAt(q) : null;
+        if (!qComp) continue;
+        var qMatch = String(qComp.matchName || '');
+        var qName = String(qComp.name || qComp.displayName || '');
+        var matchesComp = false;
+        if (compMatch && qMatch && qMatch === compMatch) {
+          matchesComp = true;
+        } else if (compDisp && (qName === compDisp || qMatch === compDisp)) {
+          matchesComp = true;
+        }
+        if (!matchesComp && compMatch && MATCHNAME_ALIASES[compMatch]) {
+          var als = MATCHNAME_ALIASES[compMatch];
+          for (var aIdx = 0; aIdx < als.length; aIdx++) {
+            if (als[aIdx] === qName || als[aIdx] === qMatch) {
+              matchesComp = true;
+              break;
+            }
+          }
+        }
+        if (matchesComp) {
+          if (seenQe === nth) {
+            if (typeof qComp.remove === 'function') {
+              qComp.remove();
+              removed = true;
+            }
+            break;
+          }
+          seenQe++;
+        }
+      }
+    }
+  }
+
+  if (!removed && typeof comp.remove === 'function') {
+    comp.remove();
+    removed = true;
+  }
+
+  if (!removed) {
+    throw new Error('Premiere Pro não permitiu remover "' + compDisp + '" via QE/DOM.');
+  }
+
+  return { ok: true, removedName: compDisp };
+}
+
 export function captureClipEffectsPresetAction(opts: {
   clipNodeId?: string;
   componentIndices: number[];
@@ -647,44 +819,7 @@ export function captureClipEffectsPresetAction(opts: {
 
     if (comp.properties) {
       for (var p = 0; p < comp.properties.numItems; p++) {
-        var prop = comp.properties[p];
-        var snap = readParamSnapshot(prop, p);
-        if (snap.isTimeVarying && prop.getKeys) {
-          var kfsOut: Array<Record<string, unknown>> = [];
-          try {
-            var keys = prop.getKeys() || [];
-            for (var k = 0; k < keys.length; k++) {
-              var kt = keys[k];
-              var kTicks = Number(kt.ticks);
-              var kVal: unknown = snap.value;
-              if (snap.kind === 'color' && prop.getColorValueAtKey) {
-                kVal = prop.getColorValueAtKey(kt);
-              } else if (prop.getValueAtKey) {
-                kVal = prop.getValueAtKey(kt);
-              }
-              if (isArrayLike(kVal)) {
-                var arr: number[] = [];
-                for (var idx = 0; idx < (kVal as any[]).length; idx++) {
-                  arr.push(Number((kVal as any[])[idx]));
-                }
-                kVal = arr;
-              }
-              var ratio = clipSpan > 0 ? Math.max(0, Math.min(1, (kTicks - clipStartTicks) / clipSpan)) : 0;
-              var relSec = (kTicks - clipStartTicks) / EFFECT_TICKS_PER_SEC;
-              var interp = 0;
-              try {
-                if (prop.getInterpolationTypeAtKey) interp = Number(prop.getInterpolationTypeAtKey(kt));
-              } catch (e) {}
-              kfsOut.push({
-                offsetRatio: ratio,
-                relSeconds: relSec,
-                value: kVal,
-                interp: interp,
-              });
-            }
-          } catch (e) {}
-          snap.keyframes = kfsOut;
-        }
+        var snap = readParamSnapshot(comp.properties[p], p, clipStartTicks, clipSpan, true);
         paramsOut.push(snap);
       }
     }
@@ -836,7 +971,7 @@ export function applyEffectStackPresetAction(opts: {
         }
 
         // Refresh DOM reference after QE mutation
-        var refreshed = findDomClipWithTrack(seq, String(domClip.nodeId || ''));
+        var refreshed = findDomClipWithTrack(seq, String(domClip.nodeId || ''), domClip);
         if (refreshed && refreshed.clip) {
           domClip = refreshed.clip;
         }

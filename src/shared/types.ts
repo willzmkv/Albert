@@ -120,6 +120,7 @@ export interface MogrtDefinition {
 }
 
 export interface PreviewAssets {
+  schemaVersion?: number;
   posterPath: string | null;
   previewVideoPath: string | null;
   previewWebpPath: string | null;
@@ -313,6 +314,7 @@ export interface InstalledEffectsCatalog {
 export type ClipEffectParamKind = 'number' | 'boolean' | 'color' | 'point2d' | 'opaque';
 
 export interface ClipEffectKeyframeSpec {
+  ticks?: string;
   offsetRatio: number;
   relSeconds: number;
   value: unknown;
@@ -348,6 +350,9 @@ export interface ClipEffectsSelectionState {
   mediaType: 'video' | 'audio' | null;
   durationSeconds: number;
   fps: number;
+  playheadRatio?: number;
+  sequenceWidth?: number;
+  sequenceHeight?: number;
   components: ClipEffectComponentInfo[];
 }
 

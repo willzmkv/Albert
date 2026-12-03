@@ -47,7 +47,7 @@ export function filePathToUrl(filePath: string): string {
   return encodeURI(`file://${normalized}`).replace(/#/g, '%23');
 }
 
-const EXPECTED_HOST_VERSION = '2026-12-03-v10';
+const EXPECTED_HOST_VERSION = '2026-12-03-v11';
 let jsxReloadPromise: Promise<string | null> | null = null;
 let hostInitPromise: Promise<void> | null = null;
 
@@ -289,11 +289,22 @@ export const hostApi = {
     callJsx<{ ok: boolean }>('applyPreset', payload),
   applyPalette: (payload: { colors: number[][] }) => callJsx<{ ok: boolean }>('applyPalette', payload),
   insertMogrt: (payload: InsertMogrtPayload & { durationSeconds?: number }) =>
-    callJsx<{ ok: boolean }>('insertMogrt', payload),
+    callJsx<{ ok: boolean; clipNodeId: string | null }>('insertMogrt', payload),
   replaceMogrt: (payload: InsertMogrtPayload) => callJsx<{ ok: boolean }>('replaceMogrt', payload),
   insertMedia: (payload: InsertMediaPayload) => callJsx<{ ok: boolean }>('insertMedia', payload),
   dropBricks: (payload: { mogrtPath: string; withAudio: boolean }) =>
-    callJsx<{ ok: boolean }>('dropBricks', payload),
+    callJsx<{ ok: boolean; clipNodeId?: string | null }>('dropBricks', payload),
+  captureClipPreviewFrame: (payload: {
+    clipNodeId?: string;
+    outputPath: string;
+    sampleRatio?: number;
+  }) => callJsx<{ ok: boolean; outputPath: string }>('captureClipPreviewFrame', payload),
+  captureMogrtPreview: (payload: {
+    mogrtPath: string;
+    outputPath: string;
+    durationSeconds?: number;
+    sampleRatio?: number;
+  }) => callJsx<{ ok: boolean; outputPath: string }>('captureMogrtPreview', payload),
   undo: () => callJsx<{ ok: boolean }>('undo'),
   redo: () => callJsx<{ ok: boolean }>('redo'),
   getAnimatedProperties: () => callJsx<AnimatedPropertiesState>('getAnimatedProperties'),
@@ -340,6 +351,8 @@ export const hostApi = {
     colorValue?: number[];
     setTimeVarying?: boolean;
   }) => callJsx<{ ok: boolean }>('setClipEffectParam', payload),
+  removeClipEffect: (payload: { clipNodeId?: string; componentIndex: number }) =>
+    callJsx<{ ok: boolean; removedName: string }>('removeClipEffect', payload),
   captureClipEffectsPreset: (payload: { clipNodeId?: string; componentIndices: number[] }) =>
     callJsx<{ components: EffectPresetComponentSnapshot[] }>('captureClipEffectsPreset', payload),
   applyEffectStackPreset: (payload: { components: EffectStackPreset['components'] }) =>

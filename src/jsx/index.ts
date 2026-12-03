@@ -1,5 +1,7 @@
 import { jsonParse, jsonStringify } from './jsonPolyfill';
 import {
+  captureClipPreviewFrameAction,
+  captureMogrtPreviewAction,
   dropBricksMogrtAction,
   insertMediaAction,
   insertMogrtAction,
@@ -23,6 +25,7 @@ import {
   captureClipEffectsPresetAction,
   getClipEffectsStateAction,
   getInstalledEffectsAction,
+  removeClipEffectAction,
   setClipEffectParamAction,
 } from './effectsHost';
 
@@ -81,7 +84,7 @@ function onProjectChanged(): void {
   }
 }
 
-var ALBERT_HOST_VERSION = '2026-12-03-v10';
+var ALBERT_HOST_VERSION = '2026-12-03-v11';
 
 function enableQeIfPresent(): void {
   try {
@@ -132,6 +135,12 @@ $.albert = {
   }),
   dropBricks: wrapCall(function (opts) {
     return dropBricksMogrtAction(opts);
+  }),
+  captureClipPreviewFrame: wrapCall(function (opts) {
+    return captureClipPreviewFrameAction(opts);
+  }),
+  captureMogrtPreview: wrapCall(function (opts) {
+    return captureMogrtPreviewAction(opts);
   }),
   undo: wrapCall(function () {
     enableQeIfPresent();
@@ -193,6 +202,9 @@ $.albert = {
   }),
   setClipEffectParam: wrapCall(function (opts) {
     return setClipEffectParamAction(opts);
+  }),
+  removeClipEffect: wrapCall(function (opts) {
+    return removeClipEffectAction(opts);
   }),
   captureClipEffectsPreset: wrapCall(function (opts) {
     return captureClipEffectsPresetAction(opts);

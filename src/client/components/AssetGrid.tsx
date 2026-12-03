@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Film, Image as ImageIcon, Layers, Music, Plus, Replace, Star } from 'lucide-react';
+import { Camera, Film, Image as ImageIcon, Layers, Music, Plus, Replace, Star } from 'lucide-react';
 import type { AssetItem, MediaKind } from '../../shared/types';
 import { filePathToUrl } from '../cepBridge';
 import { useAlbertStore } from '../state/useAlbertStore';
@@ -19,6 +19,9 @@ const AssetCard: React.FC<{ item: AssetItem }> = React.memo(({ item }) => {
   const isFav = useAlbertStore((s) => s.favorites.has(item.id));
   const toggleFavorite = useAlbertStore((s) => s.toggleFavorite);
   const requestPreview = useAlbertStore((s) => s.requestPreview);
+  const captureMogrtCardPreview = useAlbertStore((s) => s.captureMogrtCardPreview);
+  const isCapturingPreview = useAlbertStore((s) => Boolean(s.capturingPreviewIds[item.id]));
+  const inPremiere = useAlbertStore((s) => s.inPremiere);
   const insertAsset = useAlbertStore((s) => s.insertAsset);
   const prepareBricksDrag = useAlbertStore((s) => s.prepareBricksDrag);
   const finishBricksDrop = useAlbertStore((s) => s.finishBricksDrop);
@@ -134,7 +137,25 @@ const AssetCard: React.FC<{ item: AssetItem }> = React.memo(({ item }) => {
         ) : item.kind === 'image' ? (
           <img src={filePathToUrl(item.path)} alt={item.name} loading="lazy" />
         ) : item.kind === 'mogrt' ? (
-          <Layers size={24} color="#6e6e78" />
+          <div className="mogrt-empty-preview">
+            <Layers size={22} color="#8b8b96" />
+            <span>Sem preview</span>
+            {inPremiere && (
+              <button
+                type="button"
+                className="mogrt-capture-btn"
+                disabled={isCapturingPreview}
+                title="Gerar preview real via Premiere Pro"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void captureMogrtCardPreview(item);
+                }}
+              >
+                <Camera size={10} />
+                <span>{isCapturingPreview ? 'Gerando...' : 'Gerar preview'}</span>
+              </button>
+            )}
+          </div>
         ) : item.kind === 'video' ? (
           <Film size={24} color="#6e6e78" />
         ) : (

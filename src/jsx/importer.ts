@@ -5,6 +5,8 @@ declare var app: any;
 declare var qe: any;
 declare var Time: any;
 declare var ProjectItemType: any;
+declare var Folder: any;
+declare var File: any;
 
 function makeTimeSeconds(seconds: number): any {
   var t = new Time();
@@ -351,13 +353,13 @@ function findBricksClips(seq: any): Array<{ clip: any; trackIndex: number; start
 export function dropBricksMogrtAction(opts: {
   mogrtPath: string;
   withAudio?: boolean;
-}): { ok: boolean } {
+}): { ok: boolean; clipNodeId?: string | null } {
   var seq = app.project ? app.project.activeSequence : null;
-  if (!seq) return { ok: false };
+  if (!seq) return { ok: false, clipNodeId: null };
 
   var hits = findBricksClips(seq);
   if (hits.length === 0) {
-    return { ok: false };
+    return { ok: false, clipNodeId: null };
   }
 
   var foundStartTicks: string = hits[0].startTicks;
@@ -422,5 +424,133 @@ export function dropBricksMogrtAction(opts: {
   try {
     seq.setSelection([clip]);
   } catch (eSel) {}
-  return { ok: true };
+  return { ok: true, clipNodeId: clip.nodeId || null };
+}
+
+function findTimelineClipForPreview(seq: any, clipNodeId?: string): any {
+  if (!seq) return null;
+  if (clipNodeId && seq.videoTracks) {
+    for (var v = 0; v < seq.videoTracks.numTracks; v++) {
+      var tr = seq.videoTracks[v];
+      for (var c = 0; c < tr.clips.numItems; c++) {
+        if (String(tr.clips[c].nodeId || '') === clipNodeId) return tr.clips[c];
+      }
+    }
+  }
+  var sel = seq.getSelection ? seq.getSelection() || [] : [];
+  for (var i = 0; i < sel.length; i++) {
+    if (String(sel[i].mediaType || '').toLowerCase() !== 'audio') return sel[i];
+  }
+  return sel.length > 0 ? sel[0] : null;
+}
+
+function ensureFolderChain(targetFilePath: string): void {
+  try {
+    var f = new File(targetFilePath);
+    if (f && f.parent && !f.parent.exists) {
+      f.parent.create();
+    }
+  } catch (e) {}
+}
+
+function exportSequenceFrameAtTicks(seq: any, targetTicksStr: string, outputPath: string): boolean {
+  enableQeSafe();
+  var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
+  if (!qeSeq || typeof qeSeq.exportFramePNG !== 'function') return false;
+
+  var savedPos = seq.getPlayerPosition ? seq.getPlayerPosition() : null;
+  ensureFolderChain(outputPath);
+  var exported = false;
+  try {
+    if (seq.setPlayerPosition) {
+      seq.setPlayerPosition(targetTicksStr);
+    }
+    var freshQeSeq = qe.project.getActiveSequence();
+    var tc = freshQeSeq && freshQeSeq.CTI ? freshQeSeq.CTI.timecode : null;
+    if (tc) {
+      var res = freshQeSeq.exportFramePNG(tc, outputPath);
+      exported = res !== false;
+    }
+  } catch (eExp) {
+    exported = false;
+  }
+  try {
+    if (savedPos && savedPos.ticks != null && seq.setPlayerPosition) {
+      seq.setPlayerPosition(String(savedPos.ticks));
+    }
+  } catch (eRestore) {}
+  return exported;
+}
+
+export function captureClipPreviewFrameAction(opts: {
+  clipNodeId?: string;
+  outputPath: string;
+  sampleRatio?: number;
+}): { ok: boolean; outputPath: string } {
+  var seq = app.project ? app.project.activeSequence : null;
+  if (!seq) return { ok: false, outputPath: opts.outputPath };
+  var clip = findTimelineClipForPreview(seq, opts.clipNodeId);
+  if (!clip) return { ok: false, outputPath: opts.outputPath };
+
+  var startSec = clip.start ? Number(clip.start.seconds) || 0 : 0;
+  var endSec = clip.end ? Number(clip.end.seconds) || startSec + 1 : startSec + 1;
+  var ratio = opts.sampleRatio != null ? opts.sampleRatio : 0.45;
+  if (ratio < 0.05) ratio = 0.05;
+  if (ratio > 0.9) ratio = 0.9;
+  var targetSec = startSec + Math.max(0.05, (endSec - startSec) * ratio);
+  var tObj = makeTimeSeconds(targetSec);
+  var ok = exportSequenceFrameAtTicks(seq, String(tObj.ticks), opts.outputPath);
+  return { ok: ok, outputPath: opts.outputPath };
+}
+
+export function captureMogrtPreviewAction(opts: {
+  mogrtPath: string;
+  outputPath: string;
+  durationSeconds?: number;
+  sampleRatio?: number;
+}): { ok: boolean; outputPath: string } {
+  var seq = app.project ? app.project.activeSequence : null;
+  if (!seq) throw new Error('Nenhuma sequência aberta para capturar preview.');
+
+  var dur = opts.durationSeconds && opts.durationSeconds > 0 ? opts.durationSeconds : 4;
+  var endSec = 0;
+  try {
+    endSec = seq.end ? Number(seq.end) / 254016000000 : 0;
+  } catch (e) {}
+  if (!isFinite(endSec) || endSec < 0) endSec = 0;
+  var insertSec = endSec + 1;
+  var startTime = makeTimeSeconds(insertSec);
+
+  var vIntervals = collectTrackIntervals(seq.videoTracks);
+  var free = findFreeTracks(vIntervals, [], insertSec, dur, true, false);
+  if (free.neededVideoTracks > 0) {
+    ensureTracks(seq, free.neededVideoTracks, 0);
+  }
+
+  var tempAIdx = seq.audioTracks.numTracks;
+  ensureTracks(seq, 0, 1);
+  var tempClip: any = null;
+  try {
+    tempClip = seq.importMGT(opts.mogrtPath, startTime.ticks, free.videoTrackIndex, tempAIdx);
+  } catch (eImp) {
+    removeTempAudioTrackSafe(tempAIdx);
+    throw eImp;
+  }
+  removeTempAudioTrackSafe(tempAIdx);
+
+  if (!tempClip) {
+    throw new Error('Falha ao importar MOGRT temporariamente para preview.');
+  }
+
+  var cStartSec = tempClip.start ? Number(tempClip.start.seconds) || insertSec : insertSec;
+  var cEndSec = tempClip.end ? Number(tempClip.end.seconds) || cStartSec + dur : cStartSec + dur;
+  var ratio = opts.sampleRatio != null ? opts.sampleRatio : 0.45;
+  var targetTime = makeTimeSeconds(cStartSec + Math.max(0.05, (cEndSec - cStartSec) * ratio));
+
+  var ok = exportSequenceFrameAtTicks(seq, String(targetTime.ticks), opts.outputPath);
+  try {
+    if (tempClip.remove) tempClip.remove(false, false);
+  } catch (eRm) {}
+
+  return { ok: ok, outputPath: opts.outputPath };
 }

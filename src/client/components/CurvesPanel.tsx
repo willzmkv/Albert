@@ -31,13 +31,13 @@ export const CurvesPanel: React.FC = () => {
   const curveBackups = useAlbertStore((s) => s.curveBackups);
   const curveStatusReadout = useAlbertStore((s) => s.curveStatusReadout);
   const refreshAnimatedProperties = useAlbertStore((s) => s.refreshAnimatedProperties);
-  const applyCurveToProperty = useAlbertStore((s) => s.applyCurveToProperty);
-  const resetCurveProperty = useAlbertStore((s) => s.resetCurveProperty);
+  const applyCurveToProperties = useAlbertStore((s) => s.applyCurveToProperties);
+  const resetCurveProperties = useAlbertStore((s) => s.resetCurveProperties);
   const undo = useAlbertStore((s) => s.undo);
 
   const [curve, setCurve] = useState<CurveTuple>(CURVE_PRESETS.easeInOut.curve);
   const [samples, setSamples] = useState<number>(24);
-  const [selectedPropKey, setSelectedPropKey] = useState<string>('');
+  const [selectedPropKeys, setSelectedPropKeys] = useState<string[]>([]);
   const [segmentIndex, setSegmentIndex] = useState<number | null>(null);
   const [applying, setApplying] = useState<boolean>(false);
   const [showHelp, setShowHelp] = useState<boolean>(false);
@@ -84,27 +84,26 @@ export const CurvesPanel: React.FC = () => {
 
   useEffect(() => {
     if (properties.length === 0) {
-      setSelectedPropKey('');
+      setSelectedPropKeys([]);
       setSegmentIndex(null);
       return;
     }
-    const exists = properties.some(
-      (p) => `${p.componentIndex}:${p.paramIndex}` === selectedPropKey,
-    );
-    if (!exists) {
+    const validSet = new Set(properties.map((p) => `${p.componentIndex}:${p.paramIndex}`));
+    setSelectedPropKeys((prev) => {
+      const kept = prev.filter((k) => validSet.has(k));
+      if (kept.length > 0) return kept;
       const first = properties[0];
-      setSelectedPropKey(`${first.componentIndex}:${first.paramIndex}`);
-      setSegmentIndex(null);
-    }
-  }, [properties, selectedPropKey]);
+      return [`${first.componentIndex}:${first.paramIndex}`];
+    });
+  }, [properties]);
 
-  const activeProp = useMemo(
-    () =>
-      properties.find((p) => `${p.componentIndex}:${p.paramIndex}` === selectedPropKey) ??
-      properties[0] ??
-      null,
-    [properties, selectedPropKey],
-  );
+  const selectedProps = useMemo(() => {
+    const keySet = new Set(selectedPropKeys);
+    const list = properties.filter((p) => keySet.has(`${p.componentIndex}:${p.paramIndex}`));
+    return list;
+  }, [properties, selectedPropKeys]);
+
+  const activeProp = selectedProps[0] ?? null;
 
   useEffect(() => {
     if (!activeProp) {
@@ -220,11 +219,13 @@ export const CurvesPanel: React.FC = () => {
     return () => cancelAnimationFrame(rafId);
   }, [scales]);
 
-  const activeBackupKey =
-    animatedPropsState?.clipNodeId && activeProp
-      ? `${animatedPropsState.clipNodeId}:${activeProp.componentIndex}:${activeProp.paramIndex}`
-      : null;
-  const hasBackup = Boolean(activeBackupKey && curveBackups[activeBackupKey]);
+  const selectedBackupTargets = useMemo(() => {
+    if (!animatedPropsState?.clipNodeId) return [];
+    return selectedProps.filter(
+      (p) => Boolean(curveBackups[`${animatedPropsState.clipNodeId}:${p.componentIndex}:${p.paramIndex}`]),
+    );
+  }, [animatedPropsState?.clipNodeId, selectedProps, curveBackups]);
+  const hasBackup = selectedBackupTargets.length > 0;
 
   const activePresetId = useMemo(() => {
     for (const preset of Object.values(CURVE_PRESETS)) {
@@ -244,12 +245,14 @@ export const CurvesPanel: React.FC = () => {
   };
 
   const handleApply = async () => {
-    if (!activeProp || applying) return;
+    if (selectedProps.length === 0 || applying) return;
     setApplying(true);
     try {
-      await applyCurveToProperty({
-        componentIndex: activeProp.componentIndex,
-        paramIndex: activeProp.paramIndex,
+      await applyCurveToProperties({
+        targets: selectedProps.map((p) => ({
+          componentIndex: p.componentIndex,
+          paramIndex: p.paramIndex,
+        })),
         segmentIndex,
         curve,
         samples,
@@ -260,10 +263,15 @@ export const CurvesPanel: React.FC = () => {
   };
 
   const handleReset = async () => {
-    if (!activeProp || !hasBackup || applying) return;
+    if (selectedBackupTargets.length === 0 || applying) return;
     setApplying(true);
     try {
-      await resetCurveProperty(activeProp.componentIndex, activeProp.paramIndex);
+      await resetCurveProperties(
+        selectedBackupTargets.map((p) => ({
+          componentIndex: p.componentIndex,
+          paramIndex: p.paramIndex,
+        })),
+      );
     } finally {
       setApplying(false);
     }
@@ -528,19 +536,21 @@ export const CurvesPanel: React.FC = () => {
           </div>
         ) : (
           <div className="curves-min-controls">
-            {/* Quick clickable property chips (Position, Scale, Opacity...) */}
+            {/* Multi-select property chips (Position, Scale, Opacity...) */}
             <div className="curves-min-presets">
               {properties.map((p) => {
                 const key = `${p.componentIndex}:${p.paramIndex}`;
-                const active = activeProp && `${activeProp.componentIndex}:${activeProp.paramIndex}` === key;
+                const active = selectedPropKeys.includes(key);
                 return (
                   <button
                     key={key}
                     type="button"
                     className={`chip-btn ${active ? 'active' : ''}`}
-                    title={`${p.componentName} > ${p.displayName} (${p.keyCount} keys)`}
+                    title={`${p.componentName} > ${p.displayName} (${p.keyCount} keys) — clique para marcar/desmarcar`}
                     onClick={() => {
-                      setSelectedPropKey(key);
+                      setSelectedPropKeys((prev) =>
+                        prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
+                      );
                       setSegmentIndex(null);
                     }}
                   >
@@ -548,6 +558,22 @@ export const CurvesPanel: React.FC = () => {
                   </button>
                 );
               })}
+              {properties.length >= 2 && (
+                <button
+                  type="button"
+                  className={`chip-btn ${selectedProps.length === properties.length ? 'active' : ''}`}
+                  title="Selecionar todas as propriedades animadas"
+                  onClick={() => {
+                    const allKeys = properties.map((p) => `${p.componentIndex}:${p.paramIndex}`);
+                    setSelectedPropKeys(
+                      selectedProps.length === properties.length ? [allKeys[0]] : allKeys,
+                    );
+                    setSegmentIndex(null);
+                  }}
+                >
+                  Todas
+                </button>
+              )}
             </div>
 
             <select
@@ -571,17 +597,23 @@ export const CurvesPanel: React.FC = () => {
               <button
                 type="button"
                 className="curves-apply-btn"
-                disabled={!activeProp || applying}
+                disabled={selectedProps.length === 0 || applying}
                 onClick={() => void handleApply()}
               >
                 <Sparkles size={13} />
-                <span>{applying ? 'Baking...' : 'Apply'}</span>
+                <span>
+                  {applying
+                    ? 'Baking...'
+                    : selectedProps.length > 1
+                      ? `Apply (${selectedProps.length})`
+                      : 'Apply'}
+                </span>
               </button>
               <button
                 type="button"
                 className="icon-btn"
                 disabled={!hasBackup || applying}
-                title="Restaurar keyframes originais neste segmento"
+                title="Restaurar keyframes originais das propriedades selecionadas"
                 onClick={() => void handleReset()}
               >
                 <RotateCcw size={12} />

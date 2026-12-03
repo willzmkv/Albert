@@ -569,4 +569,182 @@ describe('useAlbertStore curves integration', () => {
       nodeAvailSpy.mockRestore();
     }
   });
+
+  it('stacks multiple presets to apply together or save as a combined Stack, and removes clip effects', async () => {
+    const nodeAvailSpy = vi.spyOn(fsBridge, 'isNodeAvailable').mockReturnValue(false);
+    const applyStackSpy = vi.spyOn(cepBridge.hostApi, 'applyEffectStackPreset').mockResolvedValue({
+      appliedComponents: 2,
+      skippedComponents: [],
+      updatedParams: 4,
+    });
+    const removeSpy = vi.spyOn(cepBridge.hostApi, 'removeClipEffect').mockResolvedValue({
+      ok: true,
+      removedName: 'S_Glow',
+    });
+
+    try {
+      const p1 = {
+        id: 'pr-1',
+        name: 'Zoom In',
+        folderPath: 'Zoom',
+        source: 'prfpset' as const,
+        createdAt: '',
+        components: [
+          {
+            displayName: 'Transform',
+            matchName: 'AE.ADBE Geometry2',
+            mediaType: 'video' as const,
+            params: [],
+          },
+        ],
+      };
+      const p2 = {
+        id: 'pr-2',
+        name: 'Glow Look',
+        folderPath: 'Glow',
+        source: 'albert' as const,
+        createdAt: '',
+        components: [
+          {
+            displayName: 'S_Glow',
+            matchName: 'AE.S_Glow',
+            mediaType: 'video' as const,
+            params: [],
+          },
+        ],
+      };
+
+      useAlbertStore.setState({
+        albertEffectPresets: [],
+        selectedPresetIds: ['pr-1', 'pr-2'],
+        clipEffectsState: {
+          hasSequence: true,
+          clipNodeId: 'clip-1',
+          clipName: 'Scene.mp4',
+          mediaType: 'video',
+          durationSeconds: 3,
+          fps: 30,
+          components: [],
+        },
+      });
+
+      const saved = await useAlbertStore
+        .getState()
+        .saveCombinedPresetsAsStack('Zoom + Glow Stack', [p1, p2]);
+      expect(saved).toBe(true);
+      const created = useAlbertStore.getState().albertEffectPresets[0];
+      expect(created.name).toBe('Zoom + Glow Stack');
+      expect(created.components.map((c) => c.displayName)).toEqual(['Transform', 'S_Glow']);
+
+      await useAlbertStore.getState().applySelectedEffectPresets([p1, p2]);
+      expect(applyStackSpy).toHaveBeenCalledWith({
+        components: [p1.components[0], p2.components[0]],
+      });
+      expect(useAlbertStore.getState().effectsStatusNote).toContain('2 preset(s):');
+
+      await useAlbertStore.getState().removeClipEffect(1);
+      expect(removeSpy).toHaveBeenCalledWith({ clipNodeId: 'clip-1', componentIndex: 1 });
+      expect(useAlbertStore.getState().effectsStatusNote).toContain('S_Glow');
+    } finally {
+      applyStackSpy.mockRestore();
+      removeSpy.mockRestore();
+      nodeAvailSpy.mockRestore();
+    }
+  });
+
+  it('applies and resets curves across multiple selected animated properties simultaneously', async () => {
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(false);
+    const applyBakedSpy = vi.spyOn(cepBridge.hostApi, 'applyBakedCurve').mockResolvedValue({
+      ok: true,
+      bakedCount: 8,
+      totalKeys: 10,
+      originalKeys: [
+        { ticks: '0', value: 100, interp: 0 },
+        { ticks: '84672000000', value: 150, interp: 0 },
+      ],
+    });
+    const resetSpy = vi.spyOn(cepBridge.hostApi, 'resetCurveSegment').mockResolvedValue({
+      ok: true,
+      totalKeys: 2,
+    });
+
+    try {
+      useAlbertStore.setState({
+        animatedPropsState: {
+          hasSequence: true,
+          clipNodeId: 'clip-multi-curve',
+          clipName: 'Clip.mp4',
+          fps: 30,
+          ticksPerFrame: 8467200000,
+          properties: [
+            {
+              componentIndex: 1,
+              componentName: 'Transform',
+              paramIndex: 0,
+              displayName: 'Position',
+              keyCount: 2,
+              keys: [
+                { ticks: '0', value: [0.5, 0.5], interp: 0 },
+                { ticks: '84672000000', value: [0.6, 0.5], interp: 0 },
+              ],
+              segments: [
+                {
+                  index: 0,
+                  startTicks: '0',
+                  endTicks: '84672000000',
+                  startTimecode: '00:00:00:00',
+                  endTimecode: '00:00:00:10',
+                },
+              ],
+            },
+            {
+              componentIndex: 1,
+              componentName: 'Transform',
+              paramIndex: 1,
+              displayName: 'Scale',
+              keyCount: 2,
+              keys: [
+                { ticks: '0', value: 100, interp: 0 },
+                { ticks: '84672000000', value: 130, interp: 0 },
+              ],
+              segments: [
+                {
+                  index: 0,
+                  startTicks: '0',
+                  endTicks: '84672000000',
+                  startTimecode: '00:00:00:00',
+                  endTimecode: '00:00:00:10',
+                },
+              ],
+            },
+          ],
+        },
+        curveBackups: {},
+      });
+
+      const targets = [
+        { componentIndex: 1, paramIndex: 0 },
+        { componentIndex: 1, paramIndex: 1 },
+      ];
+      await useAlbertStore.getState().applyCurveToProperties({
+        targets,
+        segmentIndex: null,
+        curve: [0.42, 0, 0.58, 1],
+        samples: 10,
+      });
+
+      expect(applyBakedSpy).toHaveBeenCalledTimes(2);
+      expect(useAlbertStore.getState().curveStatusReadout).toBe('baked / 2 props');
+      expect(useAlbertStore.getState().curveBackups['clip-multi-curve:1:0']).toBeDefined();
+      expect(useAlbertStore.getState().curveBackups['clip-multi-curve:1:1']).toBeDefined();
+
+      await useAlbertStore.getState().resetCurveProperties(targets);
+      expect(resetSpy).toHaveBeenCalledTimes(2);
+      expect(useAlbertStore.getState().curveStatusReadout).toBe('reset / 2 props');
+    } finally {
+      applyBakedSpy.mockRestore();
+      resetSpy.mockRestore();
+      cepSpy.mockRestore();
+    }
+  });
 });
