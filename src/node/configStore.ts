@@ -1,0 +1,269 @@
+import type {
+  AlbertConfig,
+  LibraryRootConfig,
+  MogrtDefinition,
+  PaletteRecord,
+  PresetRecord,
+} from '../shared/types';
+import { getNodeModule } from './fsBridge';
+
+export interface CandidateLibrary {
+  id: string;
+  name: string;
+  path: string;
+}
+
+export interface ConfigStoreOptions {
+  dataDir?: string;
+  defaultLibraryCandidates?: CandidateLibrary[];
+}
+
+export function getDefaultDataDir(): string {
+  const path = getNodeModule('path');
+  const os = getNodeModule('os');
+  const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+  return path.join(localAppData, 'Albert');
+}
+
+export function getDefaultLibraryCandidates(): CandidateLibrary[] {
+  const path = getNodeModule('path');
+  const os = getNodeModule('os');
+  const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+  return [
+    { id: 'mh-export-mogrt', name: 'MH Export (MOGRTs)', path: 'D:\\MH_Export_mogrt' },
+    { id: 'mh-export', name: 'MH Export (Mídia)', path: 'D:\\MH_Export' },
+    {
+      id: 'adobe-common-mogrts',
+      name: 'Motion Graphics Templates',
+      path: path.join(appData, 'Adobe', 'Common', 'Motion Graphics Templates'),
+    },
+  ];
+}
+
+function normalizePathKey(p: string): string {
+  const path = getNodeModule('path');
+  return path.resolve(p).replace(/[\\\/]+$/, '').toLowerCase();
+}
+
+export class ConfigStore {
+  public readonly dataDir: string;
+  private readonly candidates: CandidateLibrary[];
+
+  constructor(options: ConfigStoreOptions = {}) {
+    this.dataDir = options.dataDir ?? getDefaultDataDir();
+    this.candidates = options.defaultLibraryCandidates ?? getDefaultLibraryCandidates();
+    this.ensureDir(this.dataDir);
+  }
+
+  public getCacheDir(): string {
+    const path = getNodeModule('path');
+    const dir = path.join(this.dataDir, 'cache');
+    this.ensureDir(dir);
+    return dir;
+  }
+
+  public getTempDir(): string {
+    const path = getNodeModule('path');
+    const dir = path.join(this.dataDir, 'temp');
+    this.ensureDir(dir);
+    return dir;
+  }
+
+  public loadConfig(): AlbertConfig {
+    const fs = getNodeModule('fs');
+    const file = this.filePath('config.json');
+    if (!fs.existsSync(file)) {
+      const defaults = this.buildDefaultConfig();
+      this.saveConfig(defaults);
+      return defaults;
+    }
+    try {
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<AlbertConfig>;
+      return {
+        ...this.buildDefaultConfig(),
+        ...raw,
+        libraries: Array.isArray(raw.libraries) ? raw.libraries : this.buildDefaultLibraries(),
+      };
+    } catch {
+      const defaults = this.buildDefaultConfig();
+      this.saveConfig(defaults);
+      return defaults;
+    }
+  }
+
+  public saveConfig(config: AlbertConfig): void {
+    this.writeJson('config.json', config);
+  }
+
+  public addLibraryFolder(folderPath: string, customName?: string): AlbertConfig {
+    const path = getNodeModule('path');
+    const crypto = getNodeModule('crypto');
+    const config = this.loadConfig();
+    const resolved = path.resolve(folderPath);
+    const key = normalizePathKey(resolved);
+    const exists = config.libraries.some((lib) => normalizePathKey(lib.path) === key);
+    if (!exists) {
+      const id = crypto.createHash('sha1').update(key).digest('hex').slice(0, 12);
+      const entry: LibraryRootConfig = {
+        id,
+        name: customName || path.basename(resolved) || resolved,
+        path: resolved,
+        enabled: true,
+      };
+      config.libraries.push(entry);
+      this.saveConfig(config);
+    }
+    return config;
+  }
+
+  public removeLibraryFolder(libraryId: string): AlbertConfig {
+    const config = this.loadConfig();
+    config.libraries = config.libraries.filter((lib) => lib.id !== libraryId);
+    this.saveConfig(config);
+    return config;
+  }
+
+  public getFavorites(): string[] {
+    return this.readJson<string[]>('favorites.json', []);
+  }
+
+  public toggleFavorite(itemId: string): string[] {
+    const current = new Set(this.getFavorites());
+    if (current.has(itemId)) {
+      current.delete(itemId);
+    } else {
+      current.add(itemId);
+    }
+    const next = [...current];
+    this.writeJson('favorites.json', next);
+    return next;
+  }
+
+  public getAllPresets(): PresetRecord[] {
+    return this.readJson<PresetRecord[]>('presets.json', []);
+  }
+
+  public getPresets(templateKey: string): PresetRecord[] {
+    return this.getAllPresets().filter((p) => p.templateKey === templateKey);
+  }
+
+  public savePreset(preset: PresetRecord): PresetRecord[] {
+    const all = this.getAllPresets().filter((p) => p.id !== preset.id);
+    all.push(preset);
+    this.writeJson('presets.json', all);
+    return all;
+  }
+
+  public deletePreset(presetId: string): PresetRecord[] {
+    const next = this.getAllPresets().filter((p) => p.id !== presetId);
+    this.writeJson('presets.json', next);
+    return next;
+  }
+
+  public getPalettes(): PaletteRecord[] {
+    return this.readJson<PaletteRecord[]>('palettes.json', []);
+  }
+
+  public savePalette(palette: PaletteRecord): PaletteRecord[] {
+    const all = this.getPalettes().filter((p) => p.id !== palette.id);
+    all.push(palette);
+    this.writeJson('palettes.json', all);
+    return all;
+  }
+
+  public deletePalette(paletteId: string): PaletteRecord[] {
+    const next = this.getPalettes().filter((p) => p.id !== paletteId);
+    this.writeJson('palettes.json', next);
+    return next;
+  }
+
+  public getDefinitionsMap(): Record<string, MogrtDefinition> {
+    return this.readJson<Record<string, MogrtDefinition>>('definitions.json', {});
+  }
+
+  public cacheDefinitions(defs: MogrtDefinition[]): Record<string, MogrtDefinition> {
+    const map = this.getDefinitionsMap();
+    for (const def of defs) {
+      map[def.key] = def;
+      if (def.capsuleId) {
+        map[def.capsuleId] = def;
+      }
+    }
+    this.writeJson('definitions.json', map);
+    return map;
+  }
+
+  public findDefinition(keyOrId: string): MogrtDefinition | null {
+    const map = this.getDefinitionsMap();
+    return map[keyOrId] ?? null;
+  }
+
+  public findDefinitionByName(name: string): MogrtDefinition | null {
+    const clean = name.replace(/\s+\d+x\d+$/, '').replace(/\.aegraphic$/i, '').replace(/\.mogrt$/i, '').trim().toLowerCase();
+    const map = this.getDefinitionsMap();
+    for (const def of Object.values(map)) {
+      if (def.capsuleName.trim().toLowerCase() === clean) {
+        return def;
+      }
+    }
+    return null;
+  }
+
+  private buildDefaultLibraries(): LibraryRootConfig[] {
+    const fs = getNodeModule('fs');
+    const result: LibraryRootConfig[] = [];
+    for (const candidate of this.candidates) {
+      if (fs.existsSync(candidate.path)) {
+        result.push({
+          id: candidate.id,
+          name: candidate.name,
+          path: candidate.path,
+          enabled: true,
+        });
+      }
+    }
+    return result;
+  }
+
+  private buildDefaultConfig(): AlbertConfig {
+    return {
+      libraries: this.buildDefaultLibraries(),
+      bricksEnabled: false,
+      ffmpegPath: '',
+      ffprobePath: '',
+      transitionCutMode: false,
+      includeAudioOnInsert: true,
+      keepTextsOnReplace: true,
+      keepColorsOnReplace: true,
+    };
+  }
+
+  private ensureDir(dir: string): void {
+    const fs = getNodeModule('fs');
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+  }
+
+  private filePath(name: string): string {
+    const path = getNodeModule('path');
+    return path.join(this.dataDir, name);
+  }
+
+  private readJson<T>(name: string, fallback: T): T {
+    const fs = getNodeModule('fs');
+    const file = this.filePath(name);
+    if (!fs.existsSync(file)) return fallback;
+    try {
+      return JSON.parse(fs.readFileSync(file, 'utf8')) as T;
+    } catch {
+      return fallback;
+    }
+  }
+
+  private writeJson(name: string, data: unknown): void {
+    const fs = getNodeModule('fs');
+    this.ensureDir(this.dataDir);
+    fs.writeFileSync(this.filePath(name), JSON.stringify(data, null, 2), 'utf8');
+  }
+}

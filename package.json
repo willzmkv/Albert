@@ -1,0 +1,32 @@
+{
+  "name": "albert-premiere",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Albert — Personal Premiere Pro CEP Extension for MOGRTs & Assets",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "build:client": "vite build",
+    "build:jsx": "node scripts/build-jsx.mjs",
+    "build": "npm run typecheck && npm run build:client && npm run build:jsx",
+    "deploy": "npm run build && node scripts/deploy-cep.mjs"
+  },
+  "dependencies": {
+    "jszip": "^3.10.1",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "zustand": "^5.0.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.1",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3",
+    "vitest": "^2.1.8"
+  }
+}

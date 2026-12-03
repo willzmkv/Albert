@@ -1,0 +1,246 @@
+export type MediaKind = 'mogrt' | 'video' | 'audio' | 'image';
+
+export const ASSET_EXTENSIONS: Record<string, MediaKind> = {
+  '.mogrt': 'mogrt',
+  '.mp4': 'video',
+  '.mov': 'video',
+  '.webm': 'video',
+  '.avi': 'video',
+  '.mkv': 'video',
+  '.wav': 'audio',
+  '.mp3': 'audio',
+  '.aac': 'audio',
+  '.m4a': 'audio',
+  '.ogg': 'audio',
+  '.png': 'image',
+  '.jpg': 'image',
+  '.jpeg': 'image',
+  '.webp': 'image',
+  '.psd': 'image',
+};
+
+export const IGNORED_DIR_NAMES = new Set<string>([
+  '(footage)',
+  '_tools',
+  '_albertpreviews',
+  '_mister horse previews',
+  'adobe after effects auto-save',
+  '__pycache__',
+  'node_modules',
+  '.git',
+  '.thumbs',
+]);
+
+export interface LibraryRootConfig {
+  id: string;
+  name: string;
+  path: string;
+  enabled: boolean;
+}
+
+export interface AssetItem {
+  id: string;
+  name: string;
+  fileName: string;
+  ext: string;
+  kind: MediaKind;
+  path: string;
+  rootId: string;
+  folderPath: string;
+  relativeFolder: string;
+  sizeBytes: number;
+  mtimeMs: number;
+  capsuleId?: string;
+  capsuleName?: string;
+  durationSeconds?: number;
+  width?: number;
+  height?: number;
+}
+
+export interface FolderNode {
+  id: string;
+  name: string;
+  path: string;
+  rootId: string;
+  totalCount: number;
+  directCount: number;
+  children: FolderNode[];
+}
+
+export enum MogrtControlType {
+  Checkbox = 1,
+  Slider = 2,
+  Angle = 3,
+  Color = 4,
+  Point2D = 5,
+  Text = 6,
+  Comment = 8,
+  Point2DExt = 9,
+  Group = 10,
+  Dropdown = 13,
+  Media = 14,
+}
+
+export interface MogrtControlDef {
+  id: string;
+  index: number;
+  type: MogrtControlType;
+  name: string;
+  defaultValue: unknown;
+  sliderMin?: number;
+  sliderMax?: number;
+  options?: string[];
+  childrenIds?: string[];
+  comment?: string;
+  canEditFont?: boolean;
+  canEditFontSize?: boolean;
+  canEditFontStyle?: boolean;
+  isDuration?: boolean;
+}
+
+export interface MogrtDefinition {
+  key: string;
+  capsuleId: string;
+  capsuleName: string;
+  sourcePath: string;
+  width: number;
+  height: number;
+  durationSeconds: number;
+  frameRate: number;
+  hasAudio: boolean;
+  controls: MogrtControlDef[];
+  usedFonts: string[];
+  hasThumbPng: boolean;
+  hasThumbMp4: boolean;
+}
+
+export interface PreviewAssets {
+  posterPath: string | null;
+  previewVideoPath: string | null;
+  previewWebpPath: string | null;
+  waveformPeaks: number[] | null;
+  durationSeconds: number | null;
+  width: number | null;
+  height: number | null;
+}
+
+export interface TextPropertyValue {
+  text: string;
+  fontFamily: string;
+  fontSize: number;
+  bold: boolean;
+  italic: boolean;
+  variant: 'normal' | 'all_caps' | 'small_caps';
+  canEditFont: boolean;
+  canEditSize: boolean;
+  canEditStyle: boolean;
+}
+
+export type RgbaColor01 = [number, number, number]; // [r, g, b] in 0..1
+
+export interface RawClipParam {
+  index: number;
+  displayName: string;
+  value: unknown;
+  colorValue?: [number, number, number, number] | null; // [a,r,g,b] 0..255
+  isColor: boolean;
+  isTextJson: boolean;
+}
+
+export interface RawSelectedClipInfo {
+  clipNodeId: string;
+  clipName: string;
+  mediaPath: string;
+  projectItemName: string;
+  startSeconds: number;
+  endSeconds: number;
+  durationSeconds: number;
+  trackIndex: number;
+  clipIndex: number;
+  params: RawClipParam[];
+}
+
+export interface RawSelectionState {
+  hasSequence: boolean;
+  sequenceId: string | null;
+  sequenceName: string | null;
+  sequenceWidth: number;
+  sequenceHeight: number;
+  frameRate: number;
+  totalSelectedClips: number;
+  editableClips: RawSelectedClipInfo[];
+  truncatedCount: number;
+}
+
+export interface EnrichedPropertyNode {
+  id: string;
+  name: string;
+  kind: 'section' | 'group' | 'property';
+  controlType?: MogrtControlType;
+  paramIndex?: number;
+  rawDisplayName?: string;
+  value?: unknown;
+  defaultValue?: unknown;
+  sliderMin?: number;
+  sliderMax?: number;
+  options?: string[];
+  comment?: string;
+  graphicWidth?: number;
+  graphicHeight?: number;
+  isDuration?: boolean;
+  children: EnrichedPropertyNode[];
+}
+
+export interface PresetRecord {
+  id: string;
+  name: string;
+  templateKey: string;
+  createdAt: string;
+  valuesByParamName: Record<string, unknown>;
+}
+
+export interface PaletteRecord {
+  id: string;
+  name: string;
+  colors: RgbaColor01[];
+}
+
+export interface AlbertConfig {
+  libraries: LibraryRootConfig[];
+  bricksEnabled: boolean;
+  ffmpegPath: string;
+  ffprobePath: string;
+  transitionCutMode: boolean;
+  includeAudioOnInsert: boolean;
+  keepTextsOnReplace: boolean;
+  keepColorsOnReplace: boolean;
+}
+
+export interface InsertMogrtPayload {
+  mogrtPath: string;
+  withAudio: boolean;
+  asTransition: boolean;
+  cutOffsetSeconds?: number;
+  replaceSelected?: boolean;
+  keepTexts?: boolean;
+  keepColors?: boolean;
+  keepTransform?: boolean;
+}
+
+export interface InsertMediaPayload {
+  filePath: string;
+  kind: Exclude<MediaKind, 'mogrt'>;
+  asTransition?: boolean;
+}
+
+export function isValidMediaExtension(ext: string): boolean {
+  return ext.toLowerCase() in ASSET_EXTENSIONS;
+}
+
+export function classifyExtension(ext: string): MediaKind | null {
+  return ASSET_EXTENSIONS[ext.toLowerCase()] ?? null;
+}
+
+export function isIgnoredDirName(name: string): boolean {
+  return IGNORED_DIR_NAMES.has(name.toLowerCase());
+}
