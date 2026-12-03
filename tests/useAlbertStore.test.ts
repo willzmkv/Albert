@@ -797,4 +797,41 @@ describe('useAlbertStore curves integration', () => {
       cepSpy.mockRestore();
     }
   });
+
+  it('reorders clip effects via hostApi.reorderClipEffects under applyingEffects lock', async () => {
+    const reorderSpy = vi.spyOn(cepBridge.hostApi, 'reorderClipEffects').mockResolvedValue({
+      ok: true,
+      reorderedCount: 2,
+    });
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(false);
+
+    try {
+      useAlbertStore.setState({
+        applyingEffects: false,
+        clipEffectsState: {
+          hasSequence: true,
+          clipNodeId: 'clip-ro-1',
+          clipName: 'Clip.mp4',
+          mediaType: 'video',
+          durationSeconds: 3,
+          fps: 30,
+          components: [],
+        },
+      });
+
+      await useAlbertStore.getState().reorderClipEffects([2]);
+      expect(reorderSpy).not.toHaveBeenCalled();
+
+      await useAlbertStore.getState().reorderClipEffects([3, 2]);
+      expect(reorderSpy).toHaveBeenCalledWith({
+        clipNodeId: 'clip-ro-1',
+        orderedComponentIndices: [3, 2],
+      });
+      expect(useAlbertStore.getState().effectsStatusNote).toContain('2 efeito(s)');
+      expect(useAlbertStore.getState().applyingEffects).toBe(false);
+    } finally {
+      reorderSpy.mockRestore();
+      cepSpy.mockRestore();
+    }
+  });
 });

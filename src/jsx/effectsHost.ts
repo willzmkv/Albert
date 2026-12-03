@@ -1,3 +1,4 @@
+declare var $: any;
 declare var app: any;
 declare var qe: any;
 declare var Time: any;
@@ -530,8 +531,265 @@ export function getInstalledEffectsAction(): Record<string, unknown> {
   };
 }
 
+function getOrderFlagMap(kind: 'dom' | 'qe'): Record<string, boolean> {
+  var key = kind === 'qe' ? '__albertQeReverseNonIntrinsic' : '__albertDomReverseNonIntrinsic';
+  if (typeof $ !== 'undefined' && $) {
+    if (!$[key]) $[key] = {};
+    return $[key];
+  }
+  return {};
+}
+
+function getDetectedReverseFlag(kind: 'dom' | 'qe', mediaType: 'video' | 'audio'): boolean | undefined {
+  var map = getOrderFlagMap(kind);
+  if (typeof map[mediaType] === 'boolean') return map[mediaType];
+  return undefined;
+}
+
+function setDetectedReverseFlag(kind: 'dom' | 'qe', mediaType: 'video' | 'audio', val: boolean): void {
+  var map = getOrderFlagMap(kind);
+  map[mediaType] = val;
+}
+
+function qeCompMatchesDomSpec(qComp: any, compMatch: string, compDisp: string): boolean {
+  if (!qComp) return false;
+  var qMatch = String(qComp.matchName || '');
+  var qName = String(qComp.name || qComp.displayName || '');
+  if (compMatch && qMatch && qMatch === compMatch) return true;
+  if (compDisp && (qName === compDisp || qMatch === compDisp)) return true;
+  if (compMatch && MATCHNAME_ALIASES[compMatch]) {
+    var als = MATCHNAME_ALIASES[compMatch];
+    for (var aIdx = 0; aIdx < als.length; aIdx++) {
+      if (als[aIdx] === qName || als[aIdx] === qMatch) return true;
+    }
+  }
+  return false;
+}
+
+function snapshotQeList(qeItem: any): Array<{ qeIndex: number; matchName: string; displayName: string }> {
+  var out: Array<{ qeIndex: number; matchName: string; displayName: string }> = [];
+  if (!qeItem || typeof qeItem.numComponents !== 'number' || !qeItem.getComponentAt) return out;
+  for (var q = 0; q < qeItem.numComponents; q++) {
+    var qc = qeItem.getComponentAt(q);
+    if (!qc) continue;
+    var qMatch = String(qc.matchName || '');
+    var qName = String(qc.name || qc.displayName || qMatch || '');
+    out.push({ qeIndex: q, matchName: qMatch, displayName: qName });
+  }
+  return out;
+}
+
+function snapshotNonIntrinsicDomList(
+  clip: any,
+): Array<{ domIndex: number; matchName: string; displayName: string }> {
+  var out: Array<{ domIndex: number; matchName: string; displayName: string }> = [];
+  if (!clip || !clip.components) return out;
+  for (var c = 0; c < clip.components.numItems; c++) {
+    var comp = clip.components[c];
+    var m = String(comp.matchName || '');
+    if (isIntrinsicEffectMatchName(m)) continue;
+    var d = String(comp.displayName || m || '');
+    out.push({ domIndex: c, matchName: m, displayName: d });
+  }
+  return out;
+}
+
+function snapshotNonIntrinsicQeList(
+  qeItem: any,
+): Array<{ qeIndex: number; matchName: string; displayName: string }> {
+  var all = snapshotQeList(qeItem);
+  var out: Array<{ qeIndex: number; matchName: string; displayName: string }> = [];
+  for (var i = 0; i < all.length; i++) {
+    var item = all[i];
+    if (
+      isIntrinsicEffectMatchName(item.matchName) ||
+      item.displayName === 'Motion' ||
+      item.displayName === 'Opacity' ||
+      item.displayName === 'Time Remapping' ||
+      item.displayName === 'Volume'
+    ) {
+      continue;
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+function metaMatchesEntry(
+  a: { matchName: string; displayName: string },
+  b: { matchName: string; displayName: string },
+): boolean {
+  if (a.matchName && b.matchName && a.matchName === b.matchName) return true;
+  if (a.displayName && b.displayName && a.displayName === b.displayName) return true;
+  return false;
+}
+
+function calibrateOrderFromInsertDiff(
+  kind: 'dom' | 'qe',
+  mediaType: 'video' | 'audio',
+  beforeList: Array<{ matchName: string; displayName: string }>,
+  afterList: Array<{ matchName: string; displayName: string }>,
+  _addedMatchName: string,
+  _addedDisplayName: string,
+): 'prepend' | 'append' | null {
+  var lenB = beforeList.length;
+  var lenA = afterList.length;
+  if (lenB === 0 || lenA !== lenB + 1) return null;
+
+  var samePrefix = true;
+  for (var p = 0; p < lenB; p++) {
+    if (!metaMatchesEntry(afterList[p], beforeList[p])) {
+      samePrefix = false;
+      break;
+    }
+  }
+  var sameSuffix = true;
+  for (var s = 0; s < lenB; s++) {
+    if (!metaMatchesEntry(afterList[s + 1], beforeList[s])) {
+      sameSuffix = false;
+      break;
+    }
+  }
+
+  if (sameSuffix && !samePrefix) {
+    setDetectedReverseFlag(kind, mediaType, true);
+    return 'prepend';
+  }
+  if (samePrefix && !sameSuffix) {
+    setDetectedReverseFlag(kind, mediaType, false);
+    return 'append';
+  }
+  return null;
+}
+
+function getIntrinsicSortRank(matchName: string, displayName: string): number {
+  var m = String(matchName || '');
+  var d = String(displayName || '');
+  if (m === 'AE.ADBE Motion' || d === 'Motion' || d === 'Movimento') return 0;
+  if (m === 'AE.ADBE Opacity' || d === 'Opacity' || d === 'Opacidade') return 1;
+  if (m === 'AE.ADBE Time Remapping' || d === 'Time Remapping') return 2;
+  return 10;
+}
+
+function getOrderedClipComponents(
+  clip: any,
+  qeItem: any,
+  trackType: 'video' | 'audio',
+): Array<{
+  comp: any;
+  domIndex: number;
+  matchName: string;
+  displayName: string;
+  isIntrinsic: boolean;
+}> {
+  var intrinsics: Array<{
+    comp: any;
+    domIndex: number;
+    matchName: string;
+    displayName: string;
+    isIntrinsic: boolean;
+  }> = [];
+  var nonIntrinsics: Array<{
+    comp: any;
+    domIndex: number;
+    matchName: string;
+    displayName: string;
+    isIntrinsic: boolean;
+    qeIndex: number;
+  }> = [];
+
+  if (!clip || !clip.components) return [];
+
+  var qeComps = snapshotQeList(qeItem);
+  var usedQe: Record<number, boolean> = {};
+
+  for (var c = 0; c < clip.components.numItems; c++) {
+    var comp = clip.components[c];
+    var m = String(comp.matchName || '');
+    var d = String(comp.displayName || m || 'Effect ' + (c + 1));
+    var intr = isIntrinsicEffectMatchName(m);
+    if (intr) {
+      intrinsics.push({
+        comp: comp,
+        domIndex: c,
+        matchName: m,
+        displayName: d,
+        isIntrinsic: true,
+      });
+    } else {
+      var matchedQ = -1;
+      for (var qIdx = 0; qIdx < qeComps.length; qIdx++) {
+        if (usedQe[qIdx]) continue;
+        var qc = qeItem.getComponentAt(qeComps[qIdx].qeIndex);
+        if (qeCompMatchesDomSpec(qc, m, d)) {
+          usedQe[qIdx] = true;
+          matchedQ = qeComps[qIdx].qeIndex;
+          break;
+        }
+      }
+      nonIntrinsics.push({
+        comp: comp,
+        domIndex: c,
+        matchName: m,
+        displayName: d,
+        isIntrinsic: false,
+        qeIndex: matchedQ,
+      });
+    }
+  }
+
+  if (trackType === 'video') {
+    intrinsics.sort(function (a, b) {
+      var ra = getIntrinsicSortRank(a.matchName, a.displayName);
+      var rb = getIntrinsicSortRank(b.matchName, b.displayName);
+      if (ra !== rb) return ra - rb;
+      return a.domIndex - b.domIndex;
+    });
+  }
+
+  var allQeMatched = nonIntrinsics.length >= 2;
+  for (var chk = 0; chk < nonIntrinsics.length; chk++) {
+    if (nonIntrinsics[chk].qeIndex < 0) {
+      allQeMatched = false;
+      break;
+    }
+  }
+
+  if (allQeMatched) {
+    nonIntrinsics.sort(function (a, b) {
+      return a.qeIndex - b.qeIndex;
+    });
+    if (getDetectedReverseFlag('qe', trackType) === true) {
+      nonIntrinsics.reverse();
+    }
+  } else if (getDetectedReverseFlag('dom', trackType) === true && nonIntrinsics.length >= 2) {
+    nonIntrinsics.reverse();
+  }
+
+  var ordered: Array<{
+    comp: any;
+    domIndex: number;
+    matchName: string;
+    displayName: string;
+    isIntrinsic: boolean;
+  }> = [];
+  for (var i = 0; i < intrinsics.length; i++) ordered.push(intrinsics[i]);
+  for (var j = 0; j < nonIntrinsics.length; j++) {
+    ordered.push({
+      comp: nonIntrinsics[j].comp,
+      domIndex: nonIntrinsics[j].domIndex,
+      matchName: nonIntrinsics[j].matchName,
+      displayName: nonIntrinsics[j].displayName,
+      isIntrinsic: false,
+    });
+  }
+  return ordered;
+}
+
 export function getClipEffectsStateAction(): Record<string, unknown> {
+  ensureQeReady();
   var seq = app.project ? app.project.activeSequence : null;
+  var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
   if (!seq) {
     return {
       hasSequence: false,
@@ -559,6 +817,7 @@ export function getClipEffectsStateAction(): Record<string, unknown> {
   }
 
   var clip = match.clip;
+  var qeItem = qeSeq ? findMatchingQeClip(qeSeq, clip, match.trackType, match.trackIndex) : null;
   var clipFrame = resolveClipTimeFrame(seq, clip);
   var clipStartTicks = clipFrame.seqStartTicks;
   var clipSpan = clipFrame.seqSpanTicks;
@@ -577,25 +836,24 @@ export function getClipEffectsStateAction(): Record<string, unknown> {
     }
   } catch (ePos) {}
 
+  var ordered = getOrderedClipComponents(clip, qeItem, match.trackType);
   var components: Array<Record<string, unknown>> = [];
-  for (var c = 0; c < clip.components.numItems; c++) {
-    var comp = clip.components[c];
-    var matchName = String(comp.matchName || '');
-    var displayName = String(comp.displayName || matchName || 'Effect ' + (c + 1));
+  for (var idx = 0; idx < ordered.length; idx++) {
+    var entry = ordered[idx];
     var propsOut: Array<Record<string, unknown>> = [];
 
-    if (comp.properties) {
-      for (var p = 0; p < comp.properties.numItems; p++) {
-        propsOut.push(readParamSnapshot(comp.properties[p], p, keyBaseTicks, keySpan, true));
+    if (entry.comp.properties) {
+      for (var p = 0; p < entry.comp.properties.numItems; p++) {
+        propsOut.push(readParamSnapshot(entry.comp.properties[p], p, keyBaseTicks, keySpan, true));
       }
     }
 
     components.push({
-      componentIndex: c,
-      displayName: displayName,
-      matchName: matchName,
+      componentIndex: entry.domIndex,
+      displayName: entry.displayName,
+      matchName: entry.matchName,
       mediaType: match.trackType,
-      isIntrinsic: isIntrinsicEffectMatchName(matchName),
+      isIntrinsic: entry.isIntrinsic,
       properties: propsOut,
     });
   }
@@ -683,10 +941,26 @@ export function applyInstalledEffectAction(opts: {
   }
 
   var appliedCount = 0;
+  var isEffect = opts.effectKind === 'videoEffect' || opts.effectKind === 'audioEffect';
   for (var i = 0; i < clips.length; i++) {
-    var qeItem = findMatchingQeClip(qeSeq, clips[i].clip, clips[i].trackType, clips[i].trackIndex);
-    if (applyQeFxToClipItem(qeItem, fxObj, opts.effectKind)) {
-      appliedCount++;
+    if (isEffect) {
+      var added = addQeEffectAndFindDomTarget(
+        seq,
+        qeSeq,
+        clips[i].clip,
+        clips[i].trackType,
+        clips[i].trackIndex,
+        fxObj,
+        '',
+        opts.effectName,
+      );
+      if (added.domClip) clips[i].clip = added.domClip;
+      if (added.targetComp) appliedCount++;
+    } else {
+      var qeItem = findMatchingQeClip(qeSeq, clips[i].clip, clips[i].trackType, clips[i].trackIndex);
+      if (applyQeFxToClipItem(qeItem, fxObj, opts.effectKind)) {
+        appliedCount++;
+      }
     }
   }
 
@@ -737,12 +1011,31 @@ export function applyMultipleInstalledEffectsAction(opts: {
     }
 
     var hitsForThisEffect = 0;
+    var isCatalogEffect = entry.effectKind === 'videoEffect' || entry.effectKind === 'audioEffect';
     for (var cIdx = 0; cIdx < clips.length; cIdx++) {
       if (clips[cIdx].trackType !== wantMedia) continue;
-      var qeItem = findMatchingQeClip(qeSeq, clips[cIdx].clip, clips[cIdx].trackType, clips[cIdx].trackIndex);
-      if (applyQeFxToClipItem(qeItem, fxObj, entry.effectKind)) {
-        hitsForThisEffect++;
-        appliedOperations++;
+      if (isCatalogEffect) {
+        var addedCat = addQeEffectAndFindDomTarget(
+          seq,
+          qeSeq,
+          clips[cIdx].clip,
+          clips[cIdx].trackType,
+          clips[cIdx].trackIndex,
+          fxObj,
+          '',
+          entry.effectName,
+        );
+        if (addedCat.domClip) clips[cIdx].clip = addedCat.domClip;
+        if (addedCat.targetComp) {
+          hitsForThisEffect++;
+          appliedOperations++;
+        }
+      } else {
+        var qeItem = findMatchingQeClip(qeSeq, clips[cIdx].clip, clips[cIdx].trackType, clips[cIdx].trackIndex);
+        if (applyQeFxToClipItem(qeItem, fxObj, entry.effectKind)) {
+          hitsForThisEffect++;
+          appliedOperations++;
+        }
       }
     }
 
@@ -992,6 +1285,13 @@ export function removeClipEffectAction(opts: {
       nth++;
     }
   }
+  var totalSameMatch = countMatchingComponents(match.clip, compMatch, compDisp);
+  var targetQeOcc = nth;
+  var domRevFlag = getDetectedReverseFlag('dom', match.trackType) === true;
+  var qeRevFlag = getDetectedReverseFlag('qe', match.trackType) === true;
+  if (domRevFlag !== qeRevFlag && totalSameMatch > 1) {
+    targetQeOcc = totalSameMatch - 1 - nth;
+  }
 
   var removed = false;
   if (qeSeq) {
@@ -1001,26 +1301,8 @@ export function removeClipEffectAction(opts: {
       var seenQe = 0;
       for (var q = 0; q < qCount; q++) {
         var qComp = qeItem.getComponentAt ? qeItem.getComponentAt(q) : null;
-        if (!qComp) continue;
-        var qMatch = String(qComp.matchName || '');
-        var qName = String(qComp.name || qComp.displayName || '');
-        var matchesComp = false;
-        if (compMatch && qMatch && qMatch === compMatch) {
-          matchesComp = true;
-        } else if (compDisp && (qName === compDisp || qMatch === compDisp)) {
-          matchesComp = true;
-        }
-        if (!matchesComp && compMatch && MATCHNAME_ALIASES[compMatch]) {
-          var als = MATCHNAME_ALIASES[compMatch];
-          for (var aIdx = 0; aIdx < als.length; aIdx++) {
-            if (als[aIdx] === qName || als[aIdx] === qMatch) {
-              matchesComp = true;
-              break;
-            }
-          }
-        }
-        if (matchesComp) {
-          if (seenQe === nth) {
+        if (qeCompMatchesDomSpec(qComp, compMatch, compDisp)) {
+          if (seenQe === targetQeOcc) {
             if (typeof qComp.remove === 'function') {
               qComp.remove();
               removed = true;
@@ -1045,11 +1327,47 @@ export function removeClipEffectAction(opts: {
   return { ok: true, removedName: compDisp };
 }
 
+function captureSingleComponentSnapshot(
+  comp: any,
+  keyBaseTicks: number,
+  keySpan: number,
+  mediaType: 'video' | 'audio',
+): {
+  displayName: string;
+  matchName: string;
+  mediaType: 'video' | 'audio';
+  params: Array<Record<string, unknown>>;
+} {
+  var compMatch = String(comp.matchName || '');
+  var compName = String(comp.displayName || compMatch || 'Effect');
+  var paramsOut: Array<Record<string, unknown>> = [];
+
+  if (comp.properties) {
+    for (var p = 0; p < comp.properties.numItems; p++) {
+      var rawProp = comp.properties[p];
+      if (isSkippableInternalParamName(String(rawProp && rawProp.displayName ? rawProp.displayName : ''))) {
+        continue;
+      }
+      var snap = readParamSnapshot(rawProp, p, keyBaseTicks, keySpan, true);
+      paramsOut.push(snap);
+    }
+  }
+
+  return {
+    displayName: compName,
+    matchName: compMatch,
+    mediaType: mediaType,
+    params: paramsOut,
+  };
+}
+
 export function captureClipEffectsPresetAction(opts: {
   clipNodeId?: string;
   componentIndices: number[];
 }): { components: Array<Record<string, unknown>> } {
+  ensureQeReady();
   var seq = app.project ? app.project.activeSequence : null;
+  var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
   if (!seq) throw new Error('Nenhuma sequência ativa.');
   var match = findDomClipWithTrack(seq, opts.clipNodeId);
   if (!match || !match.clip || !match.clip.components) {
@@ -1057,6 +1375,7 @@ export function captureClipEffectsPresetAction(opts: {
   }
 
   var clip = match.clip;
+  var qeItem = qeSeq ? findMatchingQeClip(qeSeq, clip, match.trackType, match.trackIndex) : null;
   var clipFrame = resolveClipTimeFrame(seq, clip);
   var keyBaseTicks = clipFrame.srcInTicks;
   var keySpan = clipFrame.srcSpanTicks;
@@ -1066,31 +1385,13 @@ export function captureClipEffectsPresetAction(opts: {
     wanted[Number(opts.componentIndices[w])] = true;
   }
 
+  // Capture components in Premiere Effect Controls order rather than raw DOM insertion order
+  var ordered = getOrderedClipComponents(clip, qeItem, match.trackType);
   var out: Array<Record<string, unknown>> = [];
-  for (var c = 0; c < clip.components.numItems; c++) {
-    if (!wanted[c]) continue;
-    var comp = clip.components[c];
-    var compMatch = String(comp.matchName || '');
-    var compName = String(comp.displayName || compMatch || 'Effect');
-    var paramsOut: Array<Record<string, unknown>> = [];
-
-    if (comp.properties) {
-      for (var p = 0; p < comp.properties.numItems; p++) {
-        var rawProp = comp.properties[p];
-        if (isSkippableInternalParamName(String(rawProp && rawProp.displayName ? rawProp.displayName : ''))) {
-          continue;
-        }
-        var snap = readParamSnapshot(rawProp, p, keyBaseTicks, keySpan, true);
-        paramsOut.push(snap);
-      }
-    }
-
-    out.push({
-      displayName: compName,
-      matchName: compMatch,
-      mediaType: match.trackType,
-      params: paramsOut,
-    });
+  for (var idx = 0; idx < ordered.length; idx++) {
+    var entry = ordered[idx];
+    if (!wanted[entry.domIndex]) continue;
+    out.push(captureSingleComponentSnapshot(entry.comp, keyBaseTicks, keySpan, match.trackType));
   }
 
   return { components: out };
@@ -1185,6 +1486,277 @@ function makePresetKeyTime(ticksNumber: number): any {
   return t;
 }
 
+function applyCapturedParamsToComponent(
+  seq: any,
+  domClip: any,
+  targetComp: any,
+  spec: {
+    matchName: string;
+    params: Array<Record<string, unknown>>;
+  },
+): number {
+  var updatedParams = 0;
+  var clipFrame = resolveClipTimeFrame(seq, domClip);
+  var keyBaseTicks = clipFrame.srcInTicks;
+  var keySpan = clipFrame.srcSpanTicks;
+
+  var isMotionComp =
+    spec.matchName === 'AE.ADBE Motion' || spec.matchName === 'AE.ADBE Geometry2';
+  var uniformScaleEnabled = false;
+  if (isMotionComp) {
+    for (var uIdx = 0; uIdx < spec.params.length; uIdx++) {
+      if (
+        String(spec.params[uIdx].displayName || '') === 'Uniform Scale' &&
+        Boolean(spec.params[uIdx].value)
+      ) {
+        uniformScaleEnabled = true;
+        break;
+      }
+    }
+  }
+
+  var nameOccurrenceCounts: Record<string, number> = {};
+  for (var pIdx = 0; pIdx < spec.params.length; pIdx++) {
+    var paramSpec = spec.params[pIdx];
+    var pName = String(paramSpec.displayName || '');
+    var occ = nameOccurrenceCounts[pName] ? nameOccurrenceCounts[pName] : 0;
+    if (pName) nameOccurrenceCounts[pName] = occ + 1;
+
+    if (paramSpec.kind === 'opaque') continue;
+    if (isSkippableInternalParamName(pName)) continue;
+    if (uniformScaleEnabled && pName === 'Scale Width') continue;
+
+    var prop = findPropInComponent(targetComp, paramSpec, occ);
+    if (!prop) continue;
+
+    try {
+      if (paramSpec.isTimeVarying && isArrayLike(paramSpec.keyframes) && (paramSpec.keyframes as any[]).length > 0) {
+        var kfs = paramSpec.keyframes as Array<{
+          offsetRatio: number;
+          value: unknown;
+          interp: number;
+        }>;
+        if (prop.setTimeVarying) prop.setTimeVarying(true);
+        for (var kIdx = 0; kIdx < kfs.length; kIdx++) {
+          var kf = kfs[kIdx];
+          var kfTicks = keyBaseTicks + keySpan * kf.offsetRatio;
+          var tObj = makePresetKeyTime(kfTicks);
+          if (prop.addKey) prop.addKey(tObj);
+          if (paramSpec.kind === 'color' && isArrayLike(kf.value) && prop.setColorValueAtKey) {
+            var cArr = kf.value as number[];
+            prop.setColorValueAtKey(tObj, cArr[0], cArr[1], cArr[2], cArr[3], true);
+          } else if (prop.setValueAtKey) {
+            prop.setValueAtKey(tObj, kf.value, true);
+          }
+          if (prop.setInterpolationTypeAtKey) {
+            try {
+              prop.setInterpolationTypeAtKey(tObj, kf.interp, true);
+            } catch (eInterp) {}
+          }
+        }
+        updatedParams++;
+      } else if (paramSpec.kind === 'color' && isArrayLike(paramSpec.colorValue) && prop.setColorValue) {
+        var rgba = paramSpec.colorValue as number[];
+        prop.setColorValue(rgba[0], rgba[1], rgba[2], rgba[3], true);
+        updatedParams++;
+      } else if (prop.setValue && paramSpec.value !== null && paramSpec.value !== undefined) {
+        prop.setValue(paramSpec.value, true);
+        updatedParams++;
+      }
+    } catch (eParam) {}
+  }
+
+  return updatedParams;
+}
+
+function addQeEffectAndFindDomTarget(
+  seq: any,
+  qeSeq: any,
+  domClipIn: any,
+  trackType: 'video' | 'audio',
+  trackIndex: number,
+  qeFx: any,
+  matchName: string,
+  displayName: string,
+): { domClip: any; targetComp: any } {
+  var qeItem = qeSeq ? findMatchingQeClip(qeSeq, domClipIn, trackType, trackIndex) : null;
+  if (!qeItem || !qeFx) return { domClip: domClipIn, targetComp: null };
+
+  var beforeDom = snapshotNonIntrinsicDomList(domClipIn);
+  var beforeQe = snapshotNonIntrinsicQeList(qeItem);
+  var beforeSame = countMatchingComponents(domClipIn, matchName, displayName);
+
+  if (trackType === 'audio' && qeItem.addAudioEffect) {
+    qeItem.addAudioEffect(qeFx);
+  } else if (qeItem.addVideoEffect) {
+    qeItem.addVideoEffect(qeFx);
+  }
+
+  var domClip = domClipIn;
+  var refreshed = findDomClipWithTrack(seq, String(domClipIn.nodeId || ''), domClipIn);
+  if (refreshed && refreshed.clip) {
+    domClip = refreshed.clip;
+  }
+
+  var refreshedQeItem = qeSeq ? findMatchingQeClip(qeSeq, domClip, trackType, trackIndex) : qeItem;
+  var afterDom = snapshotNonIntrinsicDomList(domClip);
+  var afterQe = snapshotNonIntrinsicQeList(refreshedQeItem);
+
+  var domMode = calibrateOrderFromInsertDiff('dom', trackType, beforeDom, afterDom, matchName, displayName);
+  calibrateOrderFromInsertDiff('qe', trackType, beforeQe, afterQe, matchName, displayName);
+
+  var targetNth = beforeSame;
+  if (domMode === 'prepend' || (domMode === null && getDetectedReverseFlag('dom', trackType) === true)) {
+    targetNth = 0;
+  }
+
+  var targetComp = findNthComponent(domClip, matchName, displayName, targetNth);
+  return { domClip: domClip, targetComp: targetComp };
+}
+
+export function reorderClipEffectsAction(opts: {
+  clipNodeId?: string;
+  orderedComponentIndices: number[];
+}): { ok: boolean; reorderedCount: number } {
+  ensureQeReady();
+  var seq = app.project ? app.project.activeSequence : null;
+  var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
+  if (!seq || !qeSeq) throw new Error('Nenhuma sequência ativa.');
+
+  var match = findDomClipWithTrack(seq, opts.clipNodeId);
+  if (!match || !match.clip || !match.clip.components) {
+    throw new Error('Clipe não encontrado.');
+  }
+
+  var clip = match.clip;
+  var qeItem = findMatchingQeClip(qeSeq, clip, match.trackType, match.trackIndex);
+  if (!qeItem) {
+    throw new Error('Item QE correspondente não encontrado para reordenar.');
+  }
+
+  // Build deduplicated target non-intrinsic DOM index order
+  var orderedNow = getOrderedClipComponents(clip, qeItem, match.trackType);
+  var validNonIntrinsic: Record<number, boolean> = {};
+  for (var i = 0; i < orderedNow.length; i++) {
+    if (!orderedNow[i].isIntrinsic) {
+      validNonIntrinsic[orderedNow[i].domIndex] = true;
+    }
+  }
+
+  var seenTarget: Record<number, boolean> = {};
+  var targetDomIndices: number[] = [];
+  var requested = opts && opts.orderedComponentIndices ? opts.orderedComponentIndices : [];
+  for (var r = 0; r < requested.length; r++) {
+    var dIdx = Number(requested[r]);
+    if (validNonIntrinsic[dIdx] && !seenTarget[dIdx]) {
+      seenTarget[dIdx] = true;
+      targetDomIndices.push(dIdx);
+    }
+  }
+  for (var f = 0; f < orderedNow.length; f++) {
+    if (!orderedNow[f].isIntrinsic && !seenTarget[orderedNow[f].domIndex]) {
+      seenTarget[orderedNow[f].domIndex] = true;
+      targetDomIndices.push(orderedNow[f].domIndex);
+    }
+  }
+
+  if (targetDomIndices.length < 2) {
+    return { ok: true, reorderedCount: 0 };
+  }
+
+  // Preflight snapshot & QE lookup BEFORE deleting anything so we never destroy an unresolvable effect
+  var clipFrame = resolveClipTimeFrame(seq, clip);
+  var specsToRestore: Array<{
+    displayName: string;
+    matchName: string;
+    mediaType: 'video' | 'audio';
+    params: Array<Record<string, unknown>>;
+    qeFx: any;
+  }> = [];
+
+  for (var s = 0; s < targetDomIndices.length; s++) {
+    var comp = clip.components[targetDomIndices[s]];
+    var snap = captureSingleComponentSnapshot(
+      comp,
+      clipFrame.srcInTicks,
+      clipFrame.srcSpanTicks,
+      match.trackType,
+    );
+    var qeFx = resolveQeEffect(match.trackType, snap.displayName, snap.matchName);
+    if (!qeFx) {
+      throw new Error(
+        'Não foi possível resolver "' + snap.displayName + '" no QE para reordenar sem perda.',
+      );
+    }
+    specsToRestore.push({
+      displayName: snap.displayName,
+      matchName: snap.matchName,
+      mediaType: snap.mediaType,
+      params: snap.params,
+      qeFx: qeFx,
+    });
+  }
+
+  // Remove existing non-intrinsic components backwards from QE first, then fallback to DOM
+  var qCount = typeof qeItem.numComponents === 'number' ? qeItem.numComponents : 0;
+  for (var q = qCount - 1; q >= 0; q--) {
+    var qComp = qeItem.getComponentAt ? qeItem.getComponentAt(q) : null;
+    if (!qComp) continue;
+    var qMatch = String(qComp.matchName || '');
+    var qName = String(qComp.name || qComp.displayName || '');
+    if (
+      isIntrinsicEffectMatchName(qMatch) ||
+      qName === 'Motion' ||
+      qName === 'Opacity' ||
+      qName === 'Time Remapping' ||
+      qName === 'Volume'
+    ) {
+      continue;
+    }
+    if (typeof qComp.remove === 'function') {
+      try {
+        qComp.remove();
+      } catch (eRm) {}
+    }
+  }
+
+  var afterRemove = findDomClipWithTrack(seq, String(clip.nodeId || ''), clip);
+  var domClip = afterRemove && afterRemove.clip ? afterRemove.clip : clip;
+  for (var d = domClip.components.numItems - 1; d >= 0; d--) {
+    var remComp = domClip.components[d];
+    if (isIntrinsicEffectMatchName(String(remComp.matchName || ''))) continue;
+    if (typeof remComp.remove === 'function') {
+      try {
+        remComp.remove();
+      } catch (eDomRm) {}
+    }
+  }
+
+  var afterClean = findDomClipWithTrack(seq, String(domClip.nodeId || ''), domClip);
+  if (afterClean && afterClean.clip) domClip = afterClean.clip;
+
+  // Re-apply in the exact requested top-to-bottom order with all values & keyframes intact
+  for (var a = 0; a < specsToRestore.length; a++) {
+    var itemSpec = specsToRestore[a];
+    var added = addQeEffectAndFindDomTarget(
+      seq,
+      qeSeq,
+      domClip,
+      match.trackType,
+      match.trackIndex,
+      itemSpec.qeFx,
+      itemSpec.matchName,
+      itemSpec.displayName,
+    );
+    domClip = added.domClip;
+    if (added.targetComp) {
+      applyCapturedParamsToComponent(seq, domClip, added.targetComp, itemSpec);
+    }
+  }
+
+  return { ok: true, reorderedCount: specsToRestore.length };
+}
+
 export function applyEffectStackPresetAction(opts: {
   components: Array<{
     displayName: string;
@@ -1247,29 +1819,28 @@ export function applyEffectStackPresetAction(opts: {
       if (isIntrinsicEffectMatchName(spec.matchName)) {
         targetComp = findNthComponent(domClip, spec.matchName, spec.displayName, 0);
       } else {
-        var beforeCount = countMatchingComponents(domClip, spec.matchName, spec.displayName);
         var qeFx = resolveQeEffect(spec.mediaType, spec.displayName, spec.matchName, spec.instanceName);
         if (!qeFx || !qeItem) {
           skippedComponents.push(spec.displayName || spec.matchName);
           continue;
         }
         try {
-          if (spec.mediaType === 'audio' && qeItem.addAudioEffect) {
-            qeItem.addAudioEffect(qeFx);
-          } else if (qeItem.addVideoEffect) {
-            qeItem.addVideoEffect(qeFx);
-          }
+          var addedRes = addQeEffectAndFindDomTarget(
+            seq,
+            qeSeq,
+            domClip,
+            clipInfo.trackType,
+            clipInfo.trackIndex,
+            qeFx,
+            spec.matchName,
+            spec.displayName,
+          );
+          domClip = addedRes.domClip;
+          targetComp = addedRes.targetComp;
         } catch (e) {
           skippedComponents.push(spec.displayName || spec.matchName);
           continue;
         }
-
-        // Refresh DOM reference after QE mutation
-        var refreshed = findDomClipWithTrack(seq, String(domClip.nodeId || ''), domClip);
-        if (refreshed && refreshed.clip) {
-          domClip = refreshed.clip;
-        }
-        targetComp = findNthComponent(domClip, spec.matchName, spec.displayName, beforeCount);
       }
 
       if (!targetComp) {
@@ -1278,70 +1849,7 @@ export function applyEffectStackPresetAction(opts: {
       }
 
       appliedComponents++;
-      var clipFrame = resolveClipTimeFrame(seq, domClip);
-      var keyBaseTicks = clipFrame.srcInTicks;
-      var keySpan = clipFrame.srcSpanTicks;
-
-      var isMotionComp =
-        spec.matchName === 'AE.ADBE Motion' || spec.matchName === 'AE.ADBE Geometry2';
-      var uniformScaleEnabled = false;
-      if (isMotionComp) {
-        for (var uIdx = 0; uIdx < spec.params.length; uIdx++) {
-          if (
-            String(spec.params[uIdx].displayName || '') === 'Uniform Scale' &&
-            Boolean(spec.params[uIdx].value)
-          ) {
-            uniformScaleEnabled = true;
-            break;
-          }
-        }
-      }
-
-      var nameOccurrenceCounts: Record<string, number> = {};
-      for (var pIdx = 0; pIdx < spec.params.length; pIdx++) {
-        var paramSpec = spec.params[pIdx];
-        var pName = String(paramSpec.displayName || '');
-        var occ = nameOccurrenceCounts[pName] ? nameOccurrenceCounts[pName] : 0;
-        if (pName) nameOccurrenceCounts[pName] = occ + 1;
-
-        if (paramSpec.kind === 'opaque') continue;
-        if (isSkippableInternalParamName(pName)) continue;
-        if (uniformScaleEnabled && pName === 'Scale Width') continue;
-
-        var prop = findPropInComponent(targetComp, paramSpec, occ);
-        if (!prop) continue;
-
-        try {
-          if (paramSpec.isTimeVarying && paramSpec.keyframes && paramSpec.keyframes.length > 0) {
-            if (prop.setTimeVarying) prop.setTimeVarying(true);
-            for (var kIdx = 0; kIdx < paramSpec.keyframes.length; kIdx++) {
-              var kf = paramSpec.keyframes[kIdx];
-              var kfTicks = keyBaseTicks + keySpan * kf.offsetRatio;
-              var tObj = makePresetKeyTime(kfTicks);
-              if (prop.addKey) prop.addKey(tObj);
-              if (paramSpec.kind === 'color' && isArrayLike(kf.value) && prop.setColorValueAtKey) {
-                var cArr = kf.value as number[];
-                prop.setColorValueAtKey(tObj, cArr[0], cArr[1], cArr[2], cArr[3], true);
-              } else if (prop.setValueAtKey) {
-                prop.setValueAtKey(tObj, kf.value, true);
-              }
-              if (prop.setInterpolationTypeAtKey) {
-                try {
-                  prop.setInterpolationTypeAtKey(tObj, kf.interp, true);
-                } catch (eInterp) {}
-              }
-            }
-            updatedParams++;
-          } else if (paramSpec.kind === 'color' && isArrayLike(paramSpec.colorValue) && prop.setColorValue) {
-            var rgba = paramSpec.colorValue as number[];
-            prop.setColorValue(rgba[0], rgba[1], rgba[2], rgba[3], true);
-            updatedParams++;
-          } else if (prop.setValue && paramSpec.value !== null && paramSpec.value !== undefined) {
-            prop.setValue(paramSpec.value, true);
-            updatedParams++;
-          }
-        } catch (eParam) {}
-      }
+      updatedParams += applyCapturedParamsToComponent(seq, domClip, targetComp, spec);
     }
   }
 

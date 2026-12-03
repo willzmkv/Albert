@@ -47,7 +47,7 @@ export function filePathToUrl(filePath: string): string {
   return encodeURI(`file://${normalized}`).replace(/#/g, '%23');
 }
 
-const EXPECTED_HOST_VERSION = '2026-12-03-v12';
+const EXPECTED_HOST_VERSION = '2026-12-03-v13';
 let jsxReloadPromise: Promise<string | null> | null = null;
 let hostInitPromise: Promise<void> | null = null;
 
@@ -354,6 +354,8 @@ export const hostApi = {
   }) => callJsx<{ ok: boolean }>('setClipEffectParam', payload),
   removeClipEffect: (payload: { clipNodeId?: string; componentIndex: number }) =>
     callJsx<{ ok: boolean; removedName: string }>('removeClipEffect', payload),
+  reorderClipEffects: (payload: { clipNodeId?: string; orderedComponentIndices: number[] }) =>
+    callJsx<{ ok: boolean; reorderedCount: number }>('reorderClipEffects', payload),
   captureClipEffectsPreset: (payload: { clipNodeId?: string; componentIndices: number[] }) =>
     callJsx<{ components: EffectPresetComponentSnapshot[] }>('captureClipEffectsPreset', payload),
   applyEffectStackPreset: (payload: { components: EffectStackPreset['components'] }) =>

@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  ArrowDown,
+  ArrowUp,
   BookmarkPlus,
   Check,
   ChevronDown,
@@ -8,6 +10,7 @@ import {
   Clock,
   Folder,
   FolderOpen,
+  GripVertical,
   Layers,
   List,
   Plus,
@@ -79,6 +82,7 @@ export const EffectsPanel: React.FC = () => {
   const applySelectedEffectPresets = useAlbertStore((s) => s.applySelectedEffectPresets);
   const saveCombinedPresetsAsStack = useAlbertStore((s) => s.saveCombinedPresetsAsStack);
   const removeClipEffect = useAlbertStore((s) => s.removeClipEffect);
+  const reorderClipEffects = useAlbertStore((s) => s.reorderClipEffects);
   const setEffectFolderExpanded = useAlbertStore((s) => s.setEffectFolderExpanded);
   const setEffectFoldersExpandedBatch = useAlbertStore((s) => s.setEffectFoldersExpandedBatch);
   const setClipEffectParam = useAlbertStore((s) => s.setClipEffectParam);
@@ -109,6 +113,8 @@ export const EffectsPanel: React.FC = () => {
   const [expandedCompIndices, setExpandedCompIndices] = useState<Record<number, boolean>>({});
   const [selectedForStack, setSelectedForStack] = useState<Record<number, boolean>>({});
   const [stackPresetName, setStackPresetName] = useState<string>('');
+  const [draggedCompIndex, setDraggedCompIndex] = useState<number | null>(null);
+  const [dragOverCompIndex, setDragOverCompIndex] = useState<number | null>(null);
 
   const allCatalog = useMemo(() => flattenCatalogEffects(effectsCatalog), [effectsCatalog]);
 
@@ -862,12 +868,45 @@ export const EffectsPanel: React.FC = () => {
                   const k = c.matchName || c.displayName;
                   totalByKey.set(k, (totalByKey.get(k) ?? 0) + 1);
                 }
+                const movableIndices = components
+                  .filter((c) => !c.isIntrinsic)
+                  .map((c) => c.componentIndex);
+                const moveByDelta = (compIdx: number, delta: -1 | 1) => {
+                  const pos = movableIndices.indexOf(compIdx);
+                  const nextPos = pos + delta;
+                  if (pos < 0 || nextPos < 0 || nextPos >= movableIndices.length) return;
+                  const nextOrder = movableIndices.slice();
+                  const tmp = nextOrder[pos];
+                  nextOrder[pos] = nextOrder[nextPos];
+                  nextOrder[nextPos] = tmp;
+                  void reorderClipEffects(nextOrder);
+                };
+                const handleDropOnCard = (targetCompIdx: number) => {
+                  if (draggedCompIndex === null || draggedCompIndex === targetCompIdx) {
+                    setDraggedCompIndex(null);
+                    setDragOverCompIndex(null);
+                    return;
+                  }
+                  const fromPos = movableIndices.indexOf(draggedCompIndex);
+                  const toPos = movableIndices.indexOf(targetCompIdx);
+                  setDraggedCompIndex(null);
+                  setDragOverCompIndex(null);
+                  if (fromPos < 0 || toPos < 0) return;
+                  const nextOrder = movableIndices.slice();
+                  const [moved] = nextOrder.splice(fromPos, 1);
+                  nextOrder.splice(toPos, 0, moved);
+                  void reorderClipEffects(nextOrder);
+                };
+
                 const seenByKey = new Map<string, number>();
                 return components.map((comp) => {
                   const k = comp.matchName || comp.displayName;
                   const nth = (seenByKey.get(k) ?? 0) + 1;
                   seenByKey.set(k, nth);
                   const total = totalByKey.get(k) ?? 1;
+                  const movablePos = comp.isIntrinsic ? -1 : movableIndices.indexOf(comp.componentIndex);
+                  const canMoveUp = movablePos > 0;
+                  const canMoveDown = movablePos >= 0 && movablePos < movableIndices.length - 1;
                   return (
                     <EffectComponentCard
                       key={`${comp.componentIndex}:${comp.matchName}`}
@@ -881,8 +920,21 @@ export const EffectsPanel: React.FC = () => {
                       seqHeight={clipEffectsState.sequenceHeight ?? 1080}
                       expanded={Boolean(expandedCompIndices[comp.componentIndex])}
                       checkedForStack={Boolean(selectedForStack[comp.componentIndex])}
+                      canMoveUp={canMoveUp}
+                      canMoveDown={canMoveDown}
+                      reorderingDisabled={applyingEffects}
+                      isDragTarget={dragOverCompIndex === comp.componentIndex && draggedCompIndex !== comp.componentIndex}
                       onToggleExpanded={() => toggleExpanded(comp.componentIndex)}
                       onToggleChecked={() => toggleCheckedForStack(comp.componentIndex)}
+                      onMoveUp={() => moveByDelta(comp.componentIndex, -1)}
+                      onMoveDown={() => moveByDelta(comp.componentIndex, 1)}
+                      onDragStartCard={() => setDraggedCompIndex(comp.componentIndex)}
+                      onDragOverCard={() => setDragOverCompIndex(comp.componentIndex)}
+                      onDropCard={() => handleDropOnCard(comp.componentIndex)}
+                      onDragEndCard={() => {
+                        setDraggedCompIndex(null);
+                        setDragOverCompIndex(null);
+                      }}
                       onRemoveComponent={() => void removeClipEffect(comp.componentIndex)}
                       onUpdateParam={setClipEffectParam}
                       onOpenCurves={() => setActiveTab('curves')}
@@ -1123,8 +1175,18 @@ interface EffectComponentCardProps {
   seqHeight: number;
   expanded: boolean;
   checkedForStack: boolean;
+  canMoveUp: boolean;
+  canMoveDown: boolean;
+  reorderingDisabled: boolean;
+  isDragTarget: boolean;
   onToggleExpanded: () => void;
   onToggleChecked: () => void;
+  onMoveUp: () => void;
+  onMoveDown: () => void;
+  onDragStartCard: () => void;
+  onDragOverCard: () => void;
+  onDropCard: () => void;
+  onDragEndCard: () => void;
   onRemoveComponent: () => void;
   onUpdateParam: (opts: {
     clipNodeId?: string;
@@ -1150,19 +1212,59 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
   seqHeight,
   expanded,
   checkedForStack,
+  canMoveUp,
+  canMoveDown,
+  reorderingDisabled,
+  isDragTarget,
   onToggleExpanded,
   onToggleChecked,
+  onMoveUp,
+  onMoveDown,
+  onDragStartCard,
+  onDragOverCard,
+  onDropCard,
+  onDragEndCard,
   onRemoveComponent,
   onUpdateParam,
   onOpenCurves,
 }) => {
+  const canReorder = !component.isIntrinsic && (canMoveUp || canMoveDown);
   return (
-    <div className="prop-group">
+    <div
+      className={`prop-group ${isDragTarget ? 'ec-card-drop-target' : ''}`}
+      draggable={!component.isIntrinsic && !reorderingDisabled}
+      onDragStart={(e) => {
+        if (component.isIntrinsic || reorderingDisabled) return;
+        e.dataTransfer.effectAllowed = 'move';
+        onDragStartCard();
+      }}
+      onDragOver={(e) => {
+        if (component.isIntrinsic || reorderingDisabled) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        onDragOverCard();
+      }}
+      onDrop={(e) => {
+        if (component.isIntrinsic || reorderingDisabled) return;
+        e.preventDefault();
+        onDropCard();
+      }}
+      onDragEnd={onDragEndCard}
+    >
       <div className="prop-group-header" style={{ justifyContent: 'space-between', gap: 6 }}>
         <div
           style={{ display: 'flex', alignItems: 'center', gap: 5, flex: 1, minWidth: 0, cursor: 'pointer' }}
           onClick={onToggleExpanded}
         >
+          {!component.isIntrinsic && (
+            <span
+              className="ec-drag-grip"
+              title="Arraste para reordenar este efeito no Premiere"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <GripVertical size={11} />
+            </span>
+          )}
           {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
           <span className="ec-fx-badge">fx</span>
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -1171,7 +1273,29 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
           {instanceLabel && <span className="curves-pill">{instanceLabel}</span>}
           {component.isIntrinsic && <span className="curves-pill">Nativo</span>}
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+          {canReorder && (
+            <div className="ec-reorder-group" onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                className="icon-btn ec-reorder-btn"
+                disabled={reorderingDisabled || !canMoveUp}
+                title="Mover efeito para cima na pilha do Premiere"
+                onClick={onMoveUp}
+              >
+                <ArrowUp size={11} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn ec-reorder-btn"
+                disabled={reorderingDisabled || !canMoveDown}
+                title="Mover efeito para baixo na pilha do Premiere"
+                onClick={onMoveDown}
+              >
+                <ArrowDown size={11} />
+              </button>
+            </div>
+          )}
           <label
             className={`effects-stack-pill ${checkedForStack ? 'active' : ''}`}
             title="Marcar para incluir ao salvar múltiplos efeitos como 1 Preset Stack"

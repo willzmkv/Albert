@@ -166,6 +166,7 @@ interface AlbertStoreState {
     folderPath?: string,
   ) => Promise<boolean>;
   removeClipEffect: (componentIndex: number) => Promise<void>;
+  reorderClipEffects: (orderedComponentIndices: number[]) => Promise<void>;
   setEffectFolderExpanded: (folderPath: string, expanded: boolean) => void;
   setEffectFoldersExpandedBatch: (patch: Record<string, boolean>) => void;
   setClipEffectParam: (opts: {
@@ -1338,6 +1339,18 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     } catch (err) {
       set({ errorMessage: err instanceof Error ? err.message : String(err) });
     }
+  },
+
+  reorderClipEffects: async (orderedComponentIndices) => {
+    if (orderedComponentIndices.length < 2) return;
+    const clipNodeId = get().clipEffectsState?.clipNodeId ?? undefined;
+    await executeGuardedEffectsApply(set, get, async () => {
+      const res = await hostApi.reorderClipEffects({
+        clipNodeId,
+        orderedComponentIndices,
+      });
+      return `Ordem dos efeitos atualizada no Premiere (${res.reorderedCount} efeito(s)).`;
+    });
   },
 
   setEffectFolderExpanded: (folderPath, expanded) =>

@@ -26,6 +26,7 @@ import {
   getClipEffectsStateAction,
   getInstalledEffectsAction,
   removeClipEffectAction,
+  reorderClipEffectsAction,
   setClipEffectParamAction,
 } from './effectsHost';
 
@@ -84,7 +85,7 @@ function onProjectChanged(): void {
   }
 }
 
-var ALBERT_HOST_VERSION = '2026-12-03-v12';
+var ALBERT_HOST_VERSION = '2026-12-03-v13';
 
 function enableQeIfPresent(): void {
   try {
@@ -205,6 +206,9 @@ $.albert = {
   }),
   removeClipEffect: wrapCall(function (opts) {
     return removeClipEffectAction(opts);
+  }),
+  reorderClipEffects: wrapCall(function (opts) {
+    return reorderClipEffectsAction(opts);
   }),
   captureClipEffectsPreset: wrapCall(function (opts) {
     return captureClipEffectsPresetAction(opts);

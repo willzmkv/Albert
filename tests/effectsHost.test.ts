@@ -493,4 +493,325 @@ describe('effectsHost ExtendScript bundle', () => {
     );
     expect(targetMotionPos.getKeys()).toHaveLength(1);
   });
+
+  it('aligns Premiere Effect Controls order when DOM prepends, reorders effects preserving keyframes/params, and guards unresolvable effects', () => {
+    const jsxCode = fs.readFileSync(
+      path.resolve(import.meta.dirname, '..', 'dist', 'jsx', 'albert-ppro.jsx'),
+      'utf8',
+    );
+    const TICKS = 254016000000;
+
+    function buildRoundedCropProps() {
+      const leftProp = createFakeProp('Left', 0);
+      const list = [
+        leftProp,
+        createFakeProp('Right', 0),
+        createFakeProp('Roundness', 0),
+        createFakeProp('Left', 0),
+      ];
+      return Object.assign(list, { numItems: list.length });
+    }
+
+    function buildDropShadowProps() {
+      const list = [
+        createFakeProp('Shadow Color', 0, [255, 0, 0, 0]),
+        createFakeProp('Opacity', 127),
+      ];
+      return Object.assign(list, { numItems: list.length });
+    }
+
+    const opacityComp = {
+      displayName: 'Opacity',
+      matchName: 'AE.ADBE Opacity',
+      properties: Object.assign([createFakeProp('Opacity', 100)], { numItems: 1 }),
+    };
+    const motionComp = {
+      displayName: 'Motion',
+      matchName: 'AE.ADBE Motion',
+      properties: Object.assign([createFakeProp('Scale', 100)], { numItems: 1 }),
+    };
+
+    const domComps: any = Object.assign([opacityComp, motionComp], { numItems: 2 });
+    const qeComps: Array<{ name: string; matchName: string }> = [
+      { name: 'Opacity', matchName: 'AE.ADBE Opacity' },
+      { name: 'Motion', matchName: 'AE.ADBE Motion' },
+    ];
+
+    const clip = {
+      nodeId: 'clip-order-1',
+      name: 'video proxmox.mp4',
+      start: { ticks: '0', seconds: 0 },
+      end: { ticks: String(5 * TICKS), seconds: 5 },
+      inPoint: { ticks: '0', seconds: 0 },
+      outPoint: { ticks: String(5 * TICKS), seconds: 5 },
+      components: domComps,
+    };
+
+    const makeQeComp = (entry: { name: string; matchName: string }) => ({
+      name: entry.name,
+      matchName: entry.matchName,
+      remove: () => {
+        const qi = qeComps.indexOf(entry);
+        if (qi >= 0) qeComps.splice(qi, 1);
+        const di = domComps.findIndex(
+          (c: any) => c.matchName === entry.matchName && c.displayName === entry.name,
+        );
+        if (di >= 0) {
+          domComps.splice(di, 1);
+          domComps.numItems = domComps.length;
+        }
+      },
+    });
+
+    const seq = {
+      frameSizeHorizontal: 3840,
+      frameSizeVertical: 2160,
+      getSettings: () => ({ videoFrameRate: { ticks: String(Math.round(TICKS / 30)) } }),
+      getPlayerPosition: () => ({ ticks: String(1 * TICKS), seconds: 1 }),
+      getSelection: () => [clip],
+      videoTracks: Object.assign([{ clips: Object.assign([clip], { numItems: 1 }) }], { numTracks: 1 }),
+      audioTracks: Object.assign([], { numTracks: 0 }),
+    };
+
+    // Simulate Premiere behavior: DOM prepends non-intrinsic effects at index 2 while QE/UI appends in execution order
+    const qeItem: any = {
+      type: 'Clip',
+      name: 'video proxmox.mp4',
+      start: clip.start,
+      get numComponents() {
+        return qeComps.length;
+      },
+      getComponentAt: (idx: number) => (qeComps[idx] ? makeQeComp(qeComps[idx]) : null),
+      addVideoEffect: (fx: any) => {
+        qeComps.push({ name: fx.name, matchName: fx.matchName });
+        domComps.splice(2, 0, fx.makeComponent());
+        domComps.numItems = domComps.length;
+      },
+    };
+
+    const templates: Record<string, any> = {
+      'Drop Shadow': {
+        name: 'Drop Shadow',
+        matchName: 'AE.ADBE Drop Shadow',
+        makeComponent: () => ({
+          displayName: 'Drop Shadow',
+          matchName: 'AE.ADBE Drop Shadow',
+          properties: buildDropShadowProps(),
+        }),
+      },
+      'Rounded Crop': {
+        name: 'Rounded Crop',
+        matchName: 'AE.Impact_Crop_FX',
+        makeComponent: () => ({
+          displayName: 'Rounded Crop',
+          matchName: 'AE.Impact_Crop_FX',
+          properties: buildRoundedCropProps(),
+        }),
+      },
+    };
+
+    const sandbox: Record<string, unknown> = {
+      $: {},
+      Time: class {
+        ticks = '0';
+        seconds = 0;
+      },
+      app: { enableQE: () => {}, project: { activeSequence: seq } },
+      qe: {
+        project: {
+          getVideoEffectByName: (n: string) => templates[n] ?? null,
+          getActiveSequence: () => ({
+            getVideoTrackAt: () => ({ numItems: 1, getItemAt: () => qeItem }),
+            getAudioTrackAt: () => null,
+          }),
+        },
+      },
+      ExternalObject: class {},
+      CSXSEvent: class {
+        dispatch() {}
+      },
+    };
+    vm.runInNewContext(jsxCode, sandbox);
+    const albert = (sandbox.$ as { albert: Record<string, (arg?: string) => string> }).albert;
+
+    // 1) Apply stack [Drop Shadow, Rounded Crop]; DOM prepends Rounded Crop before Drop Shadow
+    JSON.parse(
+      albert.applyEffectStackPreset(
+        JSON.stringify({
+          components: [
+            {
+              displayName: 'Drop Shadow',
+              matchName: 'AE.ADBE Drop Shadow',
+              mediaType: 'video',
+              params: [{ paramIndex: 1, displayName: 'Opacity', kind: 'number', value: 204 }],
+            },
+            {
+              displayName: 'Rounded Crop',
+              matchName: 'AE.Impact_Crop_FX',
+              mediaType: 'video',
+              params: [
+                {
+                  paramIndex: 0,
+                  displayName: 'Left',
+                  kind: 'number',
+                  value: 5.1,
+                  isTimeVarying: true,
+                  keyframes: [
+                    { offsetRatio: 0.2, relSeconds: 1, value: 2.5, interp: 5 },
+                    { offsetRatio: 0.8, relSeconds: 4, value: 5.1, interp: 5 },
+                  ],
+                },
+                { paramIndex: 2, displayName: 'Roundness', kind: 'number', value: 5 },
+                { paramIndex: 3, displayName: 'Left', kind: 'number', value: 0 },
+              ],
+            },
+          ],
+        }),
+      ),
+    );
+
+    // Raw DOM is [Opacity, Motion, Rounded Crop, Drop Shadow], but Albert aligns with Premiere Effect Controls UI order
+    expect(domComps.map((c: any) => c.displayName)).toEqual([
+      'Opacity',
+      'Motion',
+      'Rounded Crop',
+      'Drop Shadow',
+    ]);
+    const stateBeforeReorder = JSON.parse(albert.getClipEffectsState()).result;
+    expect(stateBeforeReorder.components.map((c: any) => c.displayName)).toEqual([
+      'Motion',
+      'Opacity',
+      'Drop Shadow',
+      'Rounded Crop',
+    ]);
+
+    const dropIdx = stateBeforeReorder.components[2].componentIndex;
+    const cropIdx = stateBeforeReorder.components[3].componentIndex;
+
+    // 2) Reorder from Albert: put Rounded Crop BEFORE Drop Shadow -> [cropIdx, dropIdx]
+    const reordered = JSON.parse(
+      albert.reorderClipEffects(JSON.stringify({ orderedComponentIndices: [cropIdx, dropIdx] })),
+    ).result;
+    expect(reordered).toEqual({ ok: true, reorderedCount: 2 });
+
+    // Verify Premiere UI/QE execution stack actually moved Rounded Crop before Drop Shadow
+    expect(qeComps.map((q) => q.name)).toEqual(['Opacity', 'Motion', 'Rounded Crop', 'Drop Shadow']);
+    const stateAfterReorder = JSON.parse(albert.getClipEffectsState()).result;
+    expect(stateAfterReorder.components.map((c: any) => c.displayName)).toEqual([
+      'Motion',
+      'Opacity',
+      'Rounded Crop',
+      'Drop Shadow',
+    ]);
+
+    // Verify all values, duplicate param slots, AND keyframes survived reordering intact
+    const cropAfter = stateAfterReorder.components[2];
+    const dropAfter = stateAfterReorder.components[3];
+    expect(cropAfter.properties[0].displayName).toBe('Left');
+    expect(cropAfter.properties[0].keyframes).toHaveLength(2);
+    expect(cropAfter.properties[0].keyframes[1].value).toBe(5.1);
+    expect(cropAfter.properties[2].value).toBe(5);
+    expect(cropAfter.properties[3].value).toBe(0);
+    expect(dropAfter.properties[1].value).toBe(204);
+
+    // Verify captureClipEffectsPreset preserves the new Effect Controls order
+    const capturedAfter = JSON.parse(
+      albert.captureClipEffectsPreset(
+        JSON.stringify({ componentIndices: [cropAfter.componentIndex, dropAfter.componentIndex] }),
+      ),
+    ).result;
+    expect(capturedAfter.components.map((c: any) => c.displayName)).toEqual([
+      'Rounded Crop',
+      'Drop Shadow',
+    ]);
+
+    // 3) Preflight check: refuse reorder without deleting anything if a clip has an unresolvable effect
+    qeComps.push({ name: 'MissingThirdPartyFX', matchName: 'AE.Missing' });
+    domComps.push({
+      displayName: 'MissingThirdPartyFX',
+      matchName: 'AE.Missing',
+      properties: Object.assign([], { numItems: 0 }),
+    });
+    domComps.numItems = domComps.length;
+    const beforeAbortCount = domComps.length;
+    const abortRes = JSON.parse(
+      albert.reorderClipEffects(JSON.stringify({ orderedComponentIndices: [cropAfter.componentIndex] })),
+    );
+    expect(abortRes.error).toContain('para reordenar sem perda');
+    expect(domComps).toHaveLength(beforeAbortCount);
+
+    // 4) Dual-prepend case (when BOTH QE & DOM prepend at index 2): calibration flips non-intrinsic order back to UI order
+    const dualDom: any = Object.assign([opacityComp, motionComp], { numItems: 2 });
+    const dualQe: Array<{ name: string; matchName: string }> = [
+      { name: 'Opacity', matchName: 'AE.ADBE Opacity' },
+      { name: 'Motion', matchName: 'AE.ADBE Motion' },
+    ];
+    const dualClip = { ...clip, nodeId: 'clip-dual', components: dualDom };
+    const dualQeItem = {
+      type: 'Clip',
+      name: 'video proxmox.mp4',
+      start: clip.start,
+      get numComponents() {
+        return dualQe.length;
+      },
+      getComponentAt: (idx: number) =>
+        dualQe[idx] ? { name: dualQe[idx].name, matchName: dualQe[idx].matchName } : null,
+      addVideoEffect: (fx: any) => {
+        dualQe.splice(2, 0, { name: fx.name, matchName: fx.matchName });
+        dualDom.splice(2, 0, fx.makeComponent());
+        dualDom.numItems = dualDom.length;
+      },
+    };
+    const dualSandbox: Record<string, unknown> = {
+      $: {},
+      Time: class {
+        ticks = '0';
+        seconds = 0;
+      },
+      app: {
+        enableQE: () => {},
+        project: {
+          activeSequence: {
+            ...seq,
+            getSelection: () => [dualClip],
+            videoTracks: Object.assign([{ clips: Object.assign([dualClip], { numItems: 1 }) }], {
+              numTracks: 1,
+            }),
+          },
+        },
+      },
+      qe: {
+        project: {
+          getVideoEffectByName: (n: string) => templates[n] ?? null,
+          getActiveSequence: () => ({
+            getVideoTrackAt: () => ({ numItems: 1, getItemAt: () => dualQeItem }),
+            getAudioTrackAt: () => null,
+          }),
+        },
+      },
+      ExternalObject: class {},
+      CSXSEvent: class {
+        dispatch() {}
+      },
+    };
+    vm.runInNewContext(jsxCode, dualSandbox);
+    const dualAlbert = (dualSandbox.$ as { albert: Record<string, (arg?: string) => string> }).albert;
+    JSON.parse(
+      dualAlbert.applyMultipleInstalledEffects(
+        JSON.stringify({
+          effects: [
+            { effectName: 'Rounded Crop', effectKind: 'videoEffect' },
+            { effectName: 'Drop Shadow', effectKind: 'videoEffect' },
+          ],
+        }),
+      ),
+    );
+    const dualState = JSON.parse(dualAlbert.getClipEffectsState()).result;
+    expect(dualState.components.map((c: any) => c.displayName)).toEqual([
+      'Motion',
+      'Opacity',
+      'Rounded Crop',
+      'Drop Shadow',
+    ]);
+  });
 });
