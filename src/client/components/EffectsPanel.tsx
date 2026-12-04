@@ -31,6 +31,13 @@ import type {
   TransitionPlacement,
 } from '../../shared/types';
 import { useAlbertStore } from '../state/useAlbertStore';
+import {
+  ALBERT_EFFECT_DND_MIME,
+  clearInternalEffectDrag,
+  getActiveInternalEffectDrag,
+  setActiveInternalEffectDrag,
+  type EffectDragPayload,
+} from '../workspace/effectDragBridge';
 
 export type EffectsSubView = 'presets' | 'catalog';
 type KindFilter = 'all' | InstalledEffectCategory | 'favorites';
@@ -39,15 +46,6 @@ export interface EffectsPanelProps {
   initialSubView?: EffectsSubView;
   /** Callback to focus or open Effect Controls side-by-side inside the workspace stack. */
   onOpenControls?: () => void;
-}
-
-interface EffectDragPayload {
-  payloadKind: 'catalog' | 'preset';
-  label: string;
-  hasVideo: boolean;
-  hasAudio: boolean;
-  effects?: Array<{ effectName: string; effectKind: InstalledEffectCategory }>;
-  components?: EffectPresetComponentSnapshot[];
 }
 
 function buildCatalogDragPayload(entries: CatalogEffectEntry[]): EffectDragPayload {
@@ -72,6 +70,7 @@ function buildPresetDragPayload(presets: EffectStackPreset[]): EffectDragPayload
     hasVideo,
     hasAudio,
     components,
+    presets,
   };
 }
 
@@ -279,28 +278,47 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
     }
   };
 
-  const activeDragRef = useRef<{ payload: EffectDragPayload; tempBricksPath: string } | null>(null);
+  const activeDragRef = useRef<{ payload: EffectDragPayload; tempBricksPath: string | null } | null>(null);
   const dragGhostRef = useRef<HTMLDivElement | null>(null);
 
   const handleEffectDragStart = (e: React.DragEvent, payload: EffectDragPayload) => {
     e.stopPropagation();
-    if (!bricksEnabled || applyingEffects) {
+    if (applyingEffects) {
       e.preventDefault();
       return;
     }
-    const bricksPath = prepareEffectBricksDrag({
-      label: payload.label,
-      hasVideo: payload.hasVideo,
-      hasAudio: payload.hasAudio,
-    });
-    if (!bricksPath) {
-      e.preventDefault();
-      return;
+    setActiveInternalEffectDrag(payload);
+    if (e.dataTransfer?.setData) {
+      try {
+        e.dataTransfer.setData(
+          ALBERT_EFFECT_DND_MIME,
+          JSON.stringify({
+            payloadKind: payload.payloadKind,
+            label: payload.label,
+            hasVideo: payload.hasVideo,
+            hasAudio: payload.hasAudio,
+            effects: payload.effects,
+            components: payload.components,
+          }),
+        );
+      } catch {
+        // Ignore MIME write quirks
+      }
+      e.dataTransfer.effectAllowed = 'copy';
+      e.dataTransfer.dropEffect = 'copy';
+    }
+    const bricksPath = bricksEnabled
+      ? prepareEffectBricksDrag({
+          label: payload.label,
+          hasVideo: payload.hasVideo,
+          hasAudio: payload.hasAudio,
+        })
+      : null;
+    if (bricksPath && e.dataTransfer?.setData) {
+      e.dataTransfer.setData('com.adobe.cep.dnd.file.0', bricksPath);
     }
     activeDragRef.current = { payload, tempBricksPath: bricksPath };
-    e.dataTransfer.setData('com.adobe.cep.dnd.file.0', bricksPath);
-    e.dataTransfer.dropEffect = 'copy';
-    if (dragGhostRef.current && e.dataTransfer.setDragImage) {
+    if (dragGhostRef.current && e.dataTransfer?.setDragImage) {
       dragGhostRef.current.textContent = payload.label;
       e.dataTransfer.setDragImage(dragGhostRef.current, 10, 10);
     }
@@ -309,13 +327,18 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
   const handleEffectDragEnd = () => {
     const current = activeDragRef.current;
     activeDragRef.current = null;
+    const internalState = getActiveInternalEffectDrag();
+    clearInternalEffectDrag();
     if (!current) return;
+    const droppedInsideAlbert = Boolean(internalState?.droppedInsideAlbert);
+    if (!droppedInsideAlbert && !current.tempBricksPath) return;
     void finishEffectBricksDrop({
       payloadKind: current.payload.payloadKind,
       label: current.payload.label,
       effects: current.payload.effects,
       components: current.payload.components,
       tempBricksPath: current.tempBricksPath,
+      droppedInsideAlbert,
     }).catch(() => {});
   };
 
@@ -888,16 +911,18 @@ const PresetRowCard: React.FC<PresetRowCardProps> = ({
   return (
     <div
       className={`effects-row-card ${selected ? 'selected' : ''}`}
-      draggable={bricksEnabled && !applying}
+      draggable={!applying}
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
-      title={bricksEnabled ? 'Arraste para um clipe na timeline ou clique para selecionar' : undefined}
+      title={
+        bricksEnabled
+          ? 'Arraste para um clipe na timeline ou para o painel Effect Controls ao lado'
+          : 'Arraste para o painel Effect Controls ao lado ou clique em Aplicar'
+      }
     >
-      {bricksEnabled && (
-        <span className="effects-row-grip" aria-hidden="true">
-          <GripVertical size={11} />
-        </span>
-      )}
+      <span className="effects-row-grip" aria-hidden="true">
+        <GripVertical size={11} />
+      </span>
       <label
         className="effects-catalog-check"
         title="Selecionar para aplicar em lote ou salvar como Stack"
@@ -980,16 +1005,18 @@ const CatalogEffectRow: React.FC<CatalogEffectRowProps> = ({
 }) => (
   <div
     className={`effects-row-card ${selected ? 'selected' : ''}`}
-    draggable={bricksEnabled && !applying}
+    draggable={!applying}
     onDragStart={onDragStart}
     onDragEnd={onDragEnd}
-    title={bricksEnabled ? 'Arraste para um clipe na timeline ou clique para selecionar' : undefined}
+    title={
+      bricksEnabled
+        ? 'Arraste para um clipe na timeline ou para o painel Effect Controls ao lado'
+        : 'Arraste para o painel Effect Controls ao lado ou clique para selecionar'
+    }
   >
-    {bricksEnabled && (
-      <span className="effects-row-grip" aria-hidden="true">
-        <GripVertical size={11} />
-      </span>
-    )}
+    <span className="effects-row-grip" aria-hidden="true">
+      <GripVertical size={11} />
+    </span>
     <label
       className="effects-catalog-check"
       title="Selecionar para aplicar em lote ou salvar Preset"
@@ -1171,13 +1198,13 @@ const BatchSelectionBar: React.FC<BatchSelectionBarProps> = ({
       <span style={{ fontWeight: 600, fontSize: 11 }}>
         {count} {unitLabel} selecionado(s)
       </span>
-      {bricksEnabled && onDragStart && (
+      {onDragStart && (
         <span
           className="effects-drag-handle"
           draggable={!applying}
           onDragStart={onDragStart}
           onDragEnd={onDragEnd}
-          title="Arraste todos os selecionados para um clipe na timeline"
+          title="Arraste todos os selecionados para a timeline ou para o Effect Controls ao lado"
         >
           <GripVertical size={11} />
           <span>Arrastar ({count})</span>

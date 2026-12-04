@@ -65,6 +65,8 @@ describe('ES3 ExtendScript build output', () => {
     expect(typeof albert!.getInstalledEffects).toBe('function');
     expect(typeof albert!.applyEffectStackPreset).toBe('function');
     expect(typeof albert!.dropBricks).toBe('function');
+    expect(typeof albert!.captureClipPreviewFrame).toBe('function');
+    expect(typeof albert!.captureMogrtPreview).toBe('function');
     expect(typeof albert!.undo).toBe('function');
 
     // Calling undo or getInstalledEffects without `qe` must return valid JSON, never crash

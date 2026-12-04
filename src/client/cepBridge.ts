@@ -48,7 +48,7 @@ export function filePathToUrl(filePath: string): string {
   return encodeURI(`file://${normalized}`).replace(/#/g, '%23');
 }
 
-export const EXPECTED_HOST_VERSION = '2026-12-03-v21';
+export const EXPECTED_HOST_VERSION = '2026-12-04-v22';
 
 export interface HostSessionInfo {
   ok: boolean;
@@ -442,7 +442,9 @@ export const hostApi = {
     outputPath: string;
     durationSeconds?: number;
     sampleRatio?: number;
-  }) => callJsx<{ ok: boolean; outputPath: string }>('captureMogrtPreview', payload),
+    outputPaths?: string[];
+    sampleRatios?: number[];
+  }) => callJsx<{ ok: boolean; outputPath: string; outputPaths?: string[] }>('captureMogrtPreview', payload),
   undo: () => callJsx<{ ok: boolean }>('undo'),
   redo: () => callJsx<{ ok: boolean }>('redo'),
   getAnimatedProperties: () => callJsx<AnimatedPropertiesState>('getAnimatedProperties'),

@@ -412,6 +412,7 @@ interface AlbertStoreState {
     effects?: Array<{ effectName: string; effectKind: InstalledEffectCategory }>;
     components?: EffectPresetComponentSnapshot[];
     tempBricksPath?: string | null;
+    droppedInsideAlbert?: boolean;
   }) => Promise<void>;
   setEffectFolderExpanded: (folderPath: string, expanded: boolean) => void;
   setEffectFoldersExpandedBatch: (patch: Record<string, boolean>) => void;
@@ -1967,22 +1968,31 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     if (!backend) return;
     set((s) => ({
       capturingPreviewIds: { ...s.capturingPreviewIds, [item.id]: true },
+      errorMessage: null,
     }));
     try {
-      const targetPng = backend.prev.getMogrtCaptureTargetPath(item);
-      for (const sampleRatio of [0.45, 0.72]) {
-        const cap = await hostApi.captureMogrtPreview({
-          mogrtPath: item.path,
-          outputPath: targetPng,
-          durationSeconds: item.durationSeconds ?? 4,
-          sampleRatio,
+      const { posterPath: targetPng, framePaths } = backend.prev.getMogrtCaptureFrameTargets(item, 5);
+      const sampleRatios = [0.24, 0.42, 0.58, 0.74, 0.88];
+      const cap = await hostApi.captureMogrtPreview({
+        mogrtPath: item.path,
+        outputPath: targetPng,
+        durationSeconds: item.durationSeconds ?? 4,
+        sampleRatio: 0.45,
+        outputPaths: framePaths,
+        sampleRatios,
+      });
+
+      const candidates = cap.outputPaths && cap.outputPaths.length > 0 ? cap.outputPaths : [targetPng];
+      const preview = await backend.prev.finalizeCapturedMogrtFrames(item, candidates);
+      if (preview) {
+        set((s) => ({
+          previews: { ...s.previews, [item.id]: preview },
+          statusMessage: `Preview gerado: ${item.capsuleName || item.name}`,
+        }));
+      } else {
+        set({
+          errorMessage: `Não foi possível gerar preview visível para "${item.capsuleName || item.name}". Confirme que há uma sequência aberta com track de vídeo visível.`,
         });
-        if (!cap.ok) continue;
-        const preview = await backend.prev.finalizeCapturedMogrtPoster(item, targetPng);
-        if (preview) {
-          set((s) => ({ previews: { ...s.previews, [item.id]: preview } }));
-          break;
-        }
       }
     } catch (err) {
       set({ errorMessage: err instanceof Error ? err.message : String(err) });
@@ -3653,6 +3663,10 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   },
 
   finishEffectBricksDrop: async (opts) => {
+    if (opts.droppedInsideAlbert) {
+      removeBricksTempFileSafe(opts.tempBricksPath);
+      return;
+    }
     try {
       await executeGuardedEffectsApply(set, get, async () => {
         const res = await hostApi.dropBricksEffect({

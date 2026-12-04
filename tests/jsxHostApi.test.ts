@@ -326,10 +326,10 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
     expect(env.getScaleKeys().get(kfRes.result.ticks)).toBe(85);
   });
 
-  it('bumps hostVersion to 2026-12-03-v21 and exposes ensureTransformEffect + removeClipEffectKeyframe via $.albert and hostApi', async () => {
+  it('bumps hostVersion to 2026-12-04-v22 and exposes ensureTransformEffect + removeClipEffectKeyframe via $.albert and hostApi', async () => {
     const env = createMockPremiereEnv();
     const initRes = JSON.parse(env.albert.initialize()).result;
-    expect(EXPECTED_HOST_VERSION).toBe('2026-12-03-v21');
+    expect(EXPECTED_HOST_VERSION).toBe('2026-12-04-v22');
     expect(initRes.hostVersion).toBe(EXPECTED_HOST_VERSION);
     expect(typeof env.albert.ensureTransformEffect).toBe('function');
     expect(typeof env.albert.removeClipEffectKeyframe).toBe('function');
@@ -431,5 +431,141 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
     } finally {
       g.__adobe_cep__ = prevCep;
     }
+  });
+
+  it('captures multi-frame MOGRT previews onto unmuted tracks and prevents .png.png double extensions', () => {
+    const TICKS_PER_SEC = 254016000000;
+    const virtualFiles = new Map<string, string>();
+    let playerTicks = String(5 * TICKS_PER_SEC);
+    const exportCalls: Array<{ tc: string; path: string }> = [];
+    const importedTracks: number[] = [];
+
+    const makeTime = (sec: number) => ({ seconds: sec, ticks: String(Math.round(sec * TICKS_PER_SEC)) });
+    const tempClip = {
+      nodeId: 'tmp-mogrt',
+      start: makeTime(12),
+      end: makeTime(16),
+      components: { numItems: 0 },
+      remove: () => {},
+    };
+
+    const audioTracks: { numTracks: number; [k: number]: { clips: { numItems: number } } } = {
+      numTracks: 1,
+      0: { clips: { numItems: 0 } },
+    };
+    const seq = {
+      end: String(10 * TICKS_PER_SEC),
+      getPlayerPosition: () => makeTime(Number(playerTicks) / TICKS_PER_SEC),
+      setPlayerPosition: (t: string) => {
+        playerTicks = t;
+      },
+      getSelection: () => [],
+      setSelection: () => {},
+      videoTracks: {
+        numTracks: 2,
+        0: { clips: { numItems: 0 }, isMuted: () => true },
+        1: { clips: { numItems: 0 }, isMuted: () => false },
+      },
+      audioTracks,
+      importMGT: (_mPath: string, _t: string, vIdx: number) => {
+        importedTracks.push(vIdx);
+        return tempClip;
+      },
+    };
+
+    const qeSeq = {
+      CTI: { timecode: '00:00:14:00' },
+      addTracks: () => {
+        audioTracks.numTracks += 1;
+      },
+      removeAudioTrack: () => {
+        audioTracks.numTracks = Math.max(1, audioTracks.numTracks - 1);
+      },
+      exportFramePNG: (tc: string, argPath: string) => {
+        exportCalls.push({ tc, path: argPath });
+        // Simulate Premiere always appending .png
+        virtualFiles.set(`${argPath}.png`, 'PNGDATA');
+        return true;
+      },
+    };
+
+    function MockFile(this: Record<string, unknown>, filePath: string) {
+      const p = String(filePath);
+      return {
+        get exists() {
+          return virtualFiles.has(p);
+        },
+        get length() {
+          return (virtualFiles.get(p) ?? '').length;
+        },
+        parent: { exists: true, create: () => true },
+        copy: (dest: string) => {
+          const val = virtualFiles.get(p);
+          if (!val) return false;
+          virtualFiles.set(String(dest), val);
+          return true;
+        },
+        remove: () => virtualFiles.delete(p),
+      };
+    }
+
+    const sandbox: Record<string, unknown> = {
+      $: {},
+      File: MockFile,
+      Folder: function () {
+        return { exists: true, create: () => true };
+      },
+      app: {
+        enableQE: () => {},
+        addEventListener: () => {},
+        project: { activeSequence: seq },
+      },
+      qe: { project: { getActiveSequence: () => qeSeq } },
+      ExternalObject: function () {},
+      CSXSEvent: function () {},
+      Time: function () {
+        return {
+          _s: 0,
+          get seconds() {
+            return this._s;
+          },
+          set seconds(v: number) {
+            this._s = v;
+            this.ticks = String(Math.round(v * TICKS_PER_SEC));
+          },
+          ticks: '0',
+        };
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    };
+
+    const jsxCode = fs.readFileSync(path.resolve('dist/jsx/albert-ppro.jsx'), 'utf8');
+    vm.runInNewContext(jsxCode, sandbox);
+    const albert = (sandbox.$ as { albert: Record<string, (arg?: string) => string> }).albert;
+
+    const outPaths = ['C:\\Temp\\_AlbertPreviews\\.tmp_f0.png', 'C:\\Temp\\_AlbertPreviews\\.tmp_f1.png'];
+    const raw = albert.captureMogrtPreview(
+      JSON.stringify({
+        mogrtPath: 'C:\\Temp\\Title.mogrt',
+        outputPath: 'C:\\Temp\\_AlbertPreviews\\Title.png',
+        outputPaths: outPaths,
+        sampleRatios: [0.3, 0.7],
+        durationSeconds: 4,
+      }),
+    );
+    const parsed = JSON.parse(raw).result;
+    // Track 0 was muted -> picked unmuted Track 1
+    expect(importedTracks).toEqual([1]);
+    // Passed path without .png so Premiere wrote exact .png without .png.png
+    expect(exportCalls.map((c) => c.path)).toEqual([
+      'C:\\Temp\\_AlbertPreviews\\.tmp_f0',
+      'C:\\Temp\\_AlbertPreviews\\.tmp_f1',
+    ]);
+    expect(parsed.ok).toBe(true);
+    expect(parsed.outputPaths).toEqual(outPaths);
+    expect(virtualFiles.has('C:\\Temp\\_AlbertPreviews\\.tmp_f0.png')).toBe(true);
+    expect(virtualFiles.has('C:\\Temp\\_AlbertPreviews\\.tmp_f0.png.png')).toBe(false);
+    // Restored player position back cleanly
+    expect(playerTicks).toBe(String(5 * TICKS_PER_SEC));
   });
 });

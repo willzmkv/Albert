@@ -29,6 +29,15 @@ import {
   toggleMaximizeGroup,
   getGroupOrder,
 } from '../src/client/workspace/workspaceTree';
+import {
+  ALBERT_EFFECT_DND_MIME,
+  clearInternalEffectDrag,
+  extractEffectDragPayload,
+  hasEffectDragInDataTransfer,
+  markInternalEffectDragDropped,
+  setActiveInternalEffectDrag,
+} from '../src/client/workspace/effectDragBridge';
+import { hostApi } from '../src/client/cepBridge';
 
 describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
   it('renders Effects + Curves simultaneously side-by-side with splitters, tab chrome, and zero draggable="true"', () => {
@@ -254,6 +263,7 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
     expect(css).toContain('.ws-group.ws-pane-compact .ec-timeline-header');
     expect(css).toContain('.tab-label {');
     expect(css).toContain('@media (max-width: 470px)');
+    expect(css).toContain('.ec-external-drop-overlay');
     const media300Idx = css.indexOf('@media (max-width: 300px)');
     expect(media300Idx).toBeGreaterThan(-1);
     expect(css.slice(media300Idx)).toContain('.ec-param-row');
@@ -268,5 +278,51 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
     expect(wsRootTagMatch?.[0]).toBe('<div className="ws-root">');
     expect(wsRootTagMatch?.[0]).not.toContain('blockHtml5DragProps');
     expect(wsRootTagMatch?.[0]).not.toContain('onDragStart');
+  });
+
+  it('tracks internal Effects -> Effect Controls drag payloads and skips Premiere Bricks drop on internal drop', async () => {
+    clearInternalEffectDrag();
+    expect(hasEffectDragInDataTransfer(undefined)).toBe(false);
+
+    setActiveInternalEffectDrag({
+      payloadKind: 'catalog',
+      label: 'Lumetri Color',
+      hasVideo: true,
+      hasAudio: false,
+      effects: [{ effectName: 'Lumetri Color', effectKind: 'videoEffect' }],
+    });
+
+    const mockDt = {
+      types: [ALBERT_EFFECT_DND_MIME],
+      getData: () => '',
+    } as unknown as DataTransfer;
+
+    expect(hasEffectDragInDataTransfer(mockDt)).toBe(true);
+    expect(hasEffectDragInDataTransfer({ types: ['text/plain'], getData: () => '' } as unknown as DataTransfer)).toBe(true);
+    expect(extractEffectDragPayload(mockDt)?.effects?.[0].effectName).toBe('Lumetri Color');
+
+    const dropped = markInternalEffectDragDropped();
+    expect(dropped?.label).toBe('Lumetri Color');
+
+    const bricksSpy = vi.spyOn(hostApi, 'dropBricksEffect').mockResolvedValue({
+      dropped: false,
+      clipNodeId: null,
+      clipName: null,
+      appliedCount: 0,
+      updatedParams: 0,
+      skipped: [],
+    });
+    try {
+      await useAlbertStore.getState().finishEffectBricksDrop({
+        payloadKind: 'catalog',
+        label: 'Lumetri Color',
+        effects: [{ effectName: 'Lumetri Color', effectKind: 'videoEffect' }],
+        droppedInsideAlbert: true,
+      });
+      expect(bricksSpy).not.toHaveBeenCalled();
+    } finally {
+      bricksSpy.mockRestore();
+      clearInternalEffectDrag();
+    }
   });
 });

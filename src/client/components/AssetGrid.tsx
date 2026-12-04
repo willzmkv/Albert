@@ -130,11 +130,11 @@ const AssetCard: React.FC<{ item: AssetItem }> = React.memo(({ item }) => {
             <audio ref={audioRef} src={filePathToUrl(item.path)} preload="none" />
           </>
         ) : hovered && webpUrl ? (
-          <img src={webpUrl} alt={item.name} />
+          <img key={`anim-${webpUrl}`} src={webpUrl} alt={item.name} />
         ) : hovered && webmUrl ? (
-          <video src={webmUrl} autoPlay loop muted playsInline />
+          <video key={`vid-${webmUrl}`} src={webmUrl} autoPlay loop muted playsInline />
         ) : posterUrl ? (
-          <img src={posterUrl} alt={item.name} loading="lazy" />
+          <img key={`poster-${posterUrl}`} src={posterUrl} alt={item.name} loading="lazy" />
         ) : item.kind === 'image' ? (
           <img src={filePathToUrl(item.path)} alt={item.name} loading="lazy" />
         ) : item.kind === 'mogrt' ? (

@@ -2,7 +2,7 @@ import type { AssetItem, PreviewAssets } from '../shared/types';
 import { getNodeBuffer, getNodeModule, getNodeProcess } from './fsBridge';
 import { extractMogrtThumbnails } from './mogrtParser';
 
-export const PREVIEW_SCHEMA_VERSION = 2;
+export const PREVIEW_SCHEMA_VERSION = 3;
 
 export interface PreviewGeneratorOptions {
   cacheDir: string;
@@ -146,50 +146,173 @@ export class PreviewGenerator {
     return path.join(dir, '_AlbertPreviews', `${base}.png`);
   }
 
+  public getMogrtCaptureFrameTargets(
+    item: AssetItem,
+    frameCount = 5,
+  ): { posterPath: string; framePaths: string[] } {
+    const path = getNodeModule('path');
+    const dir = path.dirname(item.path);
+    const base = path.basename(item.path, path.extname(item.path));
+    const folder = path.join(dir, '_AlbertPreviews');
+    const posterPath = path.join(folder, `${base}.png`);
+    const framePaths: string[] = [];
+    for (let i = 0; i < frameCount; i++) {
+      framePaths.push(path.join(folder, `.tmp_${base}_f${i}.png`));
+    }
+    return { posterPath, framePaths };
+  }
+
+  private resolveCapturedImageFile(candidatePath: string): string | null {
+    const fs = getNodeModule('fs');
+    const noExt = candidatePath.replace(/\.png$/i, '');
+    const candidates = [candidatePath, `${candidatePath}.png`, `${noExt}.png`];
+    for (const c of candidates) {
+      try {
+        if (fs.existsSync(c) && fs.statSync(c).size > 0) {
+          return c;
+        }
+      } catch {
+        // Ignore stat error
+      }
+    }
+    return null;
+  }
+
+  private savePreviewResult(item: AssetItem, result: PreviewAssets): PreviewAssets {
+    const fs = getNodeModule('fs');
+    const path = getNodeModule('path');
+    const itemDir = this.getItemCacheDir(item);
+    fs.mkdirSync(itemDir, { recursive: true });
+    fs.writeFileSync(path.join(itemDir, 'meta.json'), JSON.stringify(result), 'utf8');
+    return result;
+  }
+
   public async finalizeCapturedMogrtPoster(
     item: AssetItem,
     capturedPngPath: string,
   ): Promise<PreviewAssets | null> {
+    return this.finalizeCapturedMogrtFrames(item, [capturedPngPath]);
+  }
+
+  public async finalizeCapturedMogrtFrames(
+    item: AssetItem,
+    capturedPaths: string[],
+  ): Promise<PreviewAssets | null> {
     const fs = getNodeModule('fs');
     const path = getNodeModule('path');
-    if (!fs.existsSync(capturedPngPath)) return null;
-
-    const blank = await this.isBlankVisualFile(capturedPngPath);
-    if (blank) return null;
-
-    const itemDir = this.getItemCacheDir(item);
-    fs.mkdirSync(itemDir, { recursive: true });
-    const posterPath = path.join(itemDir, 'poster.png');
-
-    try {
-      const res = await runProcess(this.ffmpeg, [
-        '-y',
-        '-i',
-        capturedPngPath,
-        '-vf',
-        'scale=320:-2:flags=lanczos',
-        posterPath,
-      ]);
-      if (res.code !== 0 || !fs.existsSync(posterPath)) {
-        fs.copyFileSync(capturedPngPath, posterPath);
+    const resolvedAll: string[] = [];
+    for (const p of capturedPaths) {
+      const actual = this.resolveCapturedImageFile(p);
+      if (actual && !resolvedAll.includes(actual)) {
+        resolvedAll.push(actual);
       }
-    } catch {
-      fs.copyFileSync(capturedPngPath, posterPath);
+    }
+    if (resolvedAll.length === 0) return null;
+
+    const validFrames: string[] = [];
+    for (const f of resolvedAll) {
+      if (!(await this.isBlankVisualFile(f))) {
+        validFrames.push(f);
+      }
     }
 
-    const existing = this.getCachedPreview(item);
-    const result: PreviewAssets = {
-      schemaVersion: PREVIEW_SCHEMA_VERSION,
-      posterPath,
-      previewVideoPath: existing?.previewVideoPath ?? null,
-      previewWebpPath: existing?.previewWebpPath ?? null,
-      waveformPeaks: existing?.waveformPeaks ?? null,
-      durationSeconds: item.durationSeconds ?? existing?.durationSeconds ?? null,
-      width: item.width ?? existing?.width ?? null,
-      height: item.height ?? existing?.height ?? null,
+    const cleanupTempFrames = () => {
+      for (const p of resolvedAll) {
+        if (path.basename(p).startsWith('.tmp_')) {
+          try {
+            if (fs.existsSync(p)) fs.unlinkSync(p);
+          } catch {
+            // ignore temp frame cleanup failure
+          }
+        }
+      }
     };
-    fs.writeFileSync(path.join(itemDir, 'meta.json'), JSON.stringify(result), 'utf8');
-    return result;
+
+    try {
+      if (validFrames.length === 0) return null;
+
+      const itemDir = this.getItemCacheDir(item);
+      fs.mkdirSync(itemDir, { recursive: true });
+      const posterPath = path.join(itemDir, 'poster.png');
+      const heroSource = validFrames[Math.floor(validFrames.length / 2)];
+
+      try {
+        const res = await runProcess(this.ffmpeg, [
+          '-y',
+          '-i',
+          heroSource,
+          '-vf',
+          'scale=320:-2:flags=lanczos',
+          posterPath,
+        ]);
+        if (res.code !== 0 || !fs.existsSync(posterPath)) {
+          fs.copyFileSync(heroSource, posterPath);
+        }
+      } catch {
+        fs.copyFileSync(heroSource, posterPath);
+      }
+
+      // Persist clean non-blank sidecar inside _AlbertPreviews for fast subsequent scans
+      const stableSidecar = this.getMogrtCaptureTargetPath(item);
+      try {
+        fs.mkdirSync(path.dirname(stableSidecar), { recursive: true });
+        if (path.resolve(heroSource).toLowerCase() !== path.resolve(stableSidecar).toLowerCase()) {
+          fs.copyFileSync(heroSource, stableSidecar);
+        }
+      } catch {
+        // Non-fatal if library folder is read-only
+      }
+
+      let previewWebpPath = this.getCachedPreview(item)?.previewWebpPath ?? null;
+      if (validFrames.length >= 2) {
+        const webpPath = path.join(itemDir, 'preview.webp');
+        const inputs: string[] = ['-y', '-v', 'error'];
+        const filterParts: string[] = [];
+        for (let i = 0; i < validFrames.length; i++) {
+          inputs.push('-loop', '1', '-t', '0.32', '-i', validFrames[i]);
+          filterParts.push(`[${i}:v]fps=10,scale=280:-2:flags=lanczos,setsar=1[v${i}]`);
+        }
+        const concatInputs = validFrames.map((_, i) => `[v${i}]`).join('');
+        filterParts.push(`${concatInputs}concat=n=${validFrames.length}:v=1:a=0[out]`);
+        try {
+          const webpRes = await runProcess(this.ffmpeg, [
+            ...inputs,
+            '-filter_complex',
+            filterParts.join(';'),
+            '-map',
+            '[out]',
+            '-c:v',
+            'libwebp',
+            '-lossless',
+            '0',
+            '-q:v',
+            '60',
+            '-loop',
+            '0',
+            webpPath,
+          ]);
+          if (webpRes.code === 0 && fs.existsSync(webpPath)) {
+            previewWebpPath = webpPath;
+          }
+        } catch {
+          // Still poster remains usable without animated WebP
+        }
+      }
+
+      const existing = this.getCachedPreview(item);
+      return this.savePreviewResult(item, {
+        schemaVersion: PREVIEW_SCHEMA_VERSION,
+        posterPath,
+        previewVideoPath: existing?.previewVideoPath ?? null,
+        previewWebpPath,
+        waveformPeaks: existing?.waveformPeaks ?? null,
+        durationSeconds: item.durationSeconds ?? existing?.durationSeconds ?? null,
+        width: item.width ?? existing?.width ?? null,
+        height: item.height ?? existing?.height ?? null,
+      });
+    } finally {
+      cleanupTempFrames();
+    }
   }
 
   private getItemCacheKey(item: AssetItem): string {
@@ -252,10 +375,120 @@ export class PreviewGenerator {
     }
   }
 
+  private detectVerticalSpritesheet(
+    width: number | null,
+    height: number | null,
+  ): { tileWidth: number; tileHeight: number; tileCount: number } | null {
+    if (!width || !height || width < 80 || height < width * 2) return null;
+    const tileH169 = Math.round((width * 9) / 16);
+    if (tileH169 > 0) {
+      const n169 = Math.round(height / tileH169);
+      if (n169 >= 4 && Math.abs(height - n169 * tileH169) <= n169) {
+        return { tileWidth: width, tileHeight: tileH169, tileCount: n169 };
+      }
+    }
+    if (height % width === 0) {
+      const nSq = height / width;
+      if (nSq >= 4) {
+        return { tileWidth: width, tileHeight: width, tileCount: nSq };
+      }
+    }
+    return null;
+  }
+
+  private async buildSpritesheetPreview(
+    spritePath: string,
+    itemDir: string,
+    info: { tileWidth: number; tileHeight: number; tileCount: number },
+    base: PreviewAssets,
+  ): Promise<PreviewAssets> {
+    const fs = getNodeModule('fs');
+    const path = getNodeModule('path');
+    const { tileWidth, tileHeight, tileCount } = info;
+    const padTrim = tileHeight >= 60 ? 2 : 0;
+    const safeH = Math.max(16, tileHeight - padTrim * 2);
+
+    if (!base.posterPath) {
+      const candidateRatios = [0.5, 0.6, 0.4, 0.7, 0.3, 0.8, 0.2, 0.9, 0.1, 0];
+      const testedIndices = new Set<number>();
+      const posterPath = path.join(itemDir, 'poster.png');
+
+      for (const ratio of candidateRatios) {
+        const idx = Math.max(0, Math.min(tileCount - 1, Math.floor(ratio * (tileCount - 1))));
+        if (testedIndices.has(idx)) continue;
+        testedIndices.add(idx);
+        const yOffset = idx * tileHeight + padTrim;
+        try {
+          const res = await runProcess(this.ffmpeg, [
+            '-y',
+            '-v',
+            'error',
+            '-i',
+            spritePath,
+            '-filter_complex',
+            `[0:v]crop=iw:${safeH}:0:${yOffset},format=rgba[fg];color=c=#121318:s=${tileWidth}x${safeH}[bg];[bg][fg]overlay=shortest=1,scale=320:-2:flags=lanczos`,
+            '-frames:v',
+            '1',
+            posterPath,
+          ]);
+          if (res.code === 0 && fs.existsSync(posterPath) && !(await this.isBlankVisualFile(posterPath))) {
+            base.posterPath = posterPath;
+            break;
+          }
+        } catch {
+          // Try next tile index
+        }
+      }
+
+      if (!base.posterPath && fs.existsSync(posterPath)) {
+        try {
+          fs.unlinkSync(posterPath);
+        } catch {
+          // ignore unlink failure
+        }
+      }
+    }
+
+    if (base.posterPath && !base.previewWebpPath) {
+      const webpPath = path.join(itemDir, 'preview.webp');
+      try {
+        const webpRes = await runProcess(this.ffmpeg, [
+          '-y',
+          '-v',
+          'error',
+          '-loop',
+          '1',
+          '-i',
+          spritePath,
+          '-frames:v',
+          String(tileCount),
+          '-filter_complex',
+          `[0:v]fps=10,crop=iw:${safeH}:0:'mod(n,${tileCount})*${tileHeight}+${padTrim}',format=rgba[fg];color=c=#121318:s=${tileWidth}x${safeH}:r=10[bg];[bg][fg]overlay=shortest=1,scale=280:-2:flags=lanczos`,
+          '-c:v',
+          'libwebp',
+          '-lossless',
+          '0',
+          '-q:v',
+          '62',
+          '-loop',
+          '0',
+          webpPath,
+        ]);
+        if (webpRes.code === 0 && fs.existsSync(webpPath)) {
+          base.previewWebpPath = webpPath;
+        }
+      } catch {
+        // Poster remains usable without hover WebP
+      }
+    }
+
+    return base;
+  }
+
   private findMogrtSidecarPreview(mogrtPath: string): {
     videoPath: string | null;
     webpOrGifPath: string | null;
-    imagePath: string | null;
+    imagePaths: string[];
   } {
     const fs = getNodeModule('fs');
     const path = getNodeModule('path');
@@ -263,7 +496,7 @@ export class PreviewGenerator {
     const fileName = path.basename(mogrtPath);
     const baseName = path.basename(mogrtPath, path.extname(mogrtPath));
 
-    const dirs = [
+    const dirs: string[] = [
       path.join(dir, '_AlbertPreviews'),
       path.join(dir, '_Previews'),
       path.join(dir, 'Previews'),
@@ -271,13 +504,33 @@ export class PreviewGenerator {
       path.join(dir, '_Mister Horse Previews'),
       dir,
     ];
+
+    // Also inspect ancestor mirror folders such as `<packRoot>/_Mister Horse Previews/<relSub>/...`
+    let cur = dir;
+    for (let depth = 0; depth < 6; depth++) {
+      const parent = path.dirname(cur);
+      if (!parent || parent === cur) break;
+      const relSub = path.relative(parent, dir);
+      if (relSub && !relSub.startsWith('..')) {
+        dirs.push(path.join(parent, '_AlbertPreviews', relSub));
+        dirs.push(path.join(parent, '_Mister Horse Previews', relSub));
+        dirs.push(path.join(parent, '_Previews', relSub));
+      }
+      cur = parent;
+    }
+
     const stems = [baseName, fileName];
+    const seenDirs = new Set<string>();
+    const seenImages = new Set<string>();
 
     let videoPath: string | null = null;
     let webpOrGifPath: string | null = null;
-    let imagePath: string | null = null;
+    const imagePaths: string[] = [];
 
     for (const d of dirs) {
+      const dKey = d.toLowerCase();
+      if (seenDirs.has(dKey)) continue;
+      seenDirs.add(dKey);
       if (!fs.existsSync(d)) continue;
       for (const stem of stems) {
         if (!videoPath) {
@@ -298,19 +551,18 @@ export class PreviewGenerator {
             }
           }
         }
-        if (!imagePath) {
-          for (const ext of ['.png', '.jpg', '.jpeg']) {
-            const p = path.join(d, `${stem}${ext}`);
-            if (fs.existsSync(p)) {
-              imagePath = p;
-              break;
-            }
+        for (const ext of ['.png', '.jpg', '.jpeg', '.png.png']) {
+          const p = path.join(d, `${stem}${ext}`);
+          const pKey = p.toLowerCase();
+          if (!seenImages.has(pKey) && fs.existsSync(p)) {
+            seenImages.add(pKey);
+            imagePaths.push(p);
           }
         }
       }
     }
 
-    return { videoPath, webpOrGifPath, imagePath };
+    return { videoPath, webpOrGifPath, imagePaths };
   }
 
   private async buildPreview(item: AssetItem): Promise<PreviewAssets> {
@@ -374,6 +626,32 @@ export class PreviewGenerator {
       base = await this.buildVideoPreview(sidecar.videoPath, itemDir, base);
     }
 
+    for (const imgPath of sidecar.imagePaths) {
+      if (base.posterPath && base.previewWebpPath) break;
+      const probe = await this.probeMedia(imgPath);
+      const spriteInfo = this.detectVerticalSpritesheet(probe.width, probe.height);
+      if (spriteInfo) {
+        base = await this.buildSpritesheetPreview(imgPath, itemDir, spriteInfo, base);
+        continue;
+      }
+      if (!base.posterPath && !(await this.isBlankVisualFile(imgPath))) {
+        const posterPath = path.join(itemDir, 'poster.png');
+        try {
+          const res = await runProcess(this.ffmpeg, [
+            '-y',
+            '-i',
+            imgPath,
+            '-vf',
+            'scale=320:-2:flags=lanczos',
+            posterPath,
+          ]);
+          base.posterPath = res.code === 0 && fs.existsSync(posterPath) ? posterPath : imgPath;
+        } catch {
+          base.posterPath = imgPath;
+        }
+      }
+    }
+
     if (!base.posterPath && sidecar.webpOrGifPath) {
       const candidatePoster = path.join(itemDir, 'poster.png');
       try {
@@ -400,27 +678,6 @@ export class PreviewGenerator {
           } catch {}
         }
       } catch {}
-    }
-
-    if (!base.posterPath && sidecar.imagePath) {
-      const blankImg = await this.isBlankVisualFile(sidecar.imagePath);
-      if (!blankImg) {
-        const posterPath = path.join(itemDir, 'poster.png');
-        try {
-          const res = await runProcess(this.ffmpeg, [
-            '-y',
-            '-i',
-            sidecar.imagePath,
-            '-vf',
-            'scale=320:-2:flags=lanczos',
-            posterPath,
-          ]);
-          base.posterPath =
-            res.code === 0 && fs.existsSync(posterPath) ? posterPath : sidecar.imagePath;
-        } catch {
-          base.posterPath = sidecar.imagePath;
-        }
-      }
     }
 
     if (!base.posterPath && thumbPng) {

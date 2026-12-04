@@ -107,25 +107,28 @@ describe('PreviewGenerator', () => {
       expect(fs.existsSync(res.previewWebpPath!)).toBe(true);
     }
 
-    const blackSample =
+    const mhSample =
       'G:\\(a)Premiere - MOGRT - Organizados (06-04)\\MOGRT\\3D Text Animation\\Text Animation 01.mogrt';
-    if (fs.existsSync(blackSample)) {
-      const stat = fs.statSync(blackSample);
+    if (fs.existsSync(mhSample)) {
+      const stat = fs.statSync(mhSample);
       const item: AssetItem = {
-        id: 'mog-black',
+        id: 'mog-mh-sprite',
         name: 'Text Animation 01',
         fileName: 'Text Animation 01.mogrt',
         ext: '.mogrt',
         kind: 'mogrt',
-        path: blackSample,
+        path: mhSample,
         rootId: 'g-mogrts',
-        folderPath: path.dirname(blackSample),
+        folderPath: path.dirname(mhSample),
         relativeFolder: '3D Text Animation',
         sizeBytes: stat.size,
         mtimeMs: stat.mtimeMs,
       };
       const res = await gen.generatePreview(item);
-      expect(res.posterPath).toBeNull();
+      expect(res.posterPath).toBeTruthy();
+      expect(fs.existsSync(res.posterPath!)).toBe(true);
+      expect(res.previewWebpPath).toBeTruthy();
+      expect(fs.existsSync(res.previewWebpPath!)).toBe(true);
     }
   }, 30000);
 
@@ -170,11 +173,103 @@ describe('PreviewGenerator', () => {
     const blankRes = await gen.generatePreview(item);
     expect(blankRes.posterPath).toBeNull();
 
-    // Reject black captured frame, then accept bright captured frame
+    // Reject black captured frame, then accept bright captured frame (and rescue Premiere `.png.png`!)
     expect(await gen.finalizeCapturedMogrtPoster(item, blackPngPath)).toBeNull();
     const captured = await gen.finalizeCapturedMogrtPoster(item, brightPngPath);
     expect(captured?.posterPath).toBeTruthy();
     expect(fs.existsSync(captured!.posterPath!)).toBe(true);
     expect(gen.getCachedPreview(item)?.posterPath).toBe(captured!.posterPath);
+
+    const doubledTarget = path.join(libDir, '_AlbertPreviews', 'DoubledExt.png');
+    fs.mkdirSync(path.dirname(doubledTarget), { recursive: true });
+    fs.copyFileSync(brightPngPath, `${doubledTarget}.png`);
+    const doubledItem: AssetItem = {
+      ...item,
+      id: 'mog-doubled-ext',
+      name: 'DoubledExt',
+      fileName: 'DoubledExt.mogrt',
+      path: path.join(libDir, 'DoubledExt.mogrt'),
+    };
+    fs.copyFileSync(mogrtPath, doubledItem.path);
+    const rescued = await gen.finalizeCapturedMogrtPoster(doubledItem, doubledTarget);
+    expect(rescued?.posterPath).toBeTruthy();
+    expect(fs.existsSync(rescued!.posterPath!)).toBe(true);
+
+    // Multi-frame live capture filters blank frames, creates animated preview.webp + sidecar, and cleans temp frames
+    const frameTargets = gen.getMogrtCaptureFrameTargets(doubledItem, 3);
+    fs.copyFileSync(blackPngPath, `${frameTargets.framePaths[0]}.png`);
+    fs.copyFileSync(brightPngPath, frameTargets.framePaths[1]);
+    fs.copyFileSync(brightPngPath, `${frameTargets.framePaths[2]}.png`);
+    const multiRes = await gen.finalizeCapturedMogrtFrames(doubledItem, frameTargets.framePaths);
+    expect(multiRes?.posterPath).toBeTruthy();
+    expect(multiRes?.previewWebpPath).toBeTruthy();
+    expect(fs.existsSync(multiRes!.previewWebpPath!)).toBe(true);
+    expect(fs.existsSync(frameTargets.framePaths[0])).toBe(false);
+    expect(fs.existsSync(`${frameTargets.framePaths[0]}.png`)).toBe(false);
+    expect(fs.existsSync(frameTargets.posterPath)).toBe(true);
+  }, 20000);
+
+  it('decodes ancestor _Mister Horse Previews vertical spritesheets into poster PNG + animated WebP', async () => {
+    const ffmpegBin = path.join(
+      process.env.LOCALAPPDATA || '',
+      'Microsoft',
+      'WinGet',
+      'Links',
+      'ffmpeg.exe',
+    );
+    if (!fs.existsSync(ffmpegBin)) return;
+
+    const packRoot = path.join(tmpDir, 'pack');
+    const catDir = path.join(packRoot, 'Text Presets');
+    const spriteDir = path.join(packRoot, '_Mister Horse Previews', 'Text Presets');
+    fs.mkdirSync(catDir, { recursive: true });
+    fs.mkdirSync(spriteDir, { recursive: true });
+
+    const mogrtFile = path.join(catDir, 'HeroSlide.mogrt');
+    const zip = new JSZip();
+    zip.file('definition.json', JSON.stringify({ capsuleID: 'hero-slide', clientControls: [] }));
+    fs.writeFileSync(mogrtFile, await zip.generateAsync({ type: 'nodebuffer' }));
+
+    // Build a 320x1800 10-tile vertical spritesheet (first tile black, later tiles bright teal)
+    const spriteImg = path.join(spriteDir, 'HeroSlide.mogrt.jpg');
+    execFileSync(ffmpegBin, [
+      '-y',
+      '-v',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'color=c=black:s=320x180:d=1',
+      '-f',
+      'lavfi',
+      '-i',
+      'color=c=#3d8bff:s=320x1620:d=1',
+      '-filter_complex',
+      '[0:v][1:v]vstack=inputs=2',
+      '-frames:v',
+      '1',
+      spriteImg,
+    ]);
+
+    const item: AssetItem = {
+      id: 'mog-sprite-test',
+      name: 'HeroSlide',
+      fileName: 'HeroSlide.mogrt',
+      ext: '.mogrt',
+      kind: 'mogrt',
+      path: mogrtFile,
+      rootId: 'pack',
+      folderPath: catDir,
+      relativeFolder: 'Text Presets',
+      sizeBytes: fs.statSync(mogrtFile).size,
+      mtimeMs: 1234,
+    };
+
+    const gen = new PreviewGenerator({ cacheDir: path.join(tmpDir, 'cache-sprite'), ffmpegPath: ffmpegBin });
+    const res = await gen.generatePreview(item);
+    expect(res.posterPath).toBeTruthy();
+    expect(fs.existsSync(res.posterPath!)).toBe(true);
+    expect(res.previewWebpPath).toBeTruthy();
+    expect(fs.existsSync(res.previewWebpPath!)).toBe(true);
   }, 20000);
 });

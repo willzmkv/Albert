@@ -32,6 +32,12 @@ import {
   formatCurveValue,
   xToCurveRatio,
 } from './effectCurveGeometry';
+import {
+  extractEffectDragPayload,
+  getActiveInternalEffectDrag,
+  hasEffectDragInDataTransfer,
+  markInternalEffectDragDropped,
+} from '../workspace/effectDragBridge';
 
 export interface EffectControlsPanelProps {
   /** Override visibility detection when hosted inside WorkspaceGroupPane (split/tabs). */
@@ -156,6 +162,10 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
   const beginEffectsInteraction = useAlbertStore((s) => s.beginEffectsInteraction);
   const endEffectsInteraction = useAlbertStore((s) => s.endEffectsInteraction);
   const saveMultiEffectPreset = useAlbertStore((s) => s.saveMultiEffectPreset);
+  const applyInstalledEffect = useAlbertStore((s) => s.applyInstalledEffect);
+  const applySelectedCatalogEffects = useAlbertStore((s) => s.applySelectedCatalogEffects);
+  const applySelectedEffectPresets = useAlbertStore((s) => s.applySelectedEffectPresets);
+  const applyEffectStackPreset = useAlbertStore((s) => s.applyEffectStackPreset);
   const setActiveTab = useAlbertStore((s) => s.setActiveTab);
   const registerClipEffectsSync = useAlbertStore((s) => s.registerClipEffectsSync);
 
@@ -168,6 +178,9 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
   const [stackPresetName, setStackPresetName] = useState<string>('');
   const [draggedCompIndex, setDraggedCompIndex] = useState<number | null>(null);
   const [dragOverCompIndex, setDragOverCompIndex] = useState<number | null>(null);
+  const [effectDropActive, setEffectDropActive] = useState<boolean>(false);
+  const [effectDropLabel, setEffectDropLabel] = useState<string>('');
+  const dragEnterDepthRef = useRef<number>(0);
 
   const lastClipIdRef = useRef<string | null>(null);
   const lastCompIndicesRef = useRef<Set<number>>(new Set());
@@ -175,6 +188,20 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
   const cleanupPlayheadScrubRef = useRef<(() => void) | null>(null);
 
   useEffect(() => () => cleanupPlayheadScrubRef.current?.(), []);
+
+  useEffect(() => {
+    if (!effectDropActive) return;
+    const resetDrop = () => {
+      dragEnterDepthRef.current = 0;
+      setEffectDropActive(false);
+    };
+    window.addEventListener('dragend', resetDrop);
+    window.addEventListener('drop', resetDrop);
+    return () => {
+      window.removeEventListener('dragend', resetDrop);
+      window.removeEventListener('drop', resetDrop);
+    };
+  }, [effectDropActive]);
 
   const syncActive = isVisibleInWorkspace ?? activeTab === 'controls';
 
@@ -320,9 +347,95 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
 
   const components = clipEffectsState?.components ?? [];
 
+  const handlePanelDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasEffectDragInDataTransfer(e.dataTransfer)) return;
+    e.preventDefault();
+    dragEnterDepthRef.current += 1;
+    setEffectDropActive(true);
+    setEffectDropLabel(getActiveInternalEffectDrag()?.payload.label ?? 'Efeito');
+  };
+
+  const handlePanelDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasEffectDragInDataTransfer(e.dataTransfer)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    if (!effectDropActive) {
+      setEffectDropActive(true);
+      setEffectDropLabel(getActiveInternalEffectDrag()?.payload.label ?? 'Efeito');
+    }
+  };
+
+  const handlePanelDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasEffectDragInDataTransfer(e.dataTransfer)) return;
+    dragEnterDepthRef.current = Math.max(0, dragEnterDepthRef.current - 1);
+    if (dragEnterDepthRef.current === 0 || !e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      dragEnterDepthRef.current = 0;
+      setEffectDropActive(false);
+    }
+  };
+
+  const handlePanelDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasEffectDragInDataTransfer(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragEnterDepthRef.current = 0;
+    setEffectDropActive(false);
+    const payload = markInternalEffectDragDropped() ?? extractEffectDragPayload(e.dataTransfer);
+    if (!payload) return;
+    if (!clipEffectsState?.clipNodeId) {
+      useAlbertStore.setState({
+        effectsStatusNote: 'Selecione um clipe na timeline antes de soltar um efeito no Effect Controls.',
+      });
+      return;
+    }
+    if (payload.payloadKind === 'catalog' && payload.effects && payload.effects.length > 0) {
+      if (payload.effects.length === 1) {
+        const fx = payload.effects[0];
+        void applyInstalledEffect(fx.effectName, fx.effectKind);
+      } else {
+        void applySelectedCatalogEffects(
+          payload.effects.map((fx) => ({ name: fx.effectName, kind: fx.effectKind })),
+        );
+      }
+      return;
+    }
+    if (payload.payloadKind === 'preset') {
+      if (payload.presets && payload.presets.length > 0) {
+        void applySelectedEffectPresets(payload.presets);
+      } else if (payload.components && payload.components.length > 0) {
+        void applyEffectStackPreset({
+          id: `drop-preset-${Date.now()}`,
+          name: payload.label || 'Preset',
+          folderPath: 'Drop',
+          source: 'albert',
+          createdAt: new Date().toISOString(),
+          components: payload.components,
+        });
+      }
+    }
+  };
+
   return (
-    <div className="effects-container effect-controls-panel">
+    <div
+      className={`effects-container effect-controls-panel ${effectDropActive ? 'ec-external-drop-active' : ''}`}
+      onDragEnter={handlePanelDragEnter}
+      onDragOver={handlePanelDragOver}
+      onDragLeave={handlePanelDragLeave}
+      onDrop={handlePanelDrop}
+    >
       <div ref={dragGhostRef} className="effects-drag-ghost" aria-hidden="true" />
+      {effectDropActive && (
+        <div className="ec-external-drop-overlay" aria-hidden="true">
+          <div className="ec-external-drop-badge">
+            <Wand2 size={14} />
+            <span>
+              {clipEffectsState?.clipNodeId
+                ? `Solte para aplicar "${effectDropLabel}" em ${clipEffectsState.clipName ?? 'clipe'}`
+                : `Selecione um clipe na timeline para aplicar "${effectDropLabel}"`}
+            </span>
+          </div>
+        </div>
+      )}
 
       <div className="edit-toolbar">
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
@@ -1013,12 +1126,14 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
     <div
       className={`prop-group ${isDragTarget ? 'ec-card-drop-target' : ''}`}
       onDragOver={(e) => {
+        if (hasEffectDragInDataTransfer(e.dataTransfer)) return;
         if (!canReorder || reorderingDisabled) return;
         e.preventDefault();
         e.dataTransfer.dropEffect = 'move';
         onDragOverCard();
       }}
       onDrop={(e) => {
+        if (hasEffectDragInDataTransfer(e.dataTransfer)) return;
         if (!canReorder || reorderingDisabled) return;
         e.preventDefault();
         onDropCard();

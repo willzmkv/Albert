@@ -1,12 +1,23 @@
 import { computeTransitionStartSeconds, findFreeTracks, type ClipInterval } from './trackUtils';
 import { jsonParse } from './jsonPolyfill';
 
+declare var $: any;
 declare var app: any;
 declare var qe: any;
 declare var Time: any;
 declare var ProjectItemType: any;
 declare var Folder: any;
 declare var File: any;
+
+function getTimeSecondsSafe(val: any): number {
+  if (!val && val !== 0) return 0;
+  if (typeof val === 'object' && typeof val.seconds === 'number' && isFinite(val.seconds)) {
+    return val.seconds;
+  }
+  var num = Number(val);
+  if (isFinite(num) && num > 0) return num / 254016000000;
+  return 0;
+}
 
 function makeTimeSeconds(seconds: number): any {
   var t = new Time();
@@ -505,33 +516,112 @@ function ensureFolderChain(targetFilePath: string): void {
   } catch (e) {}
 }
 
-function exportSequenceFrameAtTicks(seq: any, targetTicksStr: string, outputPath: string): boolean {
+function finalizeExportedPngTarget(expectedPath: string, altPngPath: string): boolean {
+  try {
+    var expectedFile = new File(expectedPath);
+    if (expectedFile.exists && expectedFile.length > 0) {
+      return true;
+    }
+    var doubledFile = new File(altPngPath);
+    if (doubledFile.exists && doubledFile.length > 0) {
+      try {
+        if (expectedFile.exists) expectedFile.remove();
+      } catch (eRm) {}
+      if (doubledFile.copy(expectedPath)) {
+        try {
+          doubledFile.remove();
+        } catch (eDel) {}
+        return new File(expectedPath).exists;
+      }
+      return true;
+    }
+  } catch (eFile) {}
+  return false;
+}
+
+function exportFrameAtCurrentCti(freshQeSeq: any, outputPath: string): boolean {
+  var tc = freshQeSeq && freshQeSeq.CTI ? freshQeSeq.CTI.timecode : null;
+  if (!tc) return false;
+  var baseNoPng = String(outputPath).replace(/\.png$/i, '');
+  try {
+    freshQeSeq.exportFramePNG(tc, baseNoPng);
+  } catch (e1) {}
+  if (finalizeExportedPngTarget(outputPath, baseNoPng + '.png')) {
+    return true;
+  }
+  try {
+    freshQeSeq.exportFramePNG(tc, outputPath);
+  } catch (e2) {}
+  return finalizeExportedPngTarget(outputPath, outputPath + '.png');
+}
+
+function exportSequenceFramesAtTicks(
+  seq: any,
+  targetTicksList: string[],
+  outputPaths: string[],
+): string[] {
   enableQeSafe();
   var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
-  if (!qeSeq || typeof qeSeq.exportFramePNG !== 'function') return false;
+  if (!qeSeq || typeof qeSeq.exportFramePNG !== 'function') return [];
 
   var savedPos = seq.getPlayerPosition ? seq.getPlayerPosition() : null;
-  ensureFolderChain(outputPath);
-  var exported = false;
-  try {
-    if (seq.setPlayerPosition) {
-      seq.setPlayerPosition(targetTicksStr);
-    }
-    var freshQeSeq = qe.project.getActiveSequence();
-    var tc = freshQeSeq && freshQeSeq.CTI ? freshQeSeq.CTI.timecode : null;
-    if (tc) {
-      var res = freshQeSeq.exportFramePNG(tc, outputPath);
-      exported = res !== false;
-    }
-  } catch (eExp) {
-    exported = false;
+  var captured: string[] = [];
+  for (var i = 0; i < targetTicksList.length && i < outputPaths.length; i++) {
+    var outPath = outputPaths[i];
+    ensureFolderChain(outPath);
+    try {
+      if (seq.setPlayerPosition) {
+        seq.setPlayerPosition(targetTicksList[i]);
+      }
+      if (typeof $ !== 'undefined' && $ && typeof $.sleep === 'function') {
+        $.sleep(45);
+      }
+      var freshQeSeq = qe.project.getActiveSequence();
+      if (exportFrameAtCurrentCti(freshQeSeq, outPath)) {
+        captured.push(outPath);
+      }
+    } catch (eStep) {}
   }
   try {
     if (savedPos && savedPos.ticks != null && seq.setPlayerPosition) {
       seq.setPlayerPosition(String(savedPos.ticks));
     }
   } catch (eRestore) {}
-  return exported;
+  return captured;
+}
+
+function exportSequenceFrameAtTicks(seq: any, targetTicksStr: string, outputPath: string): boolean {
+  var res = exportSequenceFramesAtTicks(seq, [targetTicksStr], [outputPath]);
+  return res.length > 0;
+}
+
+function pickUnmutedFreeVideoTrack(
+  seq: any,
+  intervals: ClipInterval[][],
+  startSec: number,
+  durSec: number,
+): number {
+  var endSec = startSec + durSec;
+  for (var v = 0; v < seq.videoTracks.numTracks; v++) {
+    var tr = seq.videoTracks[v];
+    var isMuted = false;
+    try {
+      isMuted = Boolean(tr && typeof tr.isMuted === 'function' && tr.isMuted());
+    } catch (eMute) {}
+    if (isMuted) continue;
+    var list = v < intervals.length ? intervals[v] : [];
+    var overlaps = false;
+    for (var k = 0; k < list.length; k++) {
+      if (list[k].start < endSec && list[k].end > startSec) {
+        overlaps = true;
+        break;
+      }
+    }
+    if (!overlaps) return v;
+  }
+  var newIdx = seq.videoTracks.numTracks;
+  ensureTracks(seq, 1, 0);
+  return newIdx;
 }
 
 export function captureClipPreviewFrameAction(opts: {
@@ -560,30 +650,29 @@ export function captureMogrtPreviewAction(opts: {
   outputPath: string;
   durationSeconds?: number;
   sampleRatio?: number;
-}): { ok: boolean; outputPath: string } {
+  outputPaths?: string[];
+  sampleRatios?: number[];
+}): { ok: boolean; outputPath: string; outputPaths: string[] } {
   var seq = app.project ? app.project.activeSequence : null;
   if (!seq) throw new Error('Nenhuma sequência aberta para capturar preview.');
 
   var dur = opts.durationSeconds && opts.durationSeconds > 0 ? opts.durationSeconds : 4;
-  var endSec = 0;
-  try {
-    endSec = seq.end ? Number(seq.end) / 254016000000 : 0;
-  } catch (e) {}
-  if (!isFinite(endSec) || endSec < 0) endSec = 0;
-  var insertSec = endSec + 1;
+  var endSec = getTimeSecondsSafe(seq.end);
+  var insertSec = endSec + 2;
   var startTime = makeTimeSeconds(insertSec);
 
   var vIntervals = collectTrackIntervals(seq.videoTracks);
-  var free = findFreeTracks(vIntervals, [], insertSec, dur, true, false);
-  if (free.neededVideoTracks > 0) {
-    ensureTracks(seq, free.neededVideoTracks, 0);
-  }
+  var vTrackIndex = pickUnmutedFreeVideoTrack(seq, vIntervals, insertSec, dur);
+  var prevSel: any = null;
+  try {
+    prevSel = seq.getSelection ? seq.getSelection() : null;
+  } catch (eSel) {}
 
   var tempAIdx = seq.audioTracks.numTracks;
   ensureTracks(seq, 0, 1);
   var tempClip: any = null;
   try {
-    tempClip = seq.importMGT(opts.mogrtPath, startTime.ticks, free.videoTrackIndex, tempAIdx);
+    tempClip = seq.importMGT(opts.mogrtPath, startTime.ticks, vTrackIndex, tempAIdx);
   } catch (eImp) {
     removeTempAudioTrackSafe(tempAIdx);
     throw eImp;
@@ -594,15 +683,41 @@ export function captureMogrtPreviewAction(opts: {
     throw new Error('Falha ao importar MOGRT temporariamente para preview.');
   }
 
+  fixMogrtScale(tempClip);
+
   var cStartSec = tempClip.start ? Number(tempClip.start.seconds) || insertSec : insertSec;
   var cEndSec = tempClip.end ? Number(tempClip.end.seconds) || cStartSec + dur : cStartSec + dur;
-  var ratio = opts.sampleRatio != null ? opts.sampleRatio : 0.45;
-  var targetTime = makeTimeSeconds(cStartSec + Math.max(0.05, (cEndSec - cStartSec) * ratio));
+  var spanSec = Math.max(0.2, cEndSec - cStartSec);
 
-  var ok = exportSequenceFrameAtTicks(seq, String(targetTime.ticks), opts.outputPath);
+  var ratios: number[] =
+    opts.sampleRatios && opts.sampleRatios.length > 0
+      ? opts.sampleRatios
+      : [opts.sampleRatio != null ? opts.sampleRatio : 0.45];
+  var targets: string[] =
+    opts.outputPaths && opts.outputPaths.length === ratios.length
+      ? opts.outputPaths
+      : [opts.outputPath];
+
+  var ticksList: string[] = [];
+  for (var idx = 0; idx < ratios.length; idx++) {
+    var r = ratios[idx];
+    if (r < 0.05) r = 0.05;
+    if (r > 0.92) r = 0.92;
+    var tObj = makeTimeSeconds(cStartSec + Math.max(0.05, spanSec * r));
+    ticksList.push(String(tObj.ticks));
+  }
+
+  var capturedPaths = exportSequenceFramesAtTicks(seq, ticksList, targets);
   try {
     if (tempClip.remove) tempClip.remove(false, false);
   } catch (eRm) {}
+  try {
+    if (prevSel && prevSel.length > 0 && seq.setSelection) seq.setSelection(prevSel);
+  } catch (eRestoreSel) {}
 
-  return { ok: ok, outputPath: opts.outputPath };
+  return {
+    ok: capturedPaths.length > 0,
+    outputPath: capturedPaths.length > 0 ? capturedPaths[0] : opts.outputPath,
+    outputPaths: capturedPaths,
+  };
 }
