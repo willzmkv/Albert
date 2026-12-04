@@ -24,11 +24,15 @@ import {
   applyMultipleInstalledEffectsAction,
   captureClipEffectsPresetAction,
   dropBricksEffectAction,
+  ensureTransformEffectAction,
   getClipEffectsStateAction,
   getInstalledEffectsAction,
+  moveClipEffectKeyframeAction,
   removeClipEffectAction,
+  removeClipEffectKeyframeAction,
   reorderClipEffectsAction,
   setClipEffectParamAction,
+  setClipPlayheadRatioAction,
 } from './effectsHost';
 
 declare var $: any;
@@ -86,7 +90,7 @@ function onProjectChanged(): void {
   }
 }
 
-var ALBERT_HOST_VERSION = '2026-12-03-v15';
+var ALBERT_HOST_VERSION = '2026-12-03-v21';
 
 function enableQeIfPresent(): void {
   try {
@@ -208,6 +212,18 @@ $.albert = {
   }),
   setClipEffectParam: wrapCall(function (opts) {
     return setClipEffectParamAction(opts);
+  }),
+  setClipPlayheadRatio: wrapCall(function (opts) {
+    return setClipPlayheadRatioAction(opts);
+  }),
+  moveClipEffectKeyframe: wrapCall(function (opts) {
+    return moveClipEffectKeyframeAction(opts);
+  }),
+  removeClipEffectKeyframe: wrapCall(function (opts) {
+    return removeClipEffectKeyframeAction(opts);
+  }),
+  ensureTransformEffect: wrapCall(function (opts) {
+    return ensureTransformEffectAction(opts);
   }),
   removeClipEffect: wrapCall(function (opts) {
     return removeClipEffectAction(opts);

@@ -31,13 +31,25 @@ import {
 } from '../../shared/effectsUtils';
 import type {
   ClipEffectComponentInfo,
+  ClipEffectKeyframeSpec,
   ClipEffectParamInfo,
+  ClipEffectParamKind,
   EffectPresetComponentSnapshot,
   EffectStackPreset,
   InstalledEffectCategory,
   TransitionPlacement,
 } from '../../shared/types';
+import { isRunningInCep } from '../cepBridge';
 import { useAlbertStore } from '../state/useAlbertStore';
+import {
+  buildEffectCurveGeometry,
+  clamp01,
+  curveYToValue,
+  DEFAULT_CURVE_HEIGHT,
+  DEFAULT_CURVE_WIDTH,
+  formatCurveValue,
+  xToCurveRatio,
+} from './effectCurveGeometry';
 
 type EffectsSubView = 'presets' | 'catalog' | 'controls';
 type KindFilter = 'all' | InstalledEffectCategory | 'favorites';
@@ -103,7 +115,16 @@ function hexToRgba255(hex: string, alpha = 255): [number, number, number, number
   return [alpha, r, g, b];
 }
 
+const blockHtml5DragProps = {
+  draggable: false as const,
+  onDragStart: (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+  },
+};
+
 export const EffectsPanel: React.FC = () => {
+  const activeTab = useAlbertStore((s) => s.activeTab);
   const effectsCatalog = useAlbertStore((s) => s.effectsCatalog);
   const clipEffectsState = useAlbertStore((s) => s.clipEffectsState);
   const albertEffectPresets = useAlbertStore((s) => s.albertEffectPresets);
@@ -133,6 +154,10 @@ export const EffectsPanel: React.FC = () => {
   const setEffectFolderExpanded = useAlbertStore((s) => s.setEffectFolderExpanded);
   const setEffectFoldersExpandedBatch = useAlbertStore((s) => s.setEffectFoldersExpandedBatch);
   const setClipEffectParam = useAlbertStore((s) => s.setClipEffectParam);
+  const scrubClipPlayhead = useAlbertStore((s) => s.scrubClipPlayhead);
+  const moveClipEffectKeyframe = useAlbertStore((s) => s.moveClipEffectKeyframe);
+  const beginEffectsInteraction = useAlbertStore((s) => s.beginEffectsInteraction);
+  const endEffectsInteraction = useAlbertStore((s) => s.endEffectsInteraction);
   const saveMultiEffectPreset = useAlbertStore((s) => s.saveMultiEffectPreset);
   const saveCatalogEffectsPreset = useAlbertStore((s) => s.saveCatalogEffectsPreset);
   const applyEffectStackPreset = useAlbertStore((s) => s.applyEffectStackPreset);
@@ -306,6 +331,60 @@ export const EffectsPanel: React.FC = () => {
   const lastClipIdRef = useRef<string | null>(null);
   const activeDragRef = useRef<{ payload: EffectDragPayload; tempBricksPath: string } | null>(null);
   const dragGhostRef = useRef<HTMLDivElement | null>(null);
+  const cleanupPlayheadScrubRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => cleanupPlayheadScrubRef.current?.(), []);
+
+  useEffect(() => {
+    if (activeTab !== 'effects' || subView !== 'controls' || !isRunningInCep()) return;
+    void refreshClipEffects();
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      const st = useAlbertStore.getState();
+      if (st.effectsInteractionDepth > 0 || st.applyingEffects) return;
+      void st.refreshClipEffects({ fromPoll: true });
+    }, 600);
+    return () => window.clearInterval(timer);
+  }, [activeTab, subView, refreshClipEffects]);
+
+  const startPlayheadScrub = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    cleanupPlayheadScrubRef.current?.();
+    const targetEl = e.currentTarget;
+    const calcRatio = (clientX: number) => {
+      const rect = targetEl.getBoundingClientRect();
+      if (rect.width <= 0) return 0;
+      return clamp01((clientX - rect.left) / rect.width);
+    };
+    beginEffectsInteraction();
+    void scrubClipPlayhead(calcRatio(e.clientX));
+
+    let finished = false;
+    const cleanup = () => {
+      if (finished) return;
+      finished = true;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', cleanup);
+      if (cleanupPlayheadScrubRef.current === cleanup) {
+        cleanupPlayheadScrubRef.current = null;
+      }
+      endEffectsInteraction();
+    };
+    const onMove = (ev: PointerEvent) => {
+      void scrubClipPlayhead(calcRatio(ev.clientX));
+    };
+    const onUp = (ev: PointerEvent) => {
+      void scrubClipPlayhead(calcRatio(ev.clientX));
+      cleanup();
+    };
+    cleanupPlayheadScrubRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', cleanup);
+  };
 
   const handleEffectDragStart = (e: React.DragEvent, payload: EffectDragPayload) => {
     if (!bricksEnabled || applyingEffects) {
@@ -925,6 +1004,7 @@ export const EffectsPanel: React.FC = () => {
                     value={stackPresetName}
                     placeholder="Nome do preset combo (ex.: Look Glow + Blur)"
                     onChange={(e) => setStackPresetName(e.target.value)}
+                    {...blockHtml5DragProps}
                   />
                   <button
                     type="submit"
@@ -979,11 +1059,18 @@ export const EffectsPanel: React.FC = () => {
                 </div>
                 <div className="ec-timeline-ruler">
                   <span>0.0s</span>
-                  <div className="ec-ruler-bar">
+                  <div
+                    className="ec-ruler-bar"
+                    title="Clique ou arraste para mover o playhead no clipe"
+                    onPointerDown={startPlayheadScrub}
+                    {...blockHtml5DragProps}
+                  >
                     <div
                       className="ec-playhead-marker"
-                      style={{ left: `${(clipEffectsState.playheadRatio ?? 0) * 100}%` }}
-                    />
+                      style={{ left: `${clamp01(clipEffectsState.playheadRatio ?? 0) * 100}%` }}
+                    >
+                      <span className="ec-playhead-cap" />
+                    </div>
                   </div>
                   <span>{clipEffectsState.durationSeconds.toFixed(1)}s</span>
                 </div>
@@ -1055,8 +1142,18 @@ export const EffectsPanel: React.FC = () => {
                       onToggleChecked={() => toggleCheckedForStack(comp.componentIndex)}
                       onMoveUp={() => moveByDelta(comp.componentIndex, -1)}
                       onMoveDown={() => moveByDelta(comp.componentIndex, 1)}
-                      onDragStartCard={() => setDraggedCompIndex(comp.componentIndex)}
-                      onDragOverCard={() => setDragOverCompIndex(comp.componentIndex)}
+                      onDragStartCard={(e) => {
+                        setDraggedCompIndex(comp.componentIndex);
+                        if (dragGhostRef.current && e.dataTransfer?.setDragImage) {
+                          dragGhostRef.current.textContent = comp.displayName;
+                          e.dataTransfer.setDragImage(dragGhostRef.current, 10, 10);
+                        }
+                      }}
+                      onDragOverCard={() => {
+                        if (draggedCompIndex !== null) {
+                          setDragOverCompIndex(comp.componentIndex);
+                        }
+                      }}
                       onDropCard={() => handleDropOnCard(comp.componentIndex)}
                       onDragEndCard={() => {
                         setDraggedCompIndex(null);
@@ -1064,6 +1161,11 @@ export const EffectsPanel: React.FC = () => {
                       }}
                       onRemoveComponent={() => void removeClipEffect(comp.componentIndex)}
                       onUpdateParam={setClipEffectParam}
+                      onMoveKeyframe={moveClipEffectKeyframe}
+                      onScrubPlayhead={startPlayheadScrub}
+                      onScrubPlayheadRatio={(ratio) => void scrubClipPlayhead(ratio)}
+                      onBeginInteraction={beginEffectsInteraction}
+                      onEndInteraction={endEffectsInteraction}
                       onOpenCurves={() => setActiveTab('curves')}
                     />
                   );
@@ -1253,91 +1355,351 @@ function inferEffectParamResetValue(param: ClipEffectParamInfo): {
   return { kind: 'number', value: 0 };
 }
 
-function keyframeScalarValue(val: unknown): number {
-  if (typeof val === 'number' && Number.isFinite(val)) return val;
-  if (Array.isArray(val) && val.length > 0) {
-    return Math.hypot(Number(val[0]) || 0, Number(val[1]) || 0);
-  }
-  return 0;
+interface CurveKeyframeDragPreview {
+  oldTicks: string;
+  offsetRatio: number;
+  value?: unknown;
 }
 
 const EffectKeyframeCurveSvg: React.FC<{
-  keyframes: NonNullable<ClipEffectParamInfo['keyframes']>;
+  keyframes: ClipEffectKeyframeSpec[];
+  paramKind: ClipEffectParamKind;
+  paramDisplayName: string;
+  minValue?: number;
+  maxValue?: number;
   playheadRatio: number;
+  durationSeconds: number;
+  dragPreview: CurveKeyframeDragPreview | null;
+  onPreviewKeyframe: (preview: CurveKeyframeDragPreview | null) => void;
+  onCommitKeyframeMove: (opts: {
+    oldTicks: string;
+    newOffsetRatio: number;
+    newValue?: unknown;
+  }) => Promise<void>;
+  onScrubPlayheadRatio: (ratio: number) => void;
+  onBeginInteraction: () => void;
+  onEndInteraction: () => void;
   onOpenCurves: () => void;
-}> = ({ keyframes, playheadRatio, onOpenCurves }) => {
-  const sorted = keyframes.slice().sort((a, b) => a.offsetRatio - b.offsetRatio);
-  const scalars = sorted.map((k) => keyframeScalarValue(k.value));
-  const minV = Math.min(...scalars);
-  const maxV = Math.max(...scalars);
-  const span = maxV - minV;
+}> = ({
+  keyframes,
+  paramKind,
+  paramDisplayName,
+  minValue,
+  maxValue,
+  playheadRatio,
+  durationSeconds,
+  dragPreview,
+  onPreviewKeyframe,
+  onCommitKeyframeMove,
+  onScrubPlayheadRatio,
+  onBeginInteraction,
+  onEndInteraction,
+  onOpenCurves,
+}) => {
+  const plotRef = useRef<HTMLDivElement | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const cleanupSvgDragRef = useRef<(() => void) | null>(null);
+  const [plotWidth, setPlotWidth] = useState<number>(DEFAULT_CURVE_WIDTH);
 
-  const w = 220;
-  const h = 44;
-  const px = 6;
-  const py = 6;
-  const xPos = (ratio: number) => px + Math.max(0, Math.min(1, ratio)) * (w - px * 2);
-  const yPos = (val: number) => {
-    if (span <= 0.0001) return h / 2;
-    return h - py - ((val - minV) / span) * (h - py * 2);
-  };
+  useEffect(() => () => cleanupSvgDragRef.current?.(), []);
 
-  let d = '';
-  for (let i = 0; i < sorted.length; i++) {
-    const x = xPos(sorted[i].offsetRatio);
-    const y = yPos(scalars[i]);
-    if (i === 0) {
-      d += `M ${x.toFixed(1)} ${y.toFixed(1)}`;
-    } else {
-      const px0 = xPos(sorted[i - 1].offsetRatio);
-      const py0 = yPos(scalars[i - 1]);
-      const interp = sorted[i - 1].interp;
-      if (interp === 4) {
-        d += ` H ${x.toFixed(1)} V ${y.toFixed(1)}`;
-      } else if (interp === 0) {
-        d += ` L ${x.toFixed(1)} ${y.toFixed(1)}`;
-      } else {
-        const mx = (px0 + x) / 2;
-        d += ` C ${mx.toFixed(1)} ${py0.toFixed(1)}, ${mx.toFixed(1)} ${y.toFixed(1)}, ${x.toFixed(1)} ${y.toFixed(1)}`;
+  useEffect(() => {
+    const el = plotRef.current;
+    if (!el) return;
+    const updateSize = () => {
+      const w = Math.floor(el.getBoundingClientRect().width);
+      if (w > 40) {
+        setPlotWidth((prev) => (prev === w ? prev : w));
       }
-    }
+    };
+    updateSize();
+    const obs = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateSize) : null;
+    if (obs) obs.observe(el);
+    window.addEventListener('resize', updateSize);
+    return () => {
+      obs?.disconnect();
+      window.removeEventListener('resize', updateSize);
+    };
+  }, []);
+
+  const geom = useMemo(
+    () =>
+      buildEffectCurveGeometry({
+        keyframes,
+        paramKind,
+        width: plotWidth,
+        height: DEFAULT_CURVE_HEIGHT,
+      }),
+    [keyframes, paramKind, plotWidth],
+  );
+
+  if (geom.mode === 'unsupported' || geom.channels.length === 0) {
+    return null;
   }
 
-  const phX = xPos(playheadRatio);
+  const phX =
+    geom.padX + clamp01(playheadRatio) * Math.max(1, geom.width - geom.padX * 2);
+
+  const handleSvgBackgroundPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const svgEl = svgRef.current;
+    if (!svgEl) return;
+    cleanupSvgDragRef.current?.();
+
+    const calcRatio = (clientX: number) => {
+      const rect = svgEl.getBoundingClientRect();
+      if (rect.width <= 0) return 0;
+      const localX = ((clientX - rect.left) / rect.width) * geom.width;
+      return xToCurveRatio(localX, geom.width, geom.padX);
+    };
+
+    onBeginInteraction();
+    onScrubPlayheadRatio(calcRatio(e.clientX));
+
+    let done = false;
+    const cleanup = () => {
+      if (done) return;
+      done = true;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', cleanup);
+      if (cleanupSvgDragRef.current === cleanup) cleanupSvgDragRef.current = null;
+      onEndInteraction();
+    };
+    const onMove = (ev: PointerEvent) => {
+      onScrubPlayheadRatio(calcRatio(ev.clientX));
+    };
+    const onUp = (ev: PointerEvent) => {
+      onScrubPlayheadRatio(calcRatio(ev.clientX));
+      cleanup();
+    };
+    cleanupSvgDragRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', cleanup);
+  };
+
+  const handlePointPointerDown = (
+    e: React.PointerEvent<SVGRectElement>,
+    channelMin: number,
+    channelMax: number,
+    pt: (typeof geom.channels)[number]['points'][number],
+  ) => {
+    if (e.button !== 0 || !pt.ticks) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const svgEl = svgRef.current;
+    if (!svgEl) return;
+    cleanupSvgDragRef.current?.();
+
+    const startRect = svgEl.getBoundingClientRect();
+    if (startRect.width <= 0 || startRect.height <= 0) return;
+
+    const allowVertical = geom.mode === '1d' && paramKind === 'number';
+    const fallbackBounds = inferEffectParamBounds(
+      paramDisplayName,
+      pt.value,
+      minValue,
+      maxValue,
+    );
+    const fallbackHalfRange = Math.max(5, (fallbackBounds.max - fallbackBounds.min) * 0.25);
+
+    const computeNext = (clientX: number, clientY: number): { offsetRatio: number; value?: number } => {
+      const localX = ((clientX - startRect.left) / startRect.width) * geom.width;
+      const nextRatio = xToCurveRatio(localX, geom.width, geom.padX);
+      if (!allowVertical) {
+        return { offsetRatio: nextRatio };
+      }
+      const localY = Math.max(
+        2,
+        Math.min(geom.height - 2, ((clientY - startRect.top) / startRect.height) * geom.height),
+      );
+      let nextVal = curveYToValue(
+        localY,
+        channelMin,
+        channelMax,
+        geom.height,
+        geom.padY,
+        fallbackHalfRange,
+      );
+      if (typeof minValue === 'number' && Number.isFinite(minValue)) {
+        nextVal = Math.max(minValue, nextVal);
+      }
+      if (typeof maxValue === 'number' && Number.isFinite(maxValue)) {
+        nextVal = Math.min(maxValue, nextVal);
+      }
+      return { offsetRatio: nextRatio, value: Number(nextVal.toFixed(2)) };
+    };
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let didMove = false;
+    onBeginInteraction();
+    let latest = computeNext(e.clientX, e.clientY);
+
+    let done = false;
+    const cleanupOnly = () => {
+      if (done) return;
+      done = true;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      if (cleanupSvgDragRef.current === cleanupOnly) cleanupSvgDragRef.current = null;
+      onEndInteraction();
+    };
+    const onMove = (ev: PointerEvent) => {
+      if (!didMove && (Math.abs(ev.clientX - startX) > 2 || Math.abs(ev.clientY - startY) > 2)) {
+        didMove = true;
+      }
+      if (!didMove) return;
+      latest = computeNext(ev.clientX, ev.clientY);
+      onPreviewKeyframe({ oldTicks: pt.ticks, ...latest });
+    };
+    const onCancel = () => {
+      cleanupOnly();
+      onPreviewKeyframe(null);
+    };
+    const onUp = (ev: PointerEvent) => {
+      if (!didMove && (Math.abs(ev.clientX - startX) > 2 || Math.abs(ev.clientY - startY) > 2)) {
+        didMove = true;
+      }
+      latest = computeNext(ev.clientX, ev.clientY);
+      cleanupOnly();
+      const movedRatio = Math.abs(latest.offsetRatio - pt.offsetRatio) > 0.0005;
+      const movedVal =
+        allowVertical &&
+        latest.value !== undefined &&
+        Math.abs(latest.value - pt.value) > 0.005;
+      if (didMove && (movedRatio || movedVal)) {
+        void onCommitKeyframeMove({
+          oldTicks: pt.ticks,
+          newOffsetRatio: latest.offsetRatio,
+          ...(allowVertical && latest.value !== undefined ? { newValue: latest.value } : {}),
+        }).finally(() => {
+          onPreviewKeyframe(null);
+        });
+      } else {
+        onPreviewKeyframe(null);
+      }
+    };
+
+    cleanupSvgDragRef.current = cleanupOnly;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  };
 
   return (
-    <div className="ec-curve-drawer">
-      <svg viewBox={`0 0 ${w} ${h}`} className="ec-curve-svg" preserveAspectRatio="none">
-        <line x1={px} y1={h / 2} x2={w - px} y2={h / 2} stroke="rgba(255,255,255,0.08)" strokeWidth="1" />
-        <line x1={phX} y1={2} x2={phX} y2={h - 2} stroke="rgba(61,139,255,0.75)" strokeWidth="1" />
-        <path d={d} fill="none" stroke="#4c9dff" strokeWidth="1.6" />
-        {sorted.map((k, idx) => {
-          const cx = xPos(k.offsetRatio);
-          const cy = yPos(scalars[idx]);
-          return (
-            <rect
-              key={idx}
-              x={cx - 2.6}
-              y={cy - 2.6}
-              width={5.2}
-              height={5.2}
-              transform={`rotate(45 ${cx} ${cy})`}
-              fill={k.interp !== 0 ? '#4cc9b0' : '#f5b942'}
-              stroke="#141418"
-              strokeWidth="0.8"
+    <div className="ec-curve-drawer" {...blockHtml5DragProps}>
+      <div ref={plotRef} className="ec-curve-plot" {...blockHtml5DragProps}>
+        <svg
+          ref={svgRef}
+          width={geom.width}
+          height={geom.height}
+          viewBox={`0 0 ${geom.width} ${geom.height}`}
+          className="ec-curve-svg"
+          onPointerDown={handleSvgBackgroundPointerDown}
+        >
+          <line
+            x1={geom.padX}
+            y1={geom.height / 2}
+            x2={geom.width - geom.padX}
+            y2={geom.height / 2}
+            stroke="rgba(255,255,255,0.08)"
+            strokeWidth="1"
+          />
+          <line
+            x1={phX}
+            y1={2}
+            x2={phX}
+            y2={geom.height - 2}
+            stroke="rgba(61,139,255,0.75)"
+            strokeWidth="1"
+          />
+          {geom.channels.map((ch) => (
+            <path
+              key={`path-${ch.id}`}
+              d={ch.pathD}
+              fill="none"
+              stroke={ch.color}
+              strokeWidth="1.6"
             />
-          );
-        })}
-      </svg>
+          ))}
+          {geom.channels.map((ch) =>
+            ch.points.map((pt, idx) => {
+              const isDragging = dragPreview !== null && dragPreview.oldTicks === pt.ticks;
+              const fill =
+                geom.mode === '2d'
+                  ? ch.color
+                  : pt.interp !== 0
+                    ? '#4cc9b0'
+                    : '#f5b942';
+              const strokeColor = pt.outOfTrim
+                ? '#ff7a7a'
+                : isDragging
+                  ? '#ffffff'
+                  : '#141418';
+              const keyId = `${ch.id}-${pt.ticks || idx}`;
+              const valLabel = formatCurveValue(pt.value, ch.span);
+              const trimTag = pt.outOfTrim ? ' (fora do corte)' : '';
+              return (
+                <rect
+                  key={keyId}
+                  className={`ec-curve-kf-handle ${pt.outOfTrim ? 'out-of-trim' : ''} ${isDragging ? 'dragging' : ''}`}
+                  x={pt.cx - 3}
+                  y={pt.cy - 3}
+                  width={6}
+                  height={6}
+                  transform={`rotate(45 ${pt.cx} ${pt.cy})`}
+                  fill={fill}
+                  stroke={strokeColor}
+                  strokeWidth={pt.outOfTrim || isDragging ? '1.2' : '0.9'}
+                  onPointerDown={(e) => handlePointPointerDown(e, ch.min, ch.max, pt)}
+                >
+                  <title>
+                    {`${ch.label}: ${valLabel} | t=${pt.relSeconds.toFixed(2)}s${trimTag} — arraste para editar`}
+                  </title>
+                </rect>
+              );
+            }),
+          )}
+        </svg>
+      </div>
       <div className="ec-curve-meta">
-        <span>
-          {sorted.length} keyframes ({minV.toFixed(1)} .. {maxV.toFixed(1)})
-        </span>
+        {dragPreview ? (
+          <span className="ec-curve-drag-readout">
+            t={(durationSeconds * dragPreview.offsetRatio).toFixed(2)}s
+            {dragPreview.value !== undefined && typeof dragPreview.value === 'number'
+              ? ` · ${dragPreview.value.toFixed(2)}`
+              : ''}
+          </span>
+        ) : geom.mode === '2d' ? (
+          <span className="ec-curve-meta-values">
+            <span className="ec-curve-legend-x">
+              X {formatCurveValue(geom.channels[0].min, geom.channels[0].span)}..
+              {formatCurveValue(geom.channels[0].max, geom.channels[0].span)}
+            </span>
+            <span className="ec-curve-legend-y">
+              Y {formatCurveValue(geom.channels[1].min, geom.channels[1].span)}..
+              {formatCurveValue(geom.channels[1].max, geom.channels[1].span)}
+            </span>
+            <span>({geom.sortedCount} kf)</span>
+          </span>
+        ) : (
+          <span>
+            {geom.sortedCount} keyframes (
+            {formatCurveValue(geom.channels[0].min, geom.channels[0].span)} ..{' '}
+            {formatCurveValue(geom.channels[0].max, geom.channels[0].span)})
+          </span>
+        )}
         <button
           type="button"
           className="chip-btn"
           style={{ padding: '1px 6px', fontSize: 10 }}
           onClick={onOpenCurves}
+          {...blockHtml5DragProps}
         >
           <Activity size={10} style={{ verticalAlign: 'middle', marginRight: 2 }} />
           Curves ↗
@@ -1366,7 +1728,7 @@ interface EffectComponentCardProps {
   onToggleChecked: () => void;
   onMoveUp: () => void;
   onMoveDown: () => void;
-  onDragStartCard: () => void;
+  onDragStartCard: (e: React.DragEvent) => void;
   onDragOverCard: () => void;
   onDropCard: () => void;
   onDragEndCard: () => void;
@@ -1381,6 +1743,19 @@ interface EffectComponentCardProps {
     setTimeVarying?: boolean;
     toggleKeyframeAtPlayhead?: boolean;
   }) => Promise<void>;
+  onMoveKeyframe: (opts: {
+    clipNodeId?: string;
+    componentIndex: number;
+    paramIndex: number;
+    kind: string;
+    oldTicks: string;
+    newOffsetRatio: number;
+    newValue?: unknown;
+  }) => Promise<void>;
+  onScrubPlayhead: (e: React.PointerEvent<HTMLElement>) => void;
+  onScrubPlayheadRatio: (ratio: number) => void;
+  onBeginInteraction: () => void;
+  onEndInteraction: () => void;
   onOpenCurves: () => void;
 }
 
@@ -1409,26 +1784,25 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
   onDragEndCard,
   onRemoveComponent,
   onUpdateParam,
+  onMoveKeyframe,
+  onScrubPlayhead,
+  onScrubPlayheadRatio,
+  onBeginInteraction,
+  onEndInteraction,
   onOpenCurves,
 }) => {
   const canReorder = !component.isIntrinsic && (canMoveUp || canMoveDown);
   return (
     <div
       className={`prop-group ${isDragTarget ? 'ec-card-drop-target' : ''}`}
-      draggable={!component.isIntrinsic && !reorderingDisabled}
-      onDragStart={(e) => {
-        if (component.isIntrinsic || reorderingDisabled) return;
-        e.dataTransfer.effectAllowed = 'move';
-        onDragStartCard();
-      }}
       onDragOver={(e) => {
-        if (component.isIntrinsic || reorderingDisabled) return;
+        if (!canReorder || reorderingDisabled) return;
         e.preventDefault();
         e.dataTransfer.dropEffect = 'move';
         onDragOverCard();
       }}
       onDrop={(e) => {
-        if (component.isIntrinsic || reorderingDisabled) return;
+        if (!canReorder || reorderingDisabled) return;
         e.preventDefault();
         onDropCard();
       }}
@@ -1439,11 +1813,23 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
           style={{ display: 'flex', alignItems: 'center', gap: 5, flex: 1, minWidth: 0, cursor: 'pointer' }}
           onClick={onToggleExpanded}
         >
-          {!component.isIntrinsic && (
+          {canReorder && (
             <span
               className="ec-drag-grip"
               title="Arraste para reordenar este efeito no Premiere"
+              draggable={!reorderingDisabled}
               onClick={(e) => e.stopPropagation()}
+              onDragStart={(e) => {
+                if (!canReorder || reorderingDisabled) {
+                  e.preventDefault();
+                  return;
+                }
+                e.stopPropagation();
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', component.displayName);
+                onDragStartCard(e);
+              }}
+              onDragEnd={onDragEndCard}
             >
               <GripVertical size={11} />
             </span>
@@ -1484,7 +1870,7 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
             title="Marcar para incluir ao salvar múltiplos efeitos como 1 Preset Stack"
             onClick={(e) => e.stopPropagation()}
           >
-            <input type="checkbox" checked={checkedForStack} onChange={onToggleChecked} />
+            <input type="checkbox" checked={checkedForStack} onChange={onToggleChecked} {...blockHtml5DragProps} />
             <Check size={10} />
             <span>Preset</span>
           </label>
@@ -1506,7 +1892,7 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
       </div>
 
       {expanded && (
-        <div className="prop-group-body" style={{ padding: '4px 6px' }}>
+        <div className="prop-group-body" style={{ padding: '4px 6px' }} {...blockHtml5DragProps}>
           {component.properties.length === 0 ? (
             <div style={{ fontSize: 11, color: '#9b9ba5', padding: '4px 2px' }}>
               Nenhum parâmetro exposto pelo host. Use a UI nativa do plugin no Premiere se houver.
@@ -1524,6 +1910,11 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
                 seqWidth={seqWidth}
                 seqHeight={seqHeight}
                 onUpdateParam={onUpdateParam}
+                onMoveKeyframe={onMoveKeyframe}
+                onScrubPlayhead={onScrubPlayhead}
+                onScrubPlayheadRatio={onScrubPlayheadRatio}
+                onBeginInteraction={onBeginInteraction}
+                onEndInteraction={onEndInteraction}
                 onOpenCurves={onOpenCurves}
               />
             ))
@@ -1544,6 +1935,11 @@ interface EffectParamControlProps {
   seqWidth: number;
   seqHeight: number;
   onUpdateParam: EffectComponentCardProps['onUpdateParam'];
+  onMoveKeyframe: EffectComponentCardProps['onMoveKeyframe'];
+  onScrubPlayhead: (e: React.PointerEvent<HTMLElement>) => void;
+  onScrubPlayheadRatio: (ratio: number) => void;
+  onBeginInteraction: () => void;
+  onEndInteraction: () => void;
   onOpenCurves: () => void;
 }
 
@@ -1557,17 +1953,161 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
   seqWidth,
   seqHeight,
   onUpdateParam,
+  onMoveKeyframe,
+  onScrubPlayhead,
+  onScrubPlayheadRatio,
+  onBeginInteraction,
+  onEndInteraction,
   onOpenCurves,
 }) => {
-  const [curveOpen, setCurveOpen] = useState<boolean>(false);
-  const kfs = param.keyframes ?? [];
-  const hasCurveData = kfs.length >= 2;
-  const showCurveDrawer = curveOpen || (hasCurveData && param.kind !== 'opaque');
+  const [curveCollapsed, setCurveCollapsed] = useState<boolean>(false);
+  const [dragPreview, setDragPreview] = useState<CurveKeyframeDragPreview | null>(null);
+  const laneRef = useRef<HTMLDivElement | null>(null);
+  const cleanupSliderInteractionRef = useRef<(() => void) | null>(null);
+  const cleanupLaneDragRef = useRef<(() => void) | null>(null);
+  const numberFocusActiveRef = useRef<boolean>(false);
+
+  useEffect(
+    () => () => {
+      cleanupSliderInteractionRef.current?.();
+      cleanupLaneDragRef.current?.();
+      if (numberFocusActiveRef.current) {
+        numberFocusActiveRef.current = false;
+        onEndInteraction();
+      }
+    },
+    [],
+  );
+
+  const rawKfs = param.keyframes ?? [];
+  const kfs = useMemo(() => {
+    if (!dragPreview) return rawKfs;
+    return rawKfs.map((kf) => {
+      if (String(kf.ticks ?? '') !== dragPreview.oldTicks) return kf;
+      return {
+        ...kf,
+        offsetRatio: dragPreview.offsetRatio,
+        relSeconds: durationSeconds * dragPreview.offsetRatio,
+        ...(dragPreview.value !== undefined ? { value: dragPreview.value } : {}),
+      };
+    });
+  }, [rawKfs, dragPreview, durationSeconds]);
+
+  const hasCurveData = kfs.length >= 2 && param.kind !== 'opaque' && param.kind !== 'color';
+  const showCurveDrawer = hasCurveData && !curveCollapsed;
   const frameTolRatio =
     durationSeconds > 0 && fps > 0 ? Math.min(0.03, 0.75 / (durationSeconds * fps)) : 0.015;
   const hasKeyAtPlayhead = kfs.some(
     (kf) => Math.abs(kf.offsetRatio - playheadRatio) <= frameTolRatio,
   );
+
+  const startSliderInteraction = (e: React.PointerEvent<HTMLInputElement>) => {
+    if (e.button !== 0) return;
+    cleanupSliderInteractionRef.current?.();
+    onBeginInteraction();
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      if (cleanupSliderInteractionRef.current === finish) {
+        cleanupSliderInteractionRef.current = null;
+      }
+      onEndInteraction();
+    };
+    cleanupSliderInteractionRef.current = finish;
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+  };
+
+  const handleNumberFocus = () => {
+    if (!numberFocusActiveRef.current) {
+      numberFocusActiveRef.current = true;
+      onBeginInteraction();
+    }
+  };
+
+  const handleNumberBlur = () => {
+    if (numberFocusActiveRef.current) {
+      numberFocusActiveRef.current = false;
+      onEndInteraction();
+    }
+  };
+
+  const handleLaneKeyframePointerDown = (
+    e: React.PointerEvent<HTMLSpanElement>,
+    kf: ClipEffectKeyframeSpec,
+  ) => {
+    if (e.button !== 0 || !kf.ticks) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const laneEl = laneRef.current;
+    if (!laneEl) return;
+    cleanupLaneDragRef.current?.();
+
+    const calcRatio = (clientX: number) => {
+      const rect = laneEl.getBoundingClientRect();
+      if (rect.width <= 0) return clamp01(kf.offsetRatio);
+      return clamp01((clientX - rect.left) / rect.width);
+    };
+
+    const oldTicks = String(kf.ticks);
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let didMove = false;
+    onBeginInteraction();
+    let latestRatio = calcRatio(e.clientX);
+
+    let done = false;
+    const cleanupOnly = () => {
+      if (done) return;
+      done = true;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      if (cleanupLaneDragRef.current === cleanupOnly) cleanupLaneDragRef.current = null;
+      onEndInteraction();
+    };
+    const onMove = (ev: PointerEvent) => {
+      if (!didMove && (Math.abs(ev.clientX - startX) > 2 || Math.abs(ev.clientY - startY) > 2)) {
+        didMove = true;
+      }
+      if (!didMove) return;
+      latestRatio = calcRatio(ev.clientX);
+      setDragPreview({ oldTicks, offsetRatio: latestRatio });
+    };
+    const onCancel = () => {
+      cleanupOnly();
+      setDragPreview(null);
+    };
+    const onUp = (ev: PointerEvent) => {
+      if (!didMove && (Math.abs(ev.clientX - startX) > 2 || Math.abs(ev.clientY - startY) > 2)) {
+        didMove = true;
+      }
+      latestRatio = calcRatio(ev.clientX);
+      cleanupOnly();
+      if (didMove && Math.abs(latestRatio - kf.offsetRatio) > 0.0005) {
+        void onMoveKeyframe({
+          clipNodeId,
+          componentIndex,
+          paramIndex: param.paramIndex,
+          kind: param.kind,
+          oldTicks,
+          newOffsetRatio: latestRatio,
+        }).finally(() => {
+          setDragPreview(null);
+        });
+      } else {
+        setDragPreview(null);
+      }
+    };
+
+    cleanupLaneDragRef.current = cleanupOnly;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  };
 
   const send = (patch: Partial<Parameters<EffectComponentCardProps['onUpdateParam']>[0]>) => {
     void onUpdateParam({
@@ -1601,8 +2141,14 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
               className="ec-chevron-btn"
               disabled={!hasCurveData}
               style={{ opacity: hasCurveData ? 1 : 0.25 }}
-              title={hasCurveData ? 'Expandir/recolher gráfico da curva' : 'Sem curva (0-1 keyframes)'}
-              onClick={() => setCurveOpen((v) => !v)}
+              title={
+                hasCurveData
+                  ? showCurveDrawer
+                    ? 'Recolher gráfico da curva'
+                    : 'Expandir gráfico da curva'
+                  : 'Sem curva (0-1 keyframes ou tipo não numérico)'
+              }
+              onClick={() => setCurveCollapsed((v) => !v)}
             >
               {showCurveDrawer ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
             </button>
@@ -1652,17 +2198,22 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
                   max={sliderMax}
                   step={bounds.step}
                   value={numVal}
+                  onPointerDown={startSliderInteraction}
                   onChange={(e) => send({ value: Number(e.target.value) })}
+                  {...blockHtml5DragProps}
                 />
                 <input
                   type="number"
                   step={bounds.step}
                   className="prop-input ec-num-input"
                   value={Number(numVal.toFixed(2))}
+                  onFocus={handleNumberFocus}
+                  onBlur={handleNumberBlur}
                   onChange={(e) => {
                     const v = parseFloat(e.target.value);
                     if (Number.isFinite(v)) send({ value: v });
                   }}
+                  {...blockHtml5DragProps}
                 />
               </div>
             )}
@@ -1673,6 +2224,7 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
                   type="checkbox"
                   checked={Boolean(param.value)}
                   onChange={(e) => send({ value: e.target.checked })}
+                  {...blockHtml5DragProps}
                 />
                 <span style={{ fontSize: 11 }}>{param.value ? 'Ativado' : 'Desativado'}</span>
               </label>
@@ -1686,6 +2238,7 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
                   onChange={(e) =>
                     send({ colorValue: hexToRgba255(e.target.value, param.colorValue?.[0] ?? 255) })
                   }
+                  {...blockHtml5DragProps}
                 />
                 <span style={{ fontSize: 10, color: '#9b9ba5', fontVariantNumeric: 'tabular-nums' }}>
                   {rgba255ToHex(param.colorValue).toUpperCase()}
@@ -1711,17 +2264,22 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
                       max={xMax}
                       step={0.002}
                       value={px}
+                      onPointerDown={startSliderInteraction}
                       onChange={(e) => send({ value: [Number(e.target.value), py] })}
+                      {...blockHtml5DragProps}
                     />
                     <input
                       type="number"
                       step={0.005}
                       className="prop-input ec-num-input"
                       value={Number(px.toFixed(3))}
+                      onFocus={handleNumberFocus}
+                      onBlur={handleNumberBlur}
                       onChange={(e) => {
                         const x = parseFloat(e.target.value);
                         if (Number.isFinite(x)) send({ value: [x, py] });
                       }}
+                      {...blockHtml5DragProps}
                     />
                     <span className="ec-point-px" title="Posição X em pixels na sequência">
                       {Math.round(px * seqWidth)}px
@@ -1735,17 +2293,22 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
                       max={yMax}
                       step={0.002}
                       value={py}
+                      onPointerDown={startSliderInteraction}
                       onChange={(e) => send({ value: [px, Number(e.target.value)] })}
+                      {...blockHtml5DragProps}
                     />
                     <input
                       type="number"
                       step={0.005}
                       className="prop-input ec-num-input"
                       value={Number(py.toFixed(3))}
+                      onFocus={handleNumberFocus}
+                      onBlur={handleNumberBlur}
                       onChange={(e) => {
                         const y = parseFloat(e.target.value);
                         if (Number.isFinite(y)) send({ value: [px, y] });
                       }}
+                      {...blockHtml5DragProps}
                     />
                     <span className="ec-point-px" title="Posição Y em pixels na sequência">
                       {Math.round(py * seqHeight)}px
@@ -1764,33 +2327,60 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
         </div>
 
         <div
+          ref={laneRef}
           className="ec-param-timeline"
           title={
             kfs.length > 0
-              ? `${kfs.length} keyframe(s) — clique para ver/editar curva`
-              : 'Linha de keyframes do clipe'
+              ? `${kfs.length} keyframe(s) — clique/arraste para mover playhead · arraste losangos para reajustar tempo`
+              : 'Clique ou arraste para mover o playhead no clipe'
           }
-          onClick={() => {
-            if (hasCurveData) setCurveOpen((v) => !v);
-          }}
+          onPointerDown={onScrubPlayhead}
+          {...blockHtml5DragProps}
         >
           <div className="ec-track-line" />
-          <div className="ec-playhead-marker" style={{ left: `${playheadRatio * 100}%` }} />
-          {kfs.map((kf, idx) => (
-            <span
-              key={idx}
-              className={`ec-kf-diamond ${kf.interp !== 0 ? 'bezier' : ''}`}
-              style={{ left: `${Math.max(0, Math.min(1, kf.offsetRatio)) * 100}%` }}
-              title={`t=${kf.relSeconds.toFixed(2)}s`}
-            />
-          ))}
+          <div className="ec-playhead-marker" style={{ left: `${clamp01(playheadRatio) * 100}%` }} />
+          {kfs.map((kf, idx) => {
+            const outOfTrim = kf.offsetRatio < -0.0005 || kf.offsetRatio > 1.0005;
+            const isDragging = dragPreview !== null && String(kf.ticks ?? '') === dragPreview.oldTicks;
+            return (
+              <span
+                key={kf.ticks ? kf.ticks : `kf-${idx}`}
+                className={`ec-kf-diamond ${kf.interp !== 0 ? 'bezier' : ''}${outOfTrim ? ' out-of-trim' : ''}${isDragging ? ' dragging' : ''}`}
+                style={{ left: `${clamp01(kf.offsetRatio) * 100}%` }}
+                title={`t=${kf.relSeconds.toFixed(2)}s${outOfTrim ? ' (fora do corte)' : ''} — arraste para mover`}
+                onPointerDown={(e) => handleLaneKeyframePointerDown(e, kf)}
+                {...blockHtml5DragProps}
+              />
+            );
+          })}
         </div>
       </div>
 
-      {showCurveDrawer && hasCurveData && (
+      {showCurveDrawer && (
         <EffectKeyframeCurveSvg
           keyframes={kfs}
+          paramKind={param.kind}
+          paramDisplayName={param.displayName}
+          minValue={param.minValue}
+          maxValue={param.maxValue}
           playheadRatio={playheadRatio}
+          durationSeconds={durationSeconds}
+          dragPreview={dragPreview}
+          onPreviewKeyframe={setDragPreview}
+          onCommitKeyframeMove={async ({ oldTicks, newOffsetRatio, newValue }) => {
+            await onMoveKeyframe({
+              clipNodeId,
+              componentIndex,
+              paramIndex: param.paramIndex,
+              kind: param.kind,
+              oldTicks,
+              newOffsetRatio,
+              ...(newValue !== undefined ? { newValue } : {}),
+            });
+          }}
+          onScrubPlayheadRatio={onScrubPlayheadRatio}
+          onBeginInteraction={onBeginInteraction}
+          onEndInteraction={onEndInteraction}
           onOpenCurves={onOpenCurves}
         />
       )}

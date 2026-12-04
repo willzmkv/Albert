@@ -4,7 +4,11 @@ import type {
   AnimatedKeyframeSnapshot,
   AnimatedPropertiesState,
   AssetItem,
+  ClipEffectComponentInfo,
   ClipEffectsSelectionState,
+  CurveSegmentAnchorSnapshot,
+  CurveSegmentMetaRecord,
+  CurveSegmentMetaSpec,
   EffectPresetComponentSnapshot,
   EffectStackPreset,
   EnrichedPropertyNode,
@@ -19,9 +23,27 @@ import type {
   RawSelectedClipInfo,
   RawSelectionState,
   RgbaColor01,
+  SavedCurvePreset,
   TransitionPlacement,
 } from '../../shared/types';
-import { bakePropertySegments, type CurveTuple } from '../../shared/curvesMath';
+import {
+  bakeCurveSegment,
+  bakePropertySegments,
+  isValidCurveTuple,
+  TICKS_PER_SECOND,
+  type CurveTuple,
+} from '../../shared/curvesMath';
+import {
+  findDenseCurveSpanToUnbake,
+  getTransformControlSpec,
+  makeCurveSegmentKey,
+  reconcileParamKeyframesWithCurveMeta,
+  reconcileWithExternalDenseCollapse,
+  TRANSFORM_MOTION_CONTROLS,
+  valuesMatch,
+  type ReconcilableKeyframe,
+  type TransformControlId,
+} from '../../shared/curvesTransform';
 import { ConfigStore } from '../../node/configStore';
 import { filterAssets, scanLibraries } from '../../node/libraryScanner';
 import { PreviewGenerator } from '../../node/previewGenerator';
@@ -53,6 +75,9 @@ interface AlbertStoreState {
   scanning: boolean;
   statusMessage: string | null;
   errorMessage: string | null;
+  hostInitError: string | null;
+  hostVersion: string | null;
+  hostJsxStamp: string | null;
   inPremiere: boolean;
 
   activeTab: ActiveTab;
@@ -81,6 +106,10 @@ interface AlbertStoreState {
   animatedPropsState: AnimatedPropertiesState | null;
   curveBackups: Record<string, CurveBackupRecord>;
   curveStatusReadout: string | null;
+  curvePresets: SavedCurvePreset[];
+  curveMetaByClip: Record<string, CurveSegmentMetaRecord>;
+  selectedTransformByClip: Record<string, number>;
+  previewingCurveSegment: boolean;
 
   effectsCatalog: InstalledEffectsCatalog;
   clipEffectsState: ClipEffectsSelectionState | null;
@@ -94,6 +123,7 @@ interface AlbertStoreState {
   effectsStatusNote: string | null;
   effectsError: string | null;
   applyingEffects: boolean;
+  effectsInteractionDepth: number;
   transitionEdge: TransitionPlacement;
 
   initialize: () => Promise<void>;
@@ -149,10 +179,97 @@ interface AlbertStoreState {
   }) => Promise<void>;
   resetCurveProperty: (componentIndex: number, paramIndex: number) => Promise<void>;
   resetCurveProperties: (targets: Array<{ componentIndex: number; paramIndex: number }>) => Promise<void>;
+  selectTransformForClip: (clipNodeId: string, componentIndex: number) => void;
+  ensureManagedTransformForClip: (clipNodeId?: string) => Promise<number | null>;
+  createAdditionalTransformForClip: (clipNodeId?: string) => Promise<number | null>;
+  setCurvesTransformParam: (opts: {
+    clipNodeId?: string;
+    controlId: TransformControlId;
+    value?: unknown;
+    setTimeVarying?: boolean;
+    toggleKeyframeAtPlayhead?: boolean;
+  }) => Promise<void>;
+  resetCurvesTransformEffect: (opts?: {
+    clipNodeId?: string;
+    componentIndex?: number;
+  }) => Promise<void>;
+  moveCurvesTransformKeyframe: (opts: {
+    clipNodeId?: string;
+    componentIndex: number;
+    paramIndex: number;
+    kind: string;
+    oldTicks: string;
+    newOffsetRatio: number;
+    newValue?: unknown;
+  }) => Promise<void>;
+  removeCurvesTransformKeyframe: (opts: {
+    clipNodeId?: string;
+    componentIndex: number;
+    paramIndex: number;
+    ticks: string;
+  }) => Promise<void>;
+  applyCurveToTransformSegment: (opts: {
+    clipNodeId?: string;
+    controlId?: TransformControlId;
+    componentIndex?: number;
+    paramIndex?: number;
+    kind?: string;
+    segmentIndex: number | null;
+    curve: CurveTuple;
+    samples: number;
+  }) => Promise<void>;
+  applyCurveToTransformTargets: (opts: {
+    clipNodeId?: string;
+    componentIndex?: number;
+    targets: Array<{
+      controlId: TransformControlId;
+      paramIndex?: number;
+      kind?: string;
+      segmentIndex: number | null;
+    }>;
+    curve: CurveTuple;
+    samples: number;
+  }) => Promise<void>;
+  clearCurvesSegmentBaking: (opts: {
+    clipNodeId?: string;
+    componentIndex: number;
+    paramIndex: number;
+    segmentIndex: number;
+  }) => Promise<void>;
+  clearAppliedCurvesToEndpoints: (opts: {
+    clipNodeId?: string;
+    componentIndex?: number;
+    targets: Array<{
+      controlId: TransformControlId;
+      paramIndex?: number;
+      segmentIndex: number | null;
+    }>;
+  }) => Promise<void>;
+  saveCustomCurvePreset: (name: string, curve: CurveTuple) => boolean;
+  deleteCustomCurvePreset: (presetId: string) => void;
+  previewSegmentOnPremiere: (opts: {
+    clipNodeId?: string;
+    startRatio: number;
+    endRatio: number;
+    durationSeconds?: number;
+  }) => Promise<void>;
+  stopPreviewOnPremiere: () => Promise<void>;
 
   refreshEffectsCatalog: () => Promise<void>;
-  refreshClipEffects: () => Promise<void>;
+  refreshClipEffects: (opts?: { fromPoll?: boolean }) => Promise<void>;
   refreshEffectPresets: () => void;
+  beginEffectsInteraction: () => void;
+  endEffectsInteraction: () => void;
+  scrubClipPlayhead: (ratio: number) => Promise<void>;
+  moveClipEffectKeyframe: (opts: {
+    clipNodeId?: string;
+    componentIndex: number;
+    paramIndex: number;
+    kind: string;
+    oldTicks: string;
+    newOffsetRatio: number;
+    newValue?: unknown;
+  }) => Promise<void>;
   applyInstalledEffect: (effectName: string, effectKind: InstalledEffectCategory) => Promise<void>;
   applySelectedCatalogEffects: (
     entries: Array<{ name: string; kind: InstalledEffectCategory }>,
@@ -214,6 +331,690 @@ let previewGen: PreviewGenerator | null = null;
 let activeScanToken = 0;
 let activeClipEffectsRefreshToken = 0;
 let applyEffectsInFlight = false;
+let clipEffectsRefreshPromise: Promise<void> | null = null;
+let clipEffectsRefreshQueued = false;
+let missedClipEffectsRefreshDuringInteraction = false;
+
+const inFlightEnsureTransformByClip = new Map<string, Promise<number | null>>();
+const inFlightUniformScaleFixByComp = new Map<string, Promise<void>>();
+let previewTimer: ReturnType<typeof setTimeout> | null = null;
+let previewInFlightPromise: Promise<void> | null = null;
+let previewRunToken = 0;
+let previewOriginClipNodeId: string | null = null;
+let previewOriginRatio: number | null = null;
+
+const PREVIEW_STEP_INTERVAL_MS = 42;
+
+export function makeCurveMetaKey(
+  clipNodeId: string,
+  componentIndex: number,
+  paramIndex: number,
+): string {
+  return `${clipNodeId}:${componentIndex}:${paramIndex}`;
+}
+
+function isTransformComponent(comp: ClipEffectComponentInfo | null | undefined): boolean {
+  if (!comp) return false;
+  const matchName = String(comp.matchName ?? '').trim();
+  if (matchName === 'AE.ADBE Geometry2') return true;
+  if (comp.isIntrinsic) return false;
+  if (
+    matchName === 'AE.ADBE Motion' ||
+    matchName === 'AE.ADBE Opacity' ||
+    matchName === 'AE.ADBE Time Remapping'
+  ) {
+    return false;
+  }
+  const normalizedDisplay = String(comp.displayName ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[çc]ão/g, 'cao');
+  return normalizedDisplay === 'transform' || normalizedDisplay === 'transformacao';
+}
+
+export function resolveTargetTransformComponent(
+  clipEffectsState: ClipEffectsSelectionState | null,
+  selectedTransformByClip: Record<string, number>,
+): {
+  component: ClipEffectComponentInfo | null;
+  transformComponents: ClipEffectComponentInfo[];
+} {
+  if (!clipEffectsState || !Array.isArray(clipEffectsState.components)) {
+    return { component: null, transformComponents: [] };
+  }
+  const transformComponents = clipEffectsState.components.filter((c) => isTransformComponent(c));
+  if (transformComponents.length === 0) {
+    return { component: null, transformComponents: [] };
+  }
+  const clipNodeId = clipEffectsState.clipNodeId;
+  const selectedIdx = clipNodeId ? selectedTransformByClip[clipNodeId] : undefined;
+  if (typeof selectedIdx === 'number') {
+    const preferred = transformComponents.find((c) => c.componentIndex === selectedIdx);
+    if (preferred) {
+      return { component: preferred, transformComponents };
+    }
+  }
+  return {
+    component: transformComponents[transformComponents.length - 1],
+    transformComponents,
+  };
+}
+
+function ticksMatch(aTicks: string, bTicks: string): boolean {
+  const aTrim = String(aTicks ?? '').trim();
+  const bTrim = String(bTicks ?? '').trim();
+  if (aTrim === '' || bTrim === '') return false;
+  if (aTrim === bTrim) return true;
+  const aNum = Number(aTrim);
+  const bNum = Number(bTrim);
+  if (!Number.isFinite(aNum) || !Number.isFinite(bNum)) return false;
+  return Math.abs(aNum - bNum) <= 1;
+}
+
+function resolveKeyframeTicksString(kf: ReconcilableKeyframe): string {
+  if (typeof kf.ticks === 'string' && kf.ticks.trim().length > 0) {
+    return kf.ticks.trim();
+  }
+  if (typeof kf.ticksNum === 'number' && Number.isFinite(kf.ticksNum)) {
+    return String(Math.round(kf.ticksNum));
+  }
+  if (typeof kf.seconds === 'number' && Number.isFinite(kf.seconds)) {
+    return String(Math.round(kf.seconds * TICKS_PER_SECOND));
+  }
+  return '';
+}
+
+function buildDefaultTransformComponent(componentIndex: number): ClipEffectComponentInfo {
+  return {
+    componentIndex,
+    displayName: 'Transform',
+    matchName: 'AE.ADBE Geometry2',
+    mediaType: 'video',
+    isIntrinsic: false,
+    properties: [
+      {
+        paramIndex: 0,
+        displayName: 'Anchor Point',
+        kind: 'point2d',
+        value: [0.5, 0.5],
+        isTimeVarying: false,
+        keyCount: 0,
+      },
+      {
+        paramIndex: 1,
+        displayName: 'Position',
+        kind: 'point2d',
+        value: [0.5, 0.5],
+        isTimeVarying: false,
+        keyCount: 0,
+      },
+      {
+        paramIndex: 2,
+        displayName: 'Uniform Scale',
+        kind: 'boolean',
+        value: true,
+        isTimeVarying: false,
+        keyCount: 0,
+      },
+      {
+        paramIndex: 3,
+        displayName: 'Scale Height',
+        kind: 'number',
+        value: 100,
+        isTimeVarying: false,
+        keyCount: 0,
+      },
+      {
+        paramIndex: 4,
+        displayName: 'Scale Width',
+        kind: 'number',
+        value: 100,
+        isTimeVarying: false,
+        keyCount: 0,
+      },
+      {
+        paramIndex: 7,
+        displayName: 'Rotation',
+        kind: 'number',
+        value: 0,
+        isTimeVarying: false,
+        keyCount: 0,
+      },
+      {
+        paramIndex: 8,
+        displayName: 'Opacity',
+        kind: 'number',
+        value: 100,
+        isTimeVarying: false,
+        keyCount: 0,
+      },
+    ],
+  };
+}
+
+function syncSelectedTransformForClipState(
+  clipEffectsState: ClipEffectsSelectionState,
+  currentSelected: Record<string, number>,
+): Record<string, number> {
+  const clipNodeId = clipEffectsState.clipNodeId;
+  if (!clipNodeId) return currentSelected;
+  const resolved = resolveTargetTransformComponent(clipEffectsState, currentSelected);
+  const existing = currentSelected[clipNodeId];
+  if (resolved.component) {
+    if (existing === resolved.component.componentIndex) return currentSelected;
+    return { ...currentSelected, [clipNodeId]: resolved.component.componentIndex };
+  }
+  if (existing !== undefined) {
+    const next = { ...currentSelected };
+    delete next[clipNodeId];
+    return next;
+  }
+  return currentSelected;
+}
+
+function persistCurveMetaUpdate(
+  set: (partial: Partial<AlbertStoreState> | ((s: AlbertStoreState) => Partial<AlbertStoreState>)) => void,
+  metaKey: string,
+  nextRecord: CurveSegmentMetaRecord | null,
+): void {
+  const backend = getBackend();
+  if (backend) {
+    const persistedMap = nextRecord
+      ? backend.cfg.upsertCurveSegmentMeta(nextRecord)
+      : backend.cfg.deleteCurveSegmentMeta(metaKey);
+    set((s) => {
+      if (nextRecord) {
+        return { curveMetaByClip: persistedMap };
+      }
+      const nextBackups = { ...s.curveBackups };
+      delete nextBackups[metaKey];
+      return { curveMetaByClip: persistedMap, curveBackups: nextBackups };
+    });
+    return;
+  }
+  set((s) => {
+    const nextMeta = { ...s.curveMetaByClip };
+    const nextBackups = { ...s.curveBackups };
+    if (nextRecord) {
+      nextMeta[metaKey] = nextRecord;
+    } else {
+      delete nextMeta[metaKey];
+      delete nextBackups[metaKey];
+    }
+    return { curveMetaByClip: nextMeta, curveBackups: nextBackups };
+  });
+}
+
+function pruneSegmentsFromCurveMeta(
+  set: (partial: Partial<AlbertStoreState> | ((s: AlbertStoreState) => Partial<AlbertStoreState>)) => void,
+  metaKey: string | null,
+  existingMeta: CurveSegmentMetaRecord | undefined,
+  shouldDropSegment: (seg: CurveSegmentMetaSpec, segKey: string) => boolean,
+  options?: {
+    removeAnchorTicks?: string;
+    nextAnchors?: CurveSegmentAnchorSnapshot[];
+  },
+): void {
+  if (!metaKey || !existingMeta) return;
+  const nextSegments: Record<string, CurveSegmentMetaSpec> = {};
+  for (const [segKey, seg] of Object.entries(existingMeta.segments)) {
+    if (!shouldDropSegment(seg, segKey)) {
+      nextSegments[segKey] = seg;
+    }
+  }
+  if (Object.keys(nextSegments).length === 0) {
+    persistCurveMetaUpdate(set, metaKey, null);
+    return;
+  }
+  let anchors: CurveSegmentAnchorSnapshot[];
+  if (options?.nextAnchors) {
+    anchors = options.nextAnchors;
+  } else if (options?.removeAnchorTicks) {
+    anchors = existingMeta.anchors.filter(
+      (a) => !ticksMatch(a.ticks, options.removeAnchorTicks!),
+    );
+  } else {
+    const remainingEndpoints = new Set<string>();
+    for (const seg of Object.values(nextSegments)) {
+      remainingEndpoints.add(seg.startTicks);
+      remainingEndpoints.add(seg.endTicks);
+    }
+    anchors = existingMeta.anchors.filter((a) =>
+      Array.from(remainingEndpoints).some((ep) => ticksMatch(a.ticks, ep)),
+    );
+  }
+  persistCurveMetaUpdate(set, metaKey, {
+    ...existingMeta,
+    anchors,
+    segments: nextSegments,
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+function findParamKeyframesForClip(
+  state: AlbertStoreState,
+  clipNodeId: string,
+  componentIndex: number,
+  paramIndex: number,
+): { rawKeys: ReconcilableKeyframe[]; ticksPerFrame: number } {
+  const clipFx = state.clipEffectsState;
+  const animState = state.animatedPropsState;
+  let fps = 30;
+  if (clipFx?.clipNodeId === clipNodeId && clipFx.fps > 0) {
+    fps = clipFx.fps;
+  } else if (animState?.clipNodeId === clipNodeId && animState.fps > 0) {
+    fps = animState.fps;
+  } else if (clipFx?.fps && clipFx.fps > 0) {
+    fps = clipFx.fps;
+  }
+  let ticksPerFrame = TICKS_PER_SECOND / fps;
+  if (
+    clipFx?.clipNodeId === clipNodeId &&
+    typeof clipFx.ticksPerFrame === 'number' &&
+    Number.isFinite(clipFx.ticksPerFrame) &&
+    clipFx.ticksPerFrame > 0
+  ) {
+    ticksPerFrame = clipFx.ticksPerFrame;
+  } else if (animState?.clipNodeId === clipNodeId && animState.ticksPerFrame > 0) {
+    ticksPerFrame = animState.ticksPerFrame;
+  }
+
+  if (clipFx && clipFx.clipNodeId === clipNodeId) {
+    const comp = clipFx.components.find((c) => c.componentIndex === componentIndex);
+    const param = comp?.properties.find((p) => p.paramIndex === paramIndex);
+    if (param?.keyframes && param.keyframes.length > 0) {
+      return { rawKeys: param.keyframes, ticksPerFrame };
+    }
+  }
+  if (animState && animState.clipNodeId === clipNodeId) {
+    const prop = animState.properties.find(
+      (p) => p.componentIndex === componentIndex && p.paramIndex === paramIndex,
+    );
+    if (prop?.keys && prop.keys.length > 0) {
+      return { rawKeys: prop.keys, ticksPerFrame };
+    }
+  }
+  return { rawKeys: [], ticksPerFrame };
+}
+
+function buildMetaAnchors(
+  anchors: readonly ReconcilableKeyframe[],
+): CurveSegmentAnchorSnapshot[] {
+  return anchors.map((a) => ({
+    ticks: resolveKeyframeTicksString(a),
+    value: a.value,
+    interp: a.interp ?? 0,
+  }));
+}
+
+async function bakeSingleTransformControl(
+  set: (partial: Partial<AlbertStoreState> | ((s: AlbertStoreState) => Partial<AlbertStoreState>)) => void,
+  get: () => AlbertStoreState,
+  opts: {
+    clipNodeId: string;
+    componentIndex: number;
+    paramIndex: number;
+    segmentIndex: number | null;
+    curve: CurveTuple;
+    samples: number;
+  },
+): Promise<{ applied: boolean; totalKeys: number }> {
+  const state = get();
+  const { rawKeys, ticksPerFrame } = findParamKeyframesForClip(
+    state,
+    opts.clipNodeId,
+    opts.componentIndex,
+    opts.paramIndex,
+  );
+  const metaKey = makeCurveMetaKey(opts.clipNodeId, opts.componentIndex, opts.paramIndex);
+  const existingMeta = state.curveMetaByClip[metaKey];
+  const reconciled = reconcileWithExternalDenseCollapse(rawKeys, existingMeta, ticksPerFrame);
+  if (reconciled.anchors.length < 2 || reconciled.segments.length === 0) {
+    return { applied: false, totalKeys: 0 };
+  }
+
+  const targetSegments =
+    opts.segmentIndex === null
+      ? reconciled.segments
+      : opts.segmentIndex >= 0 && opts.segmentIndex < reconciled.segments.length
+        ? [reconciled.segments[opts.segmentIndex]]
+        : [];
+  if (targetSegments.length === 0) {
+    return { applied: false, totalKeys: 0 };
+  }
+
+  const normalizedCurve: CurveTuple = [
+    opts.curve[0],
+    opts.curve[1],
+    opts.curve[2],
+    opts.curve[3],
+  ];
+  const validSegmentKeys = new Set(
+    reconciled.segments.map((s) => makeCurveSegmentKey(s.startTicks, s.endTicks)),
+  );
+  const nextSegments: Record<string, CurveSegmentMetaSpec> = {};
+  if (existingMeta?.segments) {
+    for (const [k, existingSeg] of Object.entries(existingMeta.segments)) {
+      if (validSegmentKeys.has(makeCurveSegmentKey(existingSeg.startTicks, existingSeg.endTicks))) {
+        nextSegments[k] = existingSeg;
+      }
+    }
+  }
+
+  let lastTotalKeys = 0;
+  for (const seg of targetSegments) {
+    const bakedSamples = bakeCurveSegment({
+      startTicks: Number(seg.startTicks),
+      endTicks: Number(seg.endTicks),
+      startValue: seg.startValue,
+      endValue: seg.endValue,
+      curve: normalizedCurve,
+      samples: opts.samples,
+      ticksPerFrame,
+    });
+    const res = await hostApi.applyBakedCurve({
+      clipNodeId: opts.clipNodeId,
+      componentIndex: opts.componentIndex,
+      paramIndex: opts.paramIndex,
+      rangeStartTicks: seg.startTicks,
+      rangeEndTicks: seg.endTicks,
+      samples: bakedSamples.map((b) => ({ ticks: String(b.ticks), value: b.value })),
+    });
+    lastTotalKeys = res.totalKeys;
+    const segKey = makeCurveSegmentKey(seg.startTicks, seg.endTicks);
+    nextSegments[segKey] = {
+      startTicks: seg.startTicks,
+      endTicks: seg.endTicks,
+      curve: normalizedCurve,
+      samples: opts.samples,
+      bakedSampleCount: bakedSamples.length,
+      startValue: seg.startValue,
+      endValue: seg.endValue,
+    };
+  }
+
+  const anchors = buildMetaAnchors(reconciled.anchors);
+  const updatedRecord: CurveSegmentMetaRecord = {
+    key: metaKey,
+    clipNodeId: opts.clipNodeId,
+    componentIndex: opts.componentIndex,
+    paramIndex: opts.paramIndex,
+    anchors,
+    segments: nextSegments,
+    updatedAt: new Date().toISOString(),
+  };
+
+  persistCurveMetaUpdate(set, metaKey, updatedRecord);
+
+  const rangeStartTicks = targetSegments[0].startTicks;
+  const rangeEndTicks = targetSegments[targetSegments.length - 1].endTicks;
+  const backupAnchors: AnimatedKeyframeSnapshot[] = anchors
+    .filter((a) => {
+      const t = Number(a.ticks);
+      return t >= Number(rangeStartTicks) - 100 && t <= Number(rangeEndTicks) + 100;
+    })
+    .map((a) => ({
+      ticks: a.ticks,
+      value: a.value,
+      interp: a.interp ?? 0,
+    }));
+
+  set((s) => ({
+    curveBackups: {
+      ...s.curveBackups,
+      [metaKey]: s.curveBackups[metaKey] ?? {
+        rangeStartTicks,
+        rangeEndTicks,
+        originalKeys: backupAnchors,
+      },
+    },
+  }));
+
+  return { applied: true, totalKeys: lastTotalKeys };
+}
+
+async function clearSingleTransformControl(
+  set: (partial: Partial<AlbertStoreState> | ((s: AlbertStoreState) => Partial<AlbertStoreState>)) => void,
+  get: () => AlbertStoreState,
+  opts: {
+    clipNodeId: string;
+    componentIndex: number;
+    paramIndex: number;
+    segmentIndex: number | null;
+    allowDenseFallback: boolean;
+  },
+): Promise<{ cleared: boolean; totalKeys: number }> {
+  const state = get();
+  const metaKey = makeCurveMetaKey(opts.clipNodeId, opts.componentIndex, opts.paramIndex);
+  const metaRecord = state.curveMetaByClip[metaKey];
+  const { rawKeys, ticksPerFrame } = findParamKeyframesForClip(
+    state,
+    opts.clipNodeId,
+    opts.componentIndex,
+    opts.paramIndex,
+  );
+  const reconciled = reconcileWithExternalDenseCollapse(rawKeys, metaRecord, ticksPerFrame);
+
+  type SpanSpec = {
+    startTicks: string;
+    endTicks: string;
+    startValue: unknown;
+    endValue: unknown;
+  };
+  const spansToReset: SpanSpec[] = [];
+
+  if (reconciled.segments.length > 0) {
+    const candidates =
+      opts.segmentIndex === null
+        ? reconciled.segments
+        : opts.segmentIndex >= 0 && opts.segmentIndex < reconciled.segments.length
+          ? [reconciled.segments[opts.segmentIndex]]
+          : [];
+    for (const seg of candidates) {
+      const segKey = makeCurveSegmentKey(seg.startTicks, seg.endTicks);
+      if (Boolean(seg.appliedCurve) || Boolean(seg.isExternalDense) || Boolean(metaRecord?.segments[segKey])) {
+        spansToReset.push({
+          startTicks: seg.startTicks,
+          endTicks: seg.endTicks,
+          startValue: seg.startValue,
+          endValue: seg.endValue,
+        });
+      }
+    }
+    // When global erase targets a multi-segment control whose active segmentIndex is unbaked
+    // (e.g. "Todas" mode or playhead resting in a linear span), fall back to any tracked or dense
+    // baked segment on that control before scanning for wider-gap dense runs.
+    if (spansToReset.length === 0 && opts.segmentIndex !== null && opts.allowDenseFallback) {
+      for (const seg of reconciled.segments) {
+        const segKey = makeCurveSegmentKey(seg.startTicks, seg.endTicks);
+        if (Boolean(seg.appliedCurve) || Boolean(seg.isExternalDense) || Boolean(metaRecord?.segments[segKey])) {
+          spansToReset.push({
+            startTicks: seg.startTicks,
+            endTicks: seg.endTicks,
+            startValue: seg.startValue,
+            endValue: seg.endValue,
+          });
+        }
+      }
+    }
+  } else if (metaRecord && opts.segmentIndex !== null) {
+    const sortedSpecs = Object.values(metaRecord.segments).sort(
+      (a, b) => Number(a.startTicks) - Number(b.startTicks),
+    );
+    const seg = sortedSpecs[opts.segmentIndex];
+    if (seg) {
+      spansToReset.push({
+        startTicks: seg.startTicks,
+        endTicks: seg.endTicks,
+        startValue: seg.startValue,
+        endValue: seg.endValue,
+      });
+    }
+  }
+
+  if (spansToReset.length === 0 && opts.allowDenseFallback) {
+    const playheadRatio =
+      state.clipEffectsState?.clipNodeId === opts.clipNodeId
+        ? state.clipEffectsState.playheadRatio
+        : undefined;
+    const denseSpan = findDenseCurveSpanToUnbake(rawKeys, playheadRatio, ticksPerFrame);
+    if (denseSpan && denseSpan.removedCount > 0) {
+      spansToReset.push({
+        startTicks: denseSpan.startTicks,
+        endTicks: denseSpan.endTicks,
+        startValue: denseSpan.startValue,
+        endValue: denseSpan.endValue,
+      });
+    }
+  }
+
+  if (spansToReset.length === 0) {
+    return { cleared: false, totalKeys: 0 };
+  }
+
+  let lastTotalKeys = 0;
+  for (const span of spansToReset) {
+    const res = await hostApi.resetCurveSegment({
+      clipNodeId: opts.clipNodeId,
+      componentIndex: opts.componentIndex,
+      paramIndex: opts.paramIndex,
+      rangeStartTicks: span.startTicks,
+      rangeEndTicks: span.endTicks,
+      originalKeys: [
+        { ticks: span.startTicks, value: span.startValue, interp: 0 },
+        { ticks: span.endTicks, value: span.endValue, interp: 0 },
+      ],
+    });
+    lastTotalKeys = res.totalKeys;
+  }
+
+  pruneSegmentsFromCurveMeta(
+    set,
+    metaKey,
+    get().curveMetaByClip[metaKey],
+    (s) =>
+      spansToReset.some(
+        (span) =>
+          (ticksMatch(s.startTicks, span.startTicks) && ticksMatch(s.endTicks, span.endTicks)) ||
+          (Number(s.startTicks) >= Number(span.startTicks) - 1 &&
+            Number(s.endTicks) <= Number(span.endTicks) + 1),
+      ),
+    {
+      nextAnchors:
+        reconciled.anchors.length > 0 ? buildMetaAnchors(reconciled.anchors) : metaRecord?.anchors,
+    },
+  );
+
+  return { cleared: true, totalKeys: lastTotalKeys };
+}
+
+async function syncClipEffectsAfterTransformMutation(
+  set: (partial: Partial<AlbertStoreState> | ((s: AlbertStoreState) => Partial<AlbertStoreState>)) => void,
+  get: () => AlbertStoreState,
+  finalClipId: string | null,
+  componentIndex: number,
+): Promise<void> {
+  if (isRunningInCep()) {
+    if (get().effectsInteractionDepth === 0 && !hasActiveEffectsChannels()) {
+      await get().refreshClipEffects();
+    } else {
+      try {
+        const refreshed = await hostApi.getClipEffectsState();
+        set((s) => ({
+          clipEffectsState: refreshed,
+          selectedTransformByClip: syncSelectedTransformForClipState(
+            refreshed,
+            s.selectedTransformByClip,
+          ),
+        }));
+      } catch {
+        // Ignore transient fetch failure during active drag
+      }
+    }
+  }
+
+  // Ensure local clipEffectsState reflects the newly ensured Transform component even in non-CEP or minimal mocks
+  set((s) => {
+    const cur = s.clipEffectsState;
+    if (!cur || !finalClipId || cur.clipNodeId !== finalClipId) return s;
+    const hasComp = cur.components.some(
+      (c) => c.componentIndex === componentIndex && isTransformComponent(c),
+    );
+    if (hasComp) return s;
+    const nextComponents = [...cur.components, buildDefaultTransformComponent(componentIndex)];
+    const nextClipEffectsState: ClipEffectsSelectionState = {
+      ...cur,
+      components: nextComponents,
+    };
+    return {
+      clipEffectsState: nextClipEffectsState,
+      selectedTransformByClip: {
+        ...s.selectedTransformByClip,
+        [finalClipId]: componentIndex,
+      },
+    };
+  });
+}
+
+async function stopPreviewLoop(
+  set: (partial: Partial<AlbertStoreState> | ((s: AlbertStoreState) => Partial<AlbertStoreState>)) => void,
+  get: () => AlbertStoreState,
+  opts: { restorePlayhead: boolean },
+): Promise<void> {
+  const stopToken = ++previewRunToken;
+  if (previewTimer) {
+    clearTimeout(previewTimer);
+    previewTimer = null;
+  }
+  const restoreClipId = previewOriginClipNodeId;
+  const restoreRatio = previewOriginRatio;
+  previewOriginClipNodeId = null;
+  previewOriginRatio = null;
+
+  if (get().previewingCurveSegment) {
+    set({ previewingCurveSegment: false });
+  }
+
+  while (previewInFlightPromise) {
+    await previewInFlightPromise.catch(() => {});
+  }
+
+  if (stopToken !== previewRunToken) {
+    return;
+  }
+
+  if (opts.restorePlayhead && restoreClipId && restoreRatio !== null) {
+    set((s) => {
+      if (!s.clipEffectsState || s.clipEffectsState.clipNodeId !== restoreClipId) return s;
+      return {
+        clipEffectsState: {
+          ...s.clipEffectsState,
+          playheadRatio: restoreRatio,
+        },
+      };
+    });
+    if (isRunningInCep()) {
+      let restoreSettled = false;
+      let restoreTask: Promise<void> | null = null;
+      restoreTask = (async () => {
+        try {
+          await hostApi.setClipPlayheadRatio({ clipNodeId: restoreClipId, ratio: restoreRatio });
+        } catch {
+          // Ignore transient host errors when restoring playhead on stop
+        } finally {
+          restoreSettled = true;
+          if (previewInFlightPromise === restoreTask) {
+            previewInFlightPromise = null;
+          }
+        }
+      })();
+      if (!restoreSettled) {
+        previewInFlightPromise = restoreTask;
+      }
+      await restoreTask;
+    }
+  }
+}
 
 async function executeGuardedEffectsApply(
   set: (partial: Partial<AlbertStoreState>) => void,
@@ -252,6 +1053,15 @@ interface CoalescedChannel {
 }
 
 const coalescedChannels = new Map<string, CoalescedChannel>();
+
+function hasActiveEffectsChannels(): boolean {
+  for (const [key, ch] of coalescedChannels.entries()) {
+    if ((key.startsWith('fx:') || key === 'ec:playhead') && (ch.inFlight || ch.pending !== null)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function enqueueLatestWins(
   key: string,
@@ -405,6 +1215,9 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   scanning: false,
   statusMessage: null,
   errorMessage: null,
+  hostInitError: null,
+  hostVersion: null,
+  hostJsxStamp: null,
   inPremiere: false,
 
   activeTab: 'browse',
@@ -432,6 +1245,10 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   animatedPropsState: null,
   curveBackups: {},
   curveStatusReadout: null,
+  curvePresets: [],
+  curveMetaByClip: {},
+  selectedTransformByClip: {},
+  previewingCurveSegment: false,
 
   effectsCatalog: {
     videoEffects: [],
@@ -450,6 +1267,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   effectsStatusNote: null,
   effectsError: null,
   applyingEffects: false,
+  effectsInteractionDepth: 0,
   transitionEdge: 'auto',
 
   initialize: async () => {
@@ -471,6 +1289,20 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       );
       const favoriteEffects = new Set(backend.cfg.getFavoriteEffects());
       const expandedFolders = backend.cfg.getExpandedFolders();
+      const curvePresets = (() => {
+        try {
+          return backend.cfg.getCurvePresets();
+        } catch {
+          return [];
+        }
+      })();
+      const curveMetaByClip = (() => {
+        try {
+          return backend.cfg.getCurveSegmentMetaMap();
+        } catch {
+          return {};
+        }
+      })();
 
       const cachedItems = cachedIndex?.items ?? [];
       const cachedTree = cachedIndex?.tree ?? [];
@@ -502,19 +1334,32 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         premiereEffectPresets,
         favoriteEffects,
         expandedFolders,
+        curvePresets,
+        curveMetaByClip,
         statusMessage:
           cachedItems.length > 0 ? `${cachedItems.length} itens (atualizando...)` : 'Indexando pastas...',
       });
     } else {
-      set({ initialized: true, inPremiere });
+      set({ initialized: true, inPremiere, curvePresets: [], curveMetaByClip: {} });
     }
 
     let hostReady = false;
     try {
-      await ensureHostInitialized();
+      const hostInfo = await ensureHostInitialized();
       hostReady = true;
+      set({
+        hostInitError: null,
+        hostVersion: hostInfo?.hostVersion ?? null,
+        hostJsxStamp: hostInfo?.jsxStamp ?? null,
+      });
     } catch (err) {
-      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+      const msg = err instanceof Error ? err.message : String(err);
+      set({
+        hostInitError: msg,
+        errorMessage: msg,
+        hostVersion: null,
+        hostJsxStamp: null,
+      });
     }
     subscribeHostEvent('com.albert.selectionChanged', () => {
       get().refreshSelection().catch(() => {});
@@ -522,6 +1367,9 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       get().refreshClipEffects().catch(() => {});
     });
     subscribeHostEvent('com.albert.sequenceActivated', () => {
+      if (get().previewingCurveSegment) {
+        void stopPreviewLoop(set, get, { restorePlayhead: false });
+      }
       get().refreshSelection().catch(() => {});
       get().refreshAnimatedProperties().catch(() => {});
       get().refreshClipEffects().catch(() => {});
@@ -544,11 +1392,11 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     if (!backend) return;
     const myToken = ++activeScanToken;
     const prevCount = get().items.length;
-    set({
+    set((s) => ({
       scanning: true,
       statusMessage: prevCount > 0 ? `${prevCount} itens (atualizando pastas...)` : 'Indexando pastas...',
-      errorMessage: null,
-    });
+      errorMessage: s.hostInitError ?? null,
+    }));
     try {
       const config = backend.cfg.loadConfig();
       const applyScanSnapshot = (
@@ -615,7 +1463,12 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     }
   },
 
-  setActiveTab: (activeTab) => set({ activeTab }),
+  setActiveTab: (activeTab) => {
+    if (activeTab !== 'curves' && get().previewingCurveSegment) {
+      void stopPreviewLoop(set, get, { restorePlayhead: true });
+    }
+    set({ activeTab });
+  },
 
   setSelectedFolder: (selectedFolderPath) =>
     set((s) => ({
@@ -1049,6 +1902,9 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   },
 
   undo: async () => {
+    if (get().previewingCurveSegment || previewInFlightPromise !== null || previewTimer !== null) {
+      await stopPreviewLoop(set, get, { restorePlayhead: true });
+    }
     try {
       await hostApi.undo();
       await get().refreshSelection();
@@ -1060,6 +1916,9 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   },
 
   redo: async () => {
+    if (get().previewingCurveSegment || previewInFlightPromise !== null || previewTimer !== null) {
+      await stopPreviewLoop(set, get, { restorePlayhead: true });
+    }
     try {
       await hostApi.redo();
       await get().refreshSelection();
@@ -1074,6 +1933,13 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     if (!isRunningInCep()) return;
     try {
       const animatedPropsState = await hostApi.getAnimatedProperties();
+      if (
+        get().previewingCurveSegment &&
+        previewOriginClipNodeId &&
+        animatedPropsState.clipNodeId !== previewOriginClipNodeId
+      ) {
+        void stopPreviewLoop(set, get, { restorePlayhead: false });
+      }
       set({ animatedPropsState });
     } catch {
       // Ignore transient host errors
@@ -1192,6 +2058,11 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       }
 
       if (clearedKeys.length > 0) {
+        for (const k of clearedKeys) {
+          if (get().curveMetaByClip[k]) {
+            persistCurveMetaUpdate(set, k, null);
+          }
+        }
         set((s) => {
           const next = { ...s.curveBackups };
           for (const k of clearedKeys) delete next[k];
@@ -1210,31 +2081,1021 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     }
   },
 
-  clearError: () => set({ errorMessage: null }),
+  selectTransformForClip: (clipNodeId, componentIndex) => {
+    if (!clipNodeId || !Number.isInteger(componentIndex) || componentIndex < 0) return;
+    set((s) => ({
+      selectedTransformByClip: {
+        ...s.selectedTransformByClip,
+        [clipNodeId]: componentIndex,
+      },
+    }));
+  },
+
+  ensureManagedTransformForClip: async (clipNodeId) => {
+    const currentEffects = get().clipEffectsState;
+    const targetClipId = clipNodeId ?? currentEffects?.clipNodeId ?? undefined;
+    const lockKey = targetClipId ?? '__active_clip__';
+
+    const existingPromise = inFlightEnsureTransformByClip.get(lockKey);
+    if (existingPromise) {
+      return existingPromise;
+    }
+
+    if (
+      currentEffects &&
+      (!targetClipId || currentEffects.clipNodeId === targetClipId)
+    ) {
+      const resolved = resolveTargetTransformComponent(
+        currentEffects,
+        get().selectedTransformByClip,
+      );
+      if (resolved.component) {
+        const finalClipId = currentEffects.clipNodeId;
+        if (
+          finalClipId &&
+          get().selectedTransformByClip[finalClipId] !== resolved.component.componentIndex
+        ) {
+          set((s) => ({
+            selectedTransformByClip: {
+              ...s.selectedTransformByClip,
+              [finalClipId]: resolved.component!.componentIndex,
+            },
+          }));
+        }
+        return resolved.component.componentIndex;
+      }
+    }
+
+    const task = (async (): Promise<number | null> => {
+      try {
+        const latestEffects = get().clipEffectsState;
+        if (
+          latestEffects &&
+          (!targetClipId || latestEffects.clipNodeId === targetClipId)
+        ) {
+          const alreadyResolved = resolveTargetTransformComponent(
+            latestEffects,
+            get().selectedTransformByClip,
+          );
+          if (alreadyResolved.component) {
+            return alreadyResolved.component.componentIndex;
+          }
+        }
+
+        const preferredComponentIndex = targetClipId
+          ? get().selectedTransformByClip[targetClipId]
+          : undefined;
+        const res = await hostApi.ensureTransformEffect({
+          ...(targetClipId ? { clipNodeId: targetClipId } : {}),
+          forceNew: false,
+          ...(preferredComponentIndex !== undefined ? { preferredComponentIndex } : {}),
+        });
+        if (!res || !res.ok || res.componentIndex < 0) return null;
+
+        const finalClipId = res.clipNodeId ?? targetClipId ?? null;
+        if (finalClipId) {
+          set((s) => ({
+            selectedTransformByClip: {
+              ...s.selectedTransformByClip,
+              [finalClipId]: res.componentIndex,
+            },
+          }));
+        }
+
+        await syncClipEffectsAfterTransformMutation(set, get, finalClipId, res.componentIndex);
+        return res.componentIndex;
+      } catch (err) {
+        set({ errorMessage: err instanceof Error ? err.message : String(err) });
+        return null;
+      } finally {
+        inFlightEnsureTransformByClip.delete(lockKey);
+      }
+    })();
+
+    inFlightEnsureTransformByClip.set(lockKey, task);
+    return task;
+  },
+
+  createAdditionalTransformForClip: async (clipNodeId) => {
+    const targetClipId = clipNodeId ?? get().clipEffectsState?.clipNodeId ?? undefined;
+    try {
+      const res = await hostApi.ensureTransformEffect({
+        clipNodeId: targetClipId,
+        forceNew: true,
+      });
+      if (!res || !res.ok || res.componentIndex < 0) return null;
+
+      const resolvedClipId = res.clipNodeId ?? targetClipId ?? null;
+      if (resolvedClipId) {
+        set((s) => ({
+          selectedTransformByClip: {
+            ...s.selectedTransformByClip,
+            [resolvedClipId]: res.componentIndex,
+          },
+        }));
+      }
+
+      await syncClipEffectsAfterTransformMutation(set, get, resolvedClipId, res.componentIndex);
+      await get().refreshAnimatedProperties();
+      return res.componentIndex;
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+      return null;
+    }
+  },
+
+  setCurvesTransformParam: async (opts) => {
+    const spec = getTransformControlSpec(opts.controlId);
+    const targetClipId = opts.clipNodeId ?? get().clipEffectsState?.clipNodeId ?? undefined;
+    const componentIndex = await get().ensureManagedTransformForClip(targetClipId);
+    if (componentIndex === null) return;
+
+    const currentEffects = get().clipEffectsState;
+    const resolvedClipId = targetClipId ?? currentEffects?.clipNodeId ?? undefined;
+    const resolvedComp = currentEffects?.components.find(
+      (c) => c.componentIndex === componentIndex,
+    );
+
+    if (opts.controlId === 'scale' && opts.setTimeVarying !== false) {
+      const uniformParamIndex = spec.uniformScaleParamIndex ?? 2;
+      const uniformKey = `${resolvedClipId ?? 'sel'}:${componentIndex}:${uniformParamIndex}`;
+      const pendingFix = inFlightUniformScaleFixByComp.get(uniformKey);
+      if (pendingFix) {
+        await pendingFix;
+      }
+      const latestComp = get().clipEffectsState?.components.find(
+        (c) => c.componentIndex === componentIndex,
+      );
+      const uniformParam = (latestComp ?? resolvedComp)?.properties.find(
+        (p) => p.paramIndex === uniformParamIndex,
+      );
+      if (uniformParam !== undefined && !Boolean(uniformParam.value)) {
+        const fixTask = (async () => {
+          try {
+            await get().setClipEffectParam({
+              ...(resolvedClipId ? { clipNodeId: resolvedClipId } : {}),
+              componentIndex,
+              paramIndex: uniformParamIndex,
+              kind: 'boolean',
+              value: true,
+            });
+          } finally {
+            inFlightUniformScaleFixByComp.delete(uniformKey);
+          }
+        })();
+        inFlightUniformScaleFixByComp.set(uniformKey, fixTask);
+        await fixTask;
+      }
+    }
+
+    if (opts.setTimeVarying === false && resolvedClipId) {
+      const metaKey = makeCurveMetaKey(resolvedClipId, componentIndex, spec.paramIndex);
+      if (get().curveMetaByClip[metaKey]) {
+        persistCurveMetaUpdate(set, metaKey, null);
+      }
+    }
+
+    await get().setClipEffectParam({
+      ...(resolvedClipId ? { clipNodeId: resolvedClipId } : {}),
+      componentIndex,
+      paramIndex: spec.paramIndex,
+      kind: spec.kind,
+      ...(opts.value !== undefined ? { value: opts.value } : {}),
+      ...(opts.setTimeVarying !== undefined ? { setTimeVarying: opts.setTimeVarying } : {}),
+      ...(opts.toggleKeyframeAtPlayhead !== undefined
+        ? { toggleKeyframeAtPlayhead: opts.toggleKeyframeAtPlayhead }
+        : {}),
+    });
+  },
+
+  resetCurvesTransformEffect: async (opts) => {
+    if (get().previewingCurveSegment || previewInFlightPromise !== null || previewTimer !== null) {
+      await stopPreviewLoop(set, get, { restorePlayhead: true });
+    }
+
+    const clipFx = get().clipEffectsState;
+    const targetClipId = opts?.clipNodeId ?? clipFx?.clipNodeId ?? null;
+    if (!clipFx || !targetClipId || clipFx.clipNodeId !== targetClipId) return;
+
+    const comp =
+      typeof opts?.componentIndex === 'number' && Number.isFinite(opts.componentIndex)
+        ? clipFx.components.find(
+            (c) => c.componentIndex === opts.componentIndex && isTransformComponent(c),
+          ) ?? null
+        : resolveTargetTransformComponent(clipFx, get().selectedTransformByClip).component;
+    if (!comp) return;
+
+    const uniformParam = comp.properties.find((p) => p.paramIndex === 2);
+    const isUniformScaleNow = uniformParam === undefined ? true : Boolean(uniformParam.value);
+
+    const specsToCheck: Array<{
+      paramIndex: number;
+      kind: 'boolean' | 'point2d' | 'number';
+      defaultValue: boolean | [number, number] | number;
+      skipIfLockedUniformScale?: boolean;
+    }> = [
+      // Reset Scale Width before locking Uniform Scale = true so Premiere never receives a write to a locked param
+      { paramIndex: 4, kind: 'number', defaultValue: 100, skipIfLockedUniformScale: true },
+      { paramIndex: 2, kind: 'boolean', defaultValue: true },
+      { paramIndex: 0, kind: 'point2d', defaultValue: [0.5, 0.5] },
+      ...TRANSFORM_MOTION_CONTROLS.map((c) => ({
+        paramIndex: c.paramIndex,
+        kind: c.kind,
+        defaultValue: Array.isArray(c.defaultValue)
+          ? ([c.defaultValue[0], c.defaultValue[1]] as [number, number])
+          : c.defaultValue,
+      })),
+    ];
+
+    const resetList = specsToCheck
+      .map((spec) => {
+        const param = comp.properties.find((p) => p.paramIndex === spec.paramIndex);
+        if (!param) return null;
+        const hadKeyframes = Boolean(param.isTimeVarying) || (param.keyframes?.length ?? 0) > 0;
+        if (spec.skipIfLockedUniformScale && isUniformScaleNow && !hadKeyframes) {
+          return null;
+        }
+        const differs = !valuesMatch(param.value, spec.defaultValue);
+        if (!hadKeyframes && !differs) return null;
+        return { ...spec, hadKeyframes };
+      })
+      .filter(
+        (
+          item,
+        ): item is {
+          paramIndex: number;
+          kind: 'boolean' | 'point2d' | 'number';
+          defaultValue: boolean | [number, number] | number;
+          hadKeyframes: boolean;
+        } => item !== null,
+      );
+
+    const metaPrefix = `${targetClipId}:${comp.componentIndex}:`;
+    const clearAllComponentMeta = () => {
+      for (const key of Object.keys(get().curveMetaByClip)) {
+        if (key.startsWith(metaPrefix)) {
+          persistCurveMetaUpdate(set, key, null);
+        }
+      }
+    };
+
+    if (resetList.length === 0) {
+      clearAllComponentMeta();
+      return;
+    }
+
+    if (!isRunningInCep()) {
+      const resetByParam = new Map(resetList.map((r) => [r.paramIndex, r]));
+      set((s) => {
+        const cur = s.clipEffectsState;
+        if (!cur || cur.clipNodeId !== targetClipId) return s;
+        return {
+          clipEffectsState: {
+            ...cur,
+            components: cur.components.map((c) => {
+              if (c.componentIndex !== comp.componentIndex) return c;
+              return {
+                ...c,
+                properties: c.properties.map((p) => {
+                  const resetSpec = resetByParam.get(p.paramIndex);
+                  if (!resetSpec) return p;
+                  return {
+                    ...p,
+                    value: Array.isArray(resetSpec.defaultValue)
+                      ? [...resetSpec.defaultValue]
+                      : resetSpec.defaultValue,
+                    isTimeVarying: false,
+                    keyCount: 0,
+                    keyframes: [],
+                  };
+                }),
+              };
+            }),
+          },
+          curveStatusReadout: 'reset / Transform',
+        };
+      });
+      clearAllComponentMeta();
+      return;
+    }
+
+    const succeededParamIndices = new Set<number>();
+    let failed = false;
+    try {
+      for (const item of resetList) {
+        if (item.hadKeyframes) {
+          await hostApi.setClipEffectParam({
+            clipNodeId: targetClipId,
+            componentIndex: comp.componentIndex,
+            paramIndex: item.paramIndex,
+            kind: item.kind,
+            setTimeVarying: false,
+          });
+          succeededParamIndices.add(item.paramIndex);
+        }
+        await hostApi.setClipEffectParam({
+          clipNodeId: targetClipId,
+          componentIndex: comp.componentIndex,
+          paramIndex: item.paramIndex,
+          kind: item.kind,
+          value: item.defaultValue,
+        });
+        succeededParamIndices.add(item.paramIndex);
+      }
+      clearAllComponentMeta();
+      set({ curveStatusReadout: 'reset / Transform' });
+    } catch (err) {
+      failed = true;
+      for (const pIdx of succeededParamIndices) {
+        const key = makeCurveMetaKey(targetClipId, comp.componentIndex, pIdx);
+        if (get().curveMetaByClip[key]) {
+          persistCurveMetaUpdate(set, key, null);
+        }
+      }
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    } finally {
+      if (succeededParamIndices.size > 0 || failed) {
+        try {
+          await get().refreshClipEffects();
+          await get().refreshAnimatedProperties();
+        } catch {
+          // keep primary reset error intact if refresh fails
+        }
+      }
+    }
+  },
+
+  moveCurvesTransformKeyframe: async (opts) => {
+    const targetClipId =
+      opts.clipNodeId ??
+      get().clipEffectsState?.clipNodeId ??
+      get().animatedPropsState?.clipNodeId ??
+      null;
+    const metaKey = targetClipId
+      ? makeCurveMetaKey(targetClipId, opts.componentIndex, opts.paramIndex)
+      : null;
+    const existingMeta = metaKey ? get().curveMetaByClip[metaKey] : undefined;
+    const hasTouchingMeta = Boolean(
+      existingMeta &&
+        Object.values(existingMeta.segments).some(
+          (seg) => ticksMatch(seg.startTicks, opts.oldTicks) || ticksMatch(seg.endTicks, opts.oldTicks),
+        ),
+    );
+
+    if (targetClipId) {
+      const { rawKeys, ticksPerFrame } = findParamKeyframesForClip(
+        get(),
+        targetClipId,
+        opts.componentIndex,
+        opts.paramIndex,
+      );
+      const reconciled = reconcileWithExternalDenseCollapse(rawKeys, existingMeta, ticksPerFrame);
+      const metaSpecs = existingMeta ? Object.values(existingMeta.segments) : [];
+      const segmentsToReset = reconciled.segments.filter((seg) => {
+        if (!ticksMatch(seg.startTicks, opts.oldTicks) && !ticksMatch(seg.endTicks, opts.oldTicks)) {
+          return false;
+        }
+        if (seg.isExternalDense) return true;
+        if (seg.appliedCurve === undefined || !hasTouchingMeta) return false;
+        const matchingSpec = metaSpecs.find(
+          (spec) =>
+            ticksMatch(spec.startTicks, seg.startTicks) &&
+            ticksMatch(spec.endTicks, seg.endTicks),
+        );
+        if (!matchingSpec) return false;
+        return matchingSpec.bakedSampleCount === undefined || matchingSpec.bakedSampleCount > 0;
+      });
+
+      if (isRunningInCep() && segmentsToReset.length > 0) {
+        try {
+          for (const seg of segmentsToReset) {
+            const startDom = reconciled.anchors.find((k) =>
+              ticksMatch(resolveKeyframeTicksString(k), seg.startTicks),
+            );
+            const endDom = reconciled.anchors.find((k) =>
+              ticksMatch(resolveKeyframeTicksString(k), seg.endTicks),
+            );
+            const originalKeys: AnimatedKeyframeSnapshot[] = [
+              {
+                ticks: seg.startTicks,
+                value: startDom ? startDom.value : seg.startValue,
+                interp: startDom?.interp ?? 0,
+              },
+              {
+                ticks: seg.endTicks,
+                value: endDom ? endDom.value : seg.endValue,
+                interp: endDom?.interp ?? 0,
+              },
+            ];
+            await hostApi.resetCurveSegment({
+              clipNodeId: targetClipId,
+              componentIndex: opts.componentIndex,
+              paramIndex: opts.paramIndex,
+              rangeStartTicks: seg.startTicks,
+              rangeEndTicks: seg.endTicks,
+              originalKeys,
+            });
+          }
+        } catch (err) {
+          set({ errorMessage: err instanceof Error ? err.message : String(err) });
+          await get().refreshClipEffects({ fromPoll: true });
+          return;
+        }
+      }
+
+      if (metaKey && existingMeta && hasTouchingMeta) {
+        pruneSegmentsFromCurveMeta(
+          set,
+          metaKey,
+          existingMeta,
+          (seg) => ticksMatch(seg.startTicks, opts.oldTicks) || ticksMatch(seg.endTicks, opts.oldTicks),
+        );
+      }
+    }
+
+    await get().moveClipEffectKeyframe(opts);
+  },
+
+  removeCurvesTransformKeyframe: async (opts) => {
+    const targetClipId =
+      opts.clipNodeId ??
+      get().clipEffectsState?.clipNodeId ??
+      get().animatedPropsState?.clipNodeId ??
+      null;
+    const metaKey = targetClipId
+      ? makeCurveMetaKey(targetClipId, opts.componentIndex, opts.paramIndex)
+      : null;
+    const existingMeta = metaKey ? get().curveMetaByClip[metaKey] : undefined;
+
+    let clearRangeStartTicks: string | undefined;
+    let clearRangeEndTicks: string | undefined;
+
+    if (targetClipId) {
+      const { rawKeys, ticksPerFrame } = findParamKeyframesForClip(
+        get(),
+        targetClipId,
+        opts.componentIndex,
+        opts.paramIndex,
+      );
+      const reconciled = reconcileWithExternalDenseCollapse(rawKeys, existingMeta, ticksPerFrame);
+      const validatedTouching = reconciled.segments.filter(
+        (seg) =>
+          (seg.appliedCurve !== undefined || Boolean(seg.isExternalDense)) &&
+          (ticksMatch(seg.startTicks, opts.ticks) || ticksMatch(seg.endTicks, opts.ticks)),
+      );
+      const fallbackTouching =
+        rawKeys.length === 0 && existingMeta
+          ? Object.values(existingMeta.segments).filter(
+              (seg) => ticksMatch(seg.startTicks, opts.ticks) || ticksMatch(seg.endTicks, opts.ticks),
+            )
+          : [];
+      const touchingForClear =
+        validatedTouching.length > 0 ? validatedTouching : fallbackTouching;
+
+      if (touchingForClear.length > 0) {
+        let minStart = touchingForClear[0].startTicks;
+        let maxEnd = touchingForClear[0].endTicks;
+        for (const seg of touchingForClear) {
+          if (Number(seg.startTicks) < Number(minStart)) minStart = seg.startTicks;
+          if (Number(seg.endTicks) > Number(maxEnd)) maxEnd = seg.endTicks;
+        }
+        clearRangeStartTicks = minStart;
+        clearRangeEndTicks = maxEnd;
+      }
+    }
+
+    try {
+      await hostApi.removeClipEffectKeyframe({
+        ...(targetClipId ? { clipNodeId: targetClipId } : {}),
+        componentIndex: opts.componentIndex,
+        paramIndex: opts.paramIndex,
+        ticks: opts.ticks,
+        ...(clearRangeStartTicks && clearRangeEndTicks
+          ? { clearRangeStartTicks, clearRangeEndTicks }
+          : {}),
+      });
+
+      pruneSegmentsFromCurveMeta(
+        set,
+        metaKey,
+        existingMeta,
+        (seg) => ticksMatch(seg.startTicks, opts.ticks) || ticksMatch(seg.endTicks, opts.ticks),
+        { removeAnchorTicks: opts.ticks },
+      );
+
+      await get().refreshClipEffects();
+      await get().refreshAnimatedProperties();
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  applyCurveToTransformSegment: async (opts) => {
+    const spec = opts.controlId ? getTransformControlSpec(opts.controlId) : null;
+    const targetControlId: TransformControlId = opts.controlId ?? 'position';
+    await get().applyCurveToTransformTargets({
+      clipNodeId: opts.clipNodeId,
+      componentIndex: opts.componentIndex,
+      targets: [
+        {
+          controlId: targetControlId,
+          paramIndex: opts.paramIndex ?? spec?.paramIndex,
+          kind: opts.kind,
+          segmentIndex: opts.segmentIndex,
+        },
+      ],
+      curve: opts.curve,
+      samples: opts.samples,
+    });
+  },
+
+  applyCurveToTransformTargets: async (opts) => {
+    if (!isValidCurveTuple(opts.curve) || opts.targets.length === 0) return;
+
+    const targetClipId =
+      opts.clipNodeId ??
+      get().clipEffectsState?.clipNodeId ??
+      get().animatedPropsState?.clipNodeId ??
+      undefined;
+
+    let componentIndex: number | null =
+      typeof opts.componentIndex === 'number' && Number.isFinite(opts.componentIndex)
+        ? opts.componentIndex
+        : null;
+    if (componentIndex === null) {
+      componentIndex = await get().ensureManagedTransformForClip(targetClipId);
+    }
+    if (componentIndex === null) return;
+
+    const state = get();
+    const resolvedClipId =
+      targetClipId ??
+      state.clipEffectsState?.clipNodeId ??
+      state.animatedPropsState?.clipNodeId ??
+      null;
+    if (!resolvedClipId) return;
+
+    let appliedCount = 0;
+    let lastTotalKeys = 0;
+
+    try {
+      for (const tgt of opts.targets) {
+        const spec = getTransformControlSpec(tgt.controlId);
+        const paramIndex =
+          typeof tgt.paramIndex === 'number' && Number.isFinite(tgt.paramIndex)
+            ? tgt.paramIndex
+            : spec.paramIndex;
+        const result = await bakeSingleTransformControl(set, get, {
+          clipNodeId: resolvedClipId,
+          componentIndex,
+          paramIndex,
+          segmentIndex: tgt.segmentIndex,
+          curve: opts.curve,
+          samples: opts.samples,
+        });
+        if (result.applied) {
+          appliedCount++;
+          lastTotalKeys = result.totalKeys;
+        }
+      }
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    } finally {
+      if (appliedCount > 0) {
+        set({
+          curveStatusReadout:
+            appliedCount > 1
+              ? `baked / ${appliedCount} props`
+              : `baked / ${lastTotalKeys} keys`,
+        });
+        try {
+          await get().refreshClipEffects();
+          await get().refreshAnimatedProperties();
+        } catch {
+          // keep primary batch error intact if post-partial-success refresh also throws
+        }
+      }
+    }
+  },
+
+  clearCurvesSegmentBaking: async (opts) => {
+    const targetClipId =
+      opts.clipNodeId ??
+      get().clipEffectsState?.clipNodeId ??
+      get().animatedPropsState?.clipNodeId ??
+      null;
+    if (!targetClipId) return;
+
+    try {
+      const res = await clearSingleTransformControl(set, get, {
+        clipNodeId: targetClipId,
+        componentIndex: opts.componentIndex,
+        paramIndex: opts.paramIndex,
+        segmentIndex: opts.segmentIndex,
+        allowDenseFallback: false,
+      });
+      if (res.cleared) {
+        set({ curveStatusReadout: `reset / ${res.totalKeys} keys` });
+        await get().refreshClipEffects();
+        await get().refreshAnimatedProperties();
+      }
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  clearAppliedCurvesToEndpoints: async (opts) => {
+    if (opts.targets.length === 0) return;
+    const state = get();
+    const targetClipId =
+      opts.clipNodeId ??
+      state.clipEffectsState?.clipNodeId ??
+      state.animatedPropsState?.clipNodeId ??
+      null;
+    if (!targetClipId) return;
+
+    let componentIndex: number | null =
+      typeof opts.componentIndex === 'number' && Number.isFinite(opts.componentIndex)
+        ? opts.componentIndex
+        : null;
+    if (componentIndex === null && state.clipEffectsState?.clipNodeId === targetClipId) {
+      componentIndex =
+        resolveTargetTransformComponent(state.clipEffectsState, state.selectedTransformByClip)
+          .component?.componentIndex ?? null;
+    }
+    if (componentIndex === null) return;
+
+    let clearedCount = 0;
+    let lastTotalKeys = 0;
+    try {
+      for (const tgt of opts.targets) {
+        const spec = getTransformControlSpec(tgt.controlId);
+        const paramIndex =
+          typeof tgt.paramIndex === 'number' && Number.isFinite(tgt.paramIndex)
+            ? tgt.paramIndex
+            : spec.paramIndex;
+        const res = await clearSingleTransformControl(set, get, {
+          clipNodeId: targetClipId,
+          componentIndex,
+          paramIndex,
+          segmentIndex: tgt.segmentIndex,
+          allowDenseFallback: true,
+        });
+        if (res.cleared) {
+          clearedCount++;
+          lastTotalKeys = res.totalKeys;
+        }
+      }
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    } finally {
+      if (clearedCount > 0) {
+        set({
+          curveStatusReadout:
+            clearedCount > 1
+              ? `reset / ${clearedCount} props`
+              : `reset / ${lastTotalKeys} keys`,
+        });
+        try {
+          await get().refreshClipEffects();
+          await get().refreshAnimatedProperties();
+        } catch {
+          // keep primary batch error intact if post-partial-success refresh also throws
+        }
+      }
+    }
+  },
+
+  saveCustomCurvePreset: (name, curve) => {
+    const cleanName = name.trim();
+    if (!cleanName || !isValidCurveTuple(curve)) return false;
+    const record: SavedCurvePreset = {
+      id: `curve-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      name: cleanName,
+      curve: [curve[0], curve[1], curve[2], curve[3]],
+      createdAt: new Date().toISOString(),
+    };
+    const backend = getBackend();
+    const curvePresets = backend
+      ? backend.cfg.saveCurvePreset(record)
+      : [...get().curvePresets, record];
+    set({ curvePresets });
+    return true;
+  },
+
+  deleteCustomCurvePreset: (presetId) => {
+    if (!presetId) return;
+    const backend = getBackend();
+    const curvePresets = backend
+      ? backend.cfg.deleteCurvePreset(presetId)
+      : get().curvePresets.filter((p) => p.id !== presetId);
+    set({ curvePresets });
+  },
+
+  previewSegmentOnPremiere: async (opts) => {
+    if (get().previewingCurveSegment) {
+      await stopPreviewLoop(set, get, { restorePlayhead: true });
+      return;
+    }
+
+    if (
+      !Number.isFinite(opts.startRatio) ||
+      !Number.isFinite(opts.endRatio) ||
+      opts.endRatio <= opts.startRatio
+    ) {
+      if (get().previewingCurveSegment || previewTimer !== null || previewInFlightPromise !== null) {
+        await stopPreviewLoop(set, get, { restorePlayhead: true });
+      }
+      return;
+    }
+
+    const lo = Math.max(0, Math.min(1, opts.startRatio));
+    const hi = Math.max(0, Math.min(1, opts.endRatio));
+    if (hi - lo <= 1e-6) {
+      if (get().previewingCurveSegment || previewTimer !== null || previewInFlightPromise !== null) {
+        await stopPreviewLoop(set, get, { restorePlayhead: true });
+      }
+      return;
+    }
+
+    if (previewTimer) {
+      clearTimeout(previewTimer);
+      previewTimer = null;
+    }
+
+    const clipEffectsState = get().clipEffectsState;
+    const targetClipId = opts.clipNodeId ?? clipEffectsState?.clipNodeId ?? undefined;
+    if (!targetClipId) return;
+
+    const capturedOriginRatio =
+      clipEffectsState &&
+      clipEffectsState.clipNodeId === targetClipId &&
+      typeof clipEffectsState.playheadRatio === 'number' &&
+      Number.isFinite(clipEffectsState.playheadRatio)
+        ? Math.max(0, Math.min(1, clipEffectsState.playheadRatio))
+        : lo;
+
+    const clipDuration =
+      clipEffectsState &&
+      clipEffectsState.clipNodeId === targetClipId &&
+      clipEffectsState.durationSeconds > 0
+        ? clipEffectsState.durationSeconds
+        : 2;
+    const rawDurationMs =
+      typeof opts.durationSeconds === 'number' &&
+      Number.isFinite(opts.durationSeconds) &&
+      opts.durationSeconds > 0
+        ? opts.durationSeconds * 1000
+        : clipDuration * Math.max(0.15, hi - lo) * 1000;
+    const segDurationMs = Math.max(250, Math.min(4000, rawDurationMs));
+    const totalSteps = Math.max(4, Math.round(segDurationMs / PREVIEW_STEP_INTERVAL_MS));
+
+    const myToken = ++previewRunToken;
+    previewOriginClipNodeId = targetClipId;
+    previewOriginRatio = capturedOriginRatio;
+    set({ previewingCurveSegment: true });
+
+    const runStep = (stepIndex: number) => {
+      if (myToken !== previewRunToken || !get().previewingCurveSegment) return;
+      if (previewInFlightPromise) return;
+
+      const progress = (stepIndex % (totalSteps + 1)) / totalSteps;
+      const ratio = lo + (hi - lo) * progress;
+
+      let settled = false;
+      let stepTask: Promise<void> | null = null;
+      stepTask = (async () => {
+        try {
+          set((s) => {
+            if (!s.clipEffectsState || s.clipEffectsState.clipNodeId !== targetClipId) return s;
+            return {
+              clipEffectsState: {
+                ...s.clipEffectsState,
+                playheadRatio: ratio,
+              },
+            };
+          });
+          if (isRunningInCep()) {
+            await hostApi.setClipPlayheadRatio({ clipNodeId: targetClipId, ratio });
+          }
+        } catch {
+          if (myToken === previewRunToken) {
+            settled = true;
+            previewInFlightPromise = null;
+            await stopPreviewLoop(set, get, { restorePlayhead: false });
+          }
+          return;
+        } finally {
+          settled = true;
+          if (previewInFlightPromise === stepTask) {
+            previewInFlightPromise = null;
+          }
+        }
+
+        if (myToken !== previewRunToken || !get().previewingCurveSegment) return;
+        previewTimer = setTimeout(() => {
+          previewTimer = null;
+          runStep(stepIndex + 1);
+        }, PREVIEW_STEP_INTERVAL_MS);
+      })();
+
+      if (!settled) {
+        previewInFlightPromise = stepTask;
+      }
+    };
+
+    while (previewInFlightPromise) {
+      await previewInFlightPromise.catch(() => {});
+    }
+    if (myToken !== previewRunToken || !get().previewingCurveSegment) {
+      return;
+    }
+
+    runStep(0);
+  },
+
+  stopPreviewOnPremiere: async () => {
+    await stopPreviewLoop(set, get, { restorePlayhead: true });
+  },
+
+  clearError: () => set({ errorMessage: null, hostInitError: null }),
 
   clearEffectsError: () => set({ effectsError: null }),
 
   refreshEffectsCatalog: async () => {
     if (!isRunningInCep()) return;
     try {
-      await ensureHostInitialized();
+      const hostInfo = await ensureHostInitialized();
       const effectsCatalog = await hostApi.getInstalledEffects();
-      set({ effectsCatalog, effectsError: null });
+      set((s) => ({
+        effectsCatalog,
+        effectsError: null,
+        hostInitError: null,
+        hostVersion: hostInfo?.hostVersion ?? s.hostVersion,
+        hostJsxStamp: hostInfo?.jsxStamp ?? s.hostJsxStamp,
+      }));
     } catch (err) {
       set({ effectsError: err instanceof Error ? err.message : String(err) });
     }
   },
 
-  refreshClipEffects: async () => {
+  beginEffectsInteraction: () => {
+    set((s) => ({ effectsInteractionDepth: s.effectsInteractionDepth + 1 }));
+  },
+
+  endEffectsInteraction: () => {
+    let nextDepth = 0;
+    set((s) => {
+      nextDepth = Math.max(0, s.effectsInteractionDepth - 1);
+      return { effectsInteractionDepth: nextDepth };
+    });
+    if (
+      nextDepth === 0 &&
+      missedClipEffectsRefreshDuringInteraction &&
+      !hasActiveEffectsChannels() &&
+      isRunningInCep()
+    ) {
+      missedClipEffectsRefreshDuringInteraction = false;
+      void get().refreshClipEffects({ fromPoll: true });
+    }
+  },
+
+  refreshClipEffects: async (opts) => {
     if (!isRunningInCep()) return;
-    const token = ++activeClipEffectsRefreshToken;
+    if (get().effectsInteractionDepth > 0 || hasActiveEffectsChannels()) {
+      missedClipEffectsRefreshDuringInteraction = true;
+      return;
+    }
+    if (clipEffectsRefreshPromise) {
+      if (opts?.fromPoll) return;
+      clipEffectsRefreshQueued = true;
+      await clipEffectsRefreshPromise;
+      return;
+    }
+
+    const run = (async () => {
+      try {
+        do {
+          clipEffectsRefreshQueued = false;
+          if (get().effectsInteractionDepth > 0 || hasActiveEffectsChannels()) {
+            missedClipEffectsRefreshDuringInteraction = true;
+            break;
+          }
+          const token = ++activeClipEffectsRefreshToken;
+          try {
+            const clipEffectsState = await hostApi.getClipEffectsState();
+            if (token !== activeClipEffectsRefreshToken) continue;
+            if (get().effectsInteractionDepth > 0 || hasActiveEffectsChannels()) {
+              missedClipEffectsRefreshDuringInteraction = true;
+              break;
+            }
+            missedClipEffectsRefreshDuringInteraction = false;
+            if (
+              get().previewingCurveSegment &&
+              previewOriginClipNodeId &&
+              clipEffectsState.clipNodeId !== previewOriginClipNodeId
+            ) {
+              void stopPreviewLoop(set, get, { restorePlayhead: false });
+            }
+            set((s) => ({
+              clipEffectsState,
+              effectsError: null,
+              selectedTransformByClip: syncSelectedTransformForClipState(
+                clipEffectsState,
+                s.selectedTransformByClip,
+              ),
+            }));
+          } catch (err) {
+            if (token !== activeClipEffectsRefreshToken) continue;
+            if (!opts?.fromPoll) {
+              set({ effectsError: err instanceof Error ? err.message : String(err) });
+            }
+          }
+        } while (clipEffectsRefreshQueued);
+      } finally {
+        clipEffectsRefreshPromise = null;
+      }
+    })();
+
+    clipEffectsRefreshPromise = run;
+    await run;
+  },
+
+  scrubClipPlayhead: async (ratio) => {
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(ratio) ? ratio : 0));
+    const clipNodeId = get().clipEffectsState?.clipNodeId ?? undefined;
+
+    set((s) => {
+      if (!s.clipEffectsState) return s;
+      return {
+        clipEffectsState: {
+          ...s.clipEffectsState,
+          playheadRatio: clamped,
+        },
+      };
+    });
+
+    if (!isRunningInCep()) return;
     try {
-      const clipEffectsState = await hostApi.getClipEffectsState();
-      if (token !== activeClipEffectsRefreshToken) return;
-      set({ clipEffectsState, effectsError: null });
+      await enqueueLatestWins(
+        'ec:playhead',
+        () =>
+          hostApi
+            .setClipPlayheadRatio({ clipNodeId, ratio: clamped })
+            .then(() => undefined),
+        () => {
+          void get().refreshClipEffects({ fromPoll: true });
+          void get().refreshAnimatedProperties();
+        },
+      );
     } catch (err) {
-      if (token !== activeClipEffectsRefreshToken) return;
-      set({ effectsError: err instanceof Error ? err.message : String(err) });
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  moveClipEffectKeyframe: async (opts) => {
+    const clampedRatio = Math.max(
+      0,
+      Math.min(1, Number.isFinite(opts.newOffsetRatio) ? opts.newOffsetRatio : 0),
+    );
+    set((s) => {
+      if (!s.clipEffectsState) return s;
+      const duration = s.clipEffectsState.durationSeconds || 0;
+      const comps = s.clipEffectsState.components.map((comp) => {
+        if (comp.componentIndex !== opts.componentIndex) return comp;
+        return {
+          ...comp,
+          properties: comp.properties.map((p) => {
+            if (p.paramIndex !== opts.paramIndex || !p.keyframes) return p;
+            const nextKfs = p.keyframes
+              .map((kf) => {
+                if (String(kf.ticks ?? '') !== String(opts.oldTicks)) return kf;
+                return {
+                  ...kf,
+                  offsetRatio: clampedRatio,
+                  relSeconds: duration * clampedRatio,
+                  ...(opts.newValue !== undefined ? { value: opts.newValue } : {}),
+                };
+              })
+              .sort((a, b) => a.offsetRatio - b.offsetRatio);
+            return { ...p, keyframes: nextKfs };
+          }),
+        };
+      });
+      return { clipEffectsState: { ...s.clipEffectsState, components: comps } };
+    });
+
+    if (!isRunningInCep()) return;
+    try {
+      await hostApi.moveClipEffectKeyframe({
+        ...opts,
+        newOffsetRatio: clampedRatio,
+      });
+      await get().refreshClipEffects();
+      await get().refreshAnimatedProperties();
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+      await get().refreshClipEffects({ fromPoll: true });
     }
   },
 
@@ -1367,6 +3228,21 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     set({ errorMessage: null });
     try {
       const res = await hostApi.removeClipEffect({ clipNodeId, componentIndex });
+      if (clipNodeId) {
+        const prefix = `${clipNodeId}:${componentIndex}:`;
+        for (const key of Object.keys(get().curveMetaByClip)) {
+          if (key.startsWith(prefix)) {
+            persistCurveMetaUpdate(set, key, null);
+          }
+        }
+        if (get().selectedTransformByClip[clipNodeId] === componentIndex) {
+          set((s) => {
+            const nextSel = { ...s.selectedTransformByClip };
+            delete nextSel[clipNodeId];
+            return { selectedTransformByClip: nextSel };
+          });
+        }
+      }
       set({ effectsStatusNote: `Efeito "${res.removedName}" removido do clipe.` });
       await get().refreshClipEffects();
       await get().refreshAnimatedProperties();
@@ -1449,23 +3325,97 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     // Optimistic local param update for smooth Effect Controls scrubbing
     set((s) => {
       if (!s.clipEffectsState) return s;
-      const comps = s.clipEffectsState.components.map((comp) => {
+      const clipFx = s.clipEffectsState;
+      const duration = clipFx.durationSeconds;
+      const fps = clipFx.fps > 0 ? clipFx.fps : 30;
+      const tpf =
+        typeof clipFx.ticksPerFrame === 'number' &&
+        Number.isFinite(clipFx.ticksPerFrame) &&
+        clipFx.ticksPerFrame > 0
+          ? clipFx.ticksPerFrame
+          : TICKS_PER_SECOND / fps;
+      const playheadRatio = Math.max(
+        0,
+        Math.min(1, Number.isFinite(clipFx.playheadRatio ?? 0) ? (clipFx.playheadRatio ?? 0) : 0),
+      );
+      const halfFrameRatioTol = duration > 0 ? (0.55 * tpf) / (duration * TICKS_PER_SECOND) : 0;
+
+      const comps = clipFx.components.map((comp) => {
         if (comp.componentIndex !== opts.componentIndex) return comp;
         return {
           ...comp,
           properties: comp.properties.map((p) => {
             if (p.paramIndex !== opts.paramIndex) return p;
-            if (opts.kind === 'color' && Array.isArray(opts.colorValue)) {
+            const isColorEdit = opts.kind === 'color' && Array.isArray(opts.colorValue);
+            const nextKfVal = isColorEdit ? opts.colorValue : opts.value;
+
+            let nextKfs = p.keyframes;
+            if (
+              p.isTimeVarying &&
+              Array.isArray(p.keyframes) &&
+              duration > 0 &&
+              nextKfVal !== undefined
+            ) {
+              let bestIdx = -1;
+              let bestDist = halfFrameRatioTol + 1e-12;
+              for (let i = 0; i < p.keyframes.length; i++) {
+                const dist = Math.abs(p.keyframes[i].offsetRatio - playheadRatio);
+                if (dist <= halfFrameRatioTol && dist < bestDist) {
+                  bestDist = dist;
+                  bestIdx = i;
+                }
+              }
+
+              if (bestIdx >= 0) {
+                nextKfs = p.keyframes.map((kf, idx) =>
+                  idx === bestIdx ? { ...kf, value: nextKfVal } : kf,
+                );
+              } else {
+                let baseSrcInTicks = 0;
+                for (let i = 0; i < p.keyframes.length; i++) {
+                  const ref = p.keyframes[i];
+                  const refTicks = Number(ref.ticks);
+                  if (Number.isFinite(refTicks) && Number.isFinite(ref.offsetRatio)) {
+                    baseSrcInTicks = refTicks - ref.offsetRatio * duration * TICKS_PER_SECOND;
+                    break;
+                  }
+                }
+                const approxTicks = Math.round(
+                  baseSrcInTicks + playheadRatio * duration * TICKS_PER_SECOND,
+                );
+                nextKfs = [
+                  ...p.keyframes,
+                  {
+                    ticks: String(approxTicks),
+                    offsetRatio: playheadRatio,
+                    relSeconds: playheadRatio * duration,
+                    value: nextKfVal,
+                    interp: 0,
+                  },
+                ].sort((a, b) => a.offsetRatio - b.offsetRatio);
+              }
+            }
+
+            if (isColorEdit) {
               return {
                 ...p,
                 colorValue: opts.colorValue as [number, number, number, number],
+                ...(nextKfs !== p.keyframes
+                  ? { keyframes: nextKfs, keyCount: nextKfs ? nextKfs.length : p.keyCount }
+                  : {}),
               };
             }
-            return { ...p, value: opts.value };
+            return {
+              ...p,
+              value: opts.value,
+              ...(nextKfs !== p.keyframes
+                ? { keyframes: nextKfs, keyCount: nextKfs ? nextKfs.length : p.keyCount }
+                : {}),
+            };
           }),
         };
       });
-      return { clipEffectsState: { ...s.clipEffectsState, components: comps } };
+      return { clipEffectsState: { ...clipFx, components: comps } };
     });
 
     if (!isRunningInCep()) return;

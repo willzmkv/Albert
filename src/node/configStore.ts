@@ -1,12 +1,15 @@
+import { isValidCurveTuple } from '../shared/curvesMath';
 import type {
   AlbertConfig,
   AssetItem,
+  CurveSegmentMetaRecord,
   EffectStackPreset,
   FolderNode,
   LibraryRootConfig,
   MogrtDefinition,
   PaletteRecord,
   PresetRecord,
+  SavedCurvePreset,
 } from '../shared/types';
 
 export interface CachedLibraryIndex {
@@ -55,6 +58,93 @@ export function getDefaultLibraryCandidates(): CandidateLibrary[] {
 function normalizePathKey(p: string): string {
   const path = getNodeModule('path');
   return path.resolve(p).replace(/[\\\/]+$/, '').toLowerCase();
+}
+
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function isSafeRecordKey(key: unknown): key is string {
+  return typeof key === 'string' && key.length > 0 && !UNSAFE_OBJECT_KEYS.has(key);
+}
+
+function isValidSavedCurvePreset(value: unknown): value is SavedCurvePreset {
+  if (!isPlainObject(value)) return false;
+  return (
+    isSafeRecordKey(value.id) &&
+    typeof value.name === 'string' &&
+    value.name.trim().length > 0 &&
+    isValidCurveTuple(value.curve) &&
+    typeof value.createdAt === 'string'
+  );
+}
+
+function isValidCurveSegmentMetaRecord(value: unknown): value is CurveSegmentMetaRecord {
+  if (!isPlainObject(value)) return false;
+  if (
+    !isSafeRecordKey(value.key) ||
+    typeof value.clipNodeId !== 'string' ||
+    typeof value.componentIndex !== 'number' ||
+    !Number.isFinite(value.componentIndex) ||
+    typeof value.paramIndex !== 'number' ||
+    !Number.isFinite(value.paramIndex) ||
+    !Array.isArray(value.anchors) ||
+    !isPlainObject(value.segments) ||
+    typeof value.updatedAt !== 'string'
+  ) {
+    return false;
+  }
+
+  for (const anchor of value.anchors) {
+    if (!isPlainObject(anchor) || typeof anchor.ticks !== 'string') {
+      return false;
+    }
+    if (
+      anchor.interp !== undefined &&
+      (typeof anchor.interp !== 'number' || !Number.isFinite(anchor.interp))
+    ) {
+      return false;
+    }
+  }
+
+  for (const [segKey, seg] of Object.entries(value.segments)) {
+    if (
+      !isSafeRecordKey(segKey) ||
+      !isPlainObject(seg) ||
+      typeof seg.startTicks !== 'string' ||
+      typeof seg.endTicks !== 'string' ||
+      !isValidCurveTuple(seg.curve) ||
+      typeof seg.samples !== 'number' ||
+      !Number.isFinite(seg.samples)
+    ) {
+      return false;
+    }
+    if (
+      seg.bakedSampleCount !== undefined &&
+      (typeof seg.bakedSampleCount !== 'number' ||
+        !Number.isFinite(seg.bakedSampleCount) ||
+        seg.bakedSampleCount < 0)
+    ) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+function sanitizeCurveSegmentMetaMap(raw: unknown): Record<string, CurveSegmentMetaRecord> {
+  const safeMap: Record<string, CurveSegmentMetaRecord> = {};
+  if (!isPlainObject(raw)) return safeMap;
+  for (const [k, record] of Object.entries(raw)) {
+    if (isSafeRecordKey(k) && isValidCurveSegmentMetaRecord(record)) {
+      safeMap[k] = record;
+    }
+  }
+  return safeMap;
 }
 
 export class ConfigStore {
@@ -204,6 +294,61 @@ export class ConfigStore {
     const next = this.getEffectPresets().filter((p) => p.id !== presetId);
     this.writeJson('effect-presets.json', next);
     return next;
+  }
+
+  public getCurvePresets(): SavedCurvePreset[] {
+    const raw = this.readJson<unknown>('curve-presets.json', []);
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(isValidSavedCurvePreset);
+  }
+
+  public saveCurvePreset(preset: SavedCurvePreset): SavedCurvePreset[] {
+    if (!isValidSavedCurvePreset(preset)) {
+      return this.getCurvePresets();
+    }
+    const all = this.getCurvePresets().filter((p) => p.id !== preset.id);
+    all.push(preset);
+    this.writeJson('curve-presets.json', all);
+    return all;
+  }
+
+  public deleteCurvePreset(presetId: string): SavedCurvePreset[] {
+    const next = this.getCurvePresets().filter((p) => p.id !== presetId);
+    this.writeJson('curve-presets.json', next);
+    return next;
+  }
+
+  public getCurveSegmentMetaMap(): Record<string, CurveSegmentMetaRecord> {
+    const raw = this.readJson<unknown>('curve-meta.json', {});
+    return sanitizeCurveSegmentMetaMap(raw);
+  }
+
+  public saveCurveSegmentMetaMap(
+    map: Record<string, CurveSegmentMetaRecord>,
+  ): Record<string, CurveSegmentMetaRecord> {
+    const safeMap = sanitizeCurveSegmentMetaMap(map);
+    this.writeJson('curve-meta.json', safeMap);
+    return safeMap;
+  }
+
+  public upsertCurveSegmentMeta(
+    record: CurveSegmentMetaRecord,
+  ): Record<string, CurveSegmentMetaRecord> {
+    if (!isValidCurveSegmentMetaRecord(record) || !isSafeRecordKey(record.key)) {
+      return this.getCurveSegmentMetaMap();
+    }
+    const map = this.getCurveSegmentMetaMap();
+    map[record.key] = record;
+    return this.saveCurveSegmentMetaMap(map);
+  }
+
+  public deleteCurveSegmentMeta(key: string): Record<string, CurveSegmentMetaRecord> {
+    if (!isSafeRecordKey(key)) {
+      return this.getCurveSegmentMetaMap();
+    }
+    const map = this.getCurveSegmentMetaMap();
+    delete map[key];
+    return this.saveCurveSegmentMetaMap(map);
   }
 
   public getFavoriteEffects(): string[] {

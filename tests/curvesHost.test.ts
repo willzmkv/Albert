@@ -171,4 +171,294 @@ describe('curvesHost ExtendScript API', () => {
     expect(restored[0]).toMatchObject({ ticks: 0, value: 0, interp: 5 });
     expect(restored[1]).toMatchObject({ ticks: env.TICKS_PER_FRAME * 30, value: 100, interp: 5 });
   });
+
+  it('formats keyframe seconds and timecode relative to clipFrame.srcInTicks on trimmed clips (inPoint > 0)', () => {
+    const TICKS = 254016000000;
+    const TICKS_PER_FRAME = Math.round(TICKS / 30);
+    const srcIn = 20 * TICKS;
+    const srcOut = 24 * TICKS;
+
+    const keys = [
+      { ticks: srcIn, value: 100, interp: 0 },
+      { ticks: srcIn + 2 * TICKS, value: 150, interp: 0 },
+    ];
+
+    const scaleProp = {
+      displayName: 'Scale Height',
+      isTimeVarying: () => true,
+      getKeys: () =>
+        keys.map((k) => ({
+          ticks: String(k.ticks),
+          seconds: k.ticks / TICKS, // raw 0-based source seconds (20s and 22s)
+        })),
+      getValueAtKey: (t: { ticks: string }) => {
+        const hit = keys.find((k) => String(k.ticks) === String(t.ticks));
+        if (!hit) throw new Error('missing key');
+        return hit.value;
+      },
+      getInterpolationTypeAtKey: (t: { ticks: string }) => {
+        const hit = keys.find((k) => String(k.ticks) === String(t.ticks));
+        return hit ? hit.interp : 0;
+      },
+    };
+
+    const trimmedClip = {
+      nodeId: 'clip-trimmed',
+      name: 'Trimmed.mp4',
+      start: { ticks: String(10 * TICKS), seconds: 10 },
+      end: { ticks: String(14 * TICKS), seconds: 14 },
+      inPoint: { ticks: String(srcIn), seconds: 20 },
+      outPoint: { ticks: String(srcOut), seconds: 24 },
+      components: {
+        numItems: 1,
+        0: {
+          displayName: 'Transform',
+          matchName: 'AE.ADBE Geometry2',
+          properties: {
+            numItems: 1,
+            0: scaleProp,
+          },
+        },
+      },
+    };
+
+    const sandbox: Record<string, unknown> = {
+      $: {},
+      app: {
+        enableQE: () => {},
+        addEventListener: () => {},
+        project: {
+          activeSequence: {
+            sequenceID: 'seq-trim',
+            name: 'Trim Seq',
+            timebase: String(TICKS_PER_FRAME),
+            videoDisplayFormat: 104,
+            getSettings: () => ({
+              videoFrameRate: { ticks: String(TICKS_PER_FRAME), seconds: 1 / 30 },
+              videoDisplayFormat: 104,
+            }),
+            getSelection: () => [trimmedClip],
+          },
+        },
+      },
+      qe: { project: { undo: () => {}, redo: () => {} } },
+      ExternalObject: function () {},
+      CSXSEvent: function () {},
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    };
+
+    const jsxCode = fs.readFileSync(path.resolve('dist/jsx/albert-ppro.jsx'), 'utf8');
+    vm.runInNewContext(jsxCode, sandbox);
+    const albert = (sandbox.$ as { albert: Record<string, (arg?: string) => string> }).albert;
+
+    const propsRes = JSON.parse(albert.getAnimatedProperties()).result;
+    expect(propsRes.properties).toHaveLength(1);
+    const kfs = propsRes.properties[0].keys;
+    expect(kfs[0].ticks).toBe(String(srcIn));
+    expect(kfs[0].seconds).toBeCloseTo(0, 6);
+    expect(kfs[0].timecode).toBe('00:00:00:00');
+    expect(kfs[1].ticks).toBe(String(srcIn + 2 * TICKS));
+    expect(kfs[1].seconds).toBeCloseTo(2, 6);
+    expect(kfs[1].timecode).toBe('00:00:02:00');
+    expect(propsRes.properties[0].segments[0].startTimecode).toBe('00:00:00:00');
+    expect(propsRes.properties[0].segments[0].endTimecode).toBe('00:00:02:00');
+  });
+
+  it('uses single removeKeyRange call and batches updateUI=false/true in applyBakedCurveAction & resetCurveSegmentAction, handling empty samples safely', () => {
+    const TICKS = 254016000000;
+    const TPF = Math.round(TICKS / 30);
+
+    interface KeyRec {
+      ticks: number;
+      value: unknown;
+      interp: number;
+    }
+
+    let keys: KeyRec[] = [
+      { ticks: 0, value: 0, interp: 5 },
+      { ticks: 5 * TPF, value: 20, interp: 0 },
+      { ticks: 10 * TPF, value: 50, interp: 0 },
+      { ticks: 15 * TPF, value: 80, interp: 0 },
+      { ticks: 30 * TPF, value: 100, interp: 5 },
+    ];
+
+    const removeKeyCalls: number[] = [];
+    const removeKeyRangeCalls: Array<{ start: number; end: number; updateUI: unknown }> = [];
+    const setValUpdateFlags: Array<unknown> = [];
+    const setInterpUpdateFlags: Array<unknown> = [];
+
+    const prop = {
+      displayName: 'Position',
+      isTimeVarying: () => true,
+      setTimeVarying: () => {},
+      getKeys: () =>
+        keys
+          .slice()
+          .sort((a, b) => a.ticks - b.ticks)
+          .map((k) => ({ ticks: String(k.ticks), seconds: k.ticks / TICKS })),
+      getValueAtKey: (t: { ticks: string }) => {
+        const hit = keys.find((k) => k.ticks === Number(t.ticks));
+        if (!hit) throw new Error('missing key ' + t.ticks);
+        return hit.value;
+      },
+      addKey: (t: { ticks: string }) => {
+        const num = Number(t.ticks);
+        if (!keys.some((k) => k.ticks === num)) {
+          keys.push({ ticks: num, value: 0, interp: 0 });
+        }
+      },
+      setValueAtKey: (t: { ticks: string }, val: unknown, updateUI?: boolean) => {
+        setValUpdateFlags.push(updateUI);
+        const hit = keys.find((k) => k.ticks === Number(t.ticks));
+        if (hit) hit.value = val;
+      },
+      removeKey: (t: { ticks: string }) => {
+        const num = Number(t.ticks);
+        removeKeyCalls.push(num);
+        keys = keys.filter((k) => k.ticks !== num);
+      },
+      removeKeyRange: (startTime: { ticks: string }, endTime: { ticks: string }, updateUI?: boolean) => {
+        const s = Number(startTime.ticks);
+        const e = Number(endTime.ticks);
+        removeKeyRangeCalls.push({ start: s, end: e, updateUI });
+        keys = keys.filter((k) => k.ticks < s || k.ticks > e);
+      },
+      getInterpolationTypeAtKey: (t: { ticks: string }) => {
+        const hit = keys.find((k) => k.ticks === Number(t.ticks));
+        return hit ? hit.interp : 0;
+      },
+      setInterpolationTypeAtKey: (t: { ticks: string }, mode: number, updateUI?: boolean) => {
+        setInterpUpdateFlags.push(updateUI);
+        const hit = keys.find((k) => k.ticks === Number(t.ticks));
+        if (hit) hit.interp = mode;
+      },
+    };
+
+    const clip = {
+      nodeId: 'clip-range',
+      name: 'Range.mp4',
+      components: {
+        numItems: 1,
+        0: {
+          displayName: 'Transform',
+          matchName: 'AE.ADBE Geometry2',
+          properties: { length: 1, 0: prop },
+        },
+      },
+    };
+
+    const sandbox: Record<string, unknown> = {
+      $: {},
+      app: {
+        enableQE: () => {},
+        addEventListener: () => {},
+        project: {
+          activeSequence: {
+            timebase: String(TPF),
+            getSettings: () => ({ videoFrameRate: { ticks: String(TPF) } }),
+            getSelection: () => [clip],
+          },
+        },
+      },
+      qe: { project: { undo: () => {}, redo: () => {} } },
+      ExternalObject: function () {},
+      CSXSEvent: function () {},
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+    };
+
+    const jsxCode = fs.readFileSync(path.resolve('dist/jsx/albert-ppro.jsx'), 'utf8');
+    vm.runInNewContext(jsxCode, sandbox);
+    const albert = (sandbox.$ as { albert: Record<string, (arg?: string) => string> }).albert;
+
+    const samplesToBake = [
+      { ticks: String(10 * TPF), value: 30 },
+      { ticks: String(20 * TPF), value: 70 },
+    ];
+
+    const applyRes = JSON.parse(
+      albert.applyBakedCurve(
+        JSON.stringify({
+          clipNodeId: 'clip-range',
+          componentIndex: 0,
+          paramIndex: 0,
+          rangeStartTicks: '0',
+          rangeEndTicks: String(30 * TPF),
+          samples: samplesToBake,
+        }),
+      ),
+    ).result;
+
+    expect(applyRes.ok).toBe(true);
+    expect(removeKeyCalls).toEqual([]); // Used single removeKeyRange instead of loop
+    expect(removeKeyRangeCalls).toEqual([
+      { start: 5 * TPF, end: 15 * TPF, updateUI: true },
+    ]);
+    // Endpoints 0 & 30*TPF were preserved; only 10*TPF & 20*TPF were written
+    expect(keys.map((k) => k.ticks).sort((a, b) => a - b)).toEqual([
+      0,
+      10 * TPF,
+      20 * TPF,
+      30 * TPF,
+    ]);
+    expect(setValUpdateFlags).toEqual([false, true]);
+    // 2 endpoint setInterp (false while samples > 0) + 2 sample setInterp (false, true)
+    expect(setInterpUpdateFlags[setInterpUpdateFlags.length - 1]).toBe(true);
+    expect(setInterpUpdateFlags.slice(0, -1).every((f) => f === false)).toBe(true);
+
+    // Empty samples: clears interior keys via removeKeyRange without throwing
+    removeKeyRangeCalls.length = 0;
+    setValUpdateFlags.length = 0;
+    setInterpUpdateFlags.length = 0;
+    const emptyApplyRes = JSON.parse(
+      albert.applyBakedCurve(
+        JSON.stringify({
+          clipNodeId: 'clip-range',
+          componentIndex: 0,
+          paramIndex: 0,
+          rangeStartTicks: '0',
+          rangeEndTicks: String(30 * TPF),
+          samples: [],
+        }),
+      ),
+    ).result;
+    expect(emptyApplyRes.ok).toBe(true);
+    expect(emptyApplyRes.bakedCount).toBe(0);
+    expect(removeKeyRangeCalls).toEqual([
+      { start: 10 * TPF, end: 20 * TPF, updateUI: true },
+    ]);
+    expect(keys.map((k) => k.ticks).sort((a, b) => a - b)).toEqual([0, 30 * TPF]);
+
+    // Reset curve segment also uses removeKeyRange & updateUI = isLast
+    keys.push({ ticks: 12 * TPF, value: 55, interp: 0 });
+    removeKeyRangeCalls.length = 0;
+    setValUpdateFlags.length = 0;
+    setInterpUpdateFlags.length = 0;
+    const resetRes = JSON.parse(
+      albert.resetCurveSegment(
+        JSON.stringify({
+          clipNodeId: 'clip-range',
+          componentIndex: 0,
+          paramIndex: 0,
+          rangeStartTicks: '0',
+          rangeEndTicks: String(30 * TPF),
+          originalKeys: [
+            { ticks: '0', value: 0, interp: 5 },
+            { ticks: String(30 * TPF), value: 100, interp: 5 },
+          ],
+        }),
+      ),
+    ).result;
+    expect(resetRes.ok).toBe(true);
+    expect(removeKeyCalls).toEqual([]);
+    expect(removeKeyRangeCalls).toEqual([
+      { start: 0, end: 30 * TPF, updateUI: true },
+    ]);
+    expect(setValUpdateFlags).toEqual([false, true]);
+    expect(setInterpUpdateFlags).toEqual([false, true]);
+  });
 });

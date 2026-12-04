@@ -317,8 +317,21 @@ export interface ClipEffectKeyframeSpec {
   ticks?: string;
   offsetRatio: number;
   relSeconds: number;
+  outOffsetSeconds?: number;
+  presetSpanSeconds?: number;
   value: unknown;
   interp: number;
+  temporalFlags?: number;
+  inVelocity?: number;
+  inInfluence?: number;
+  outVelocity?: number;
+  outInfluence?: number;
+  spatialInterp?: number;
+  spatialFlags?: number;
+  inTanX?: number;
+  inTanY?: number;
+  outTanX?: number;
+  outTanY?: number;
 }
 
 export interface ClipEffectParamInfo {
@@ -347,10 +360,13 @@ export interface ClipEffectsSelectionState {
   hasSequence: boolean;
   clipNodeId: string | null;
   clipName: string | null;
+  trackLabel?: string | null;
   mediaType: 'video' | 'audio' | null;
   durationSeconds: number;
   fps: number;
+  ticksPerFrame?: number;
   playheadRatio?: number;
+  playheadSequenceTimecode?: string | null;
   sequenceWidth?: number;
   sequenceHeight?: number;
   components: ClipEffectComponentInfo[];
@@ -389,4 +405,41 @@ export interface EffectStackPreset {
   sourceFile?: string;
   createdAt: string;
   components: EffectPresetComponentSnapshot[];
+}
+
+// ============================================================================
+// Curves Panel Presets & Non-Destructive Baked Segment Metadata
+// ============================================================================
+
+export interface SavedCurvePreset {
+  id: string;
+  name: string;
+  curve: [number, number, number, number];
+  createdAt: string;
+}
+
+export interface CurveSegmentAnchorSnapshot {
+  ticks: string;
+  value: unknown;
+  interp?: number;
+}
+
+export interface CurveSegmentMetaSpec {
+  startTicks: string;
+  endTicks: string;
+  curve: [number, number, number, number];
+  samples: number;
+  bakedSampleCount?: number;
+  startValue: unknown;
+  endValue: unknown;
+}
+
+export interface CurveSegmentMetaRecord {
+  key: string;
+  clipNodeId: string;
+  componentIndex: number;
+  paramIndex: number;
+  anchors: CurveSegmentAnchorSnapshot[];
+  segments: Record<string, CurveSegmentMetaSpec>;
+  updatedAt: string;
 }

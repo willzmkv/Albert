@@ -48,9 +48,49 @@ export function filePathToUrl(filePath: string): string {
   return encodeURI(`file://${normalized}`).replace(/#/g, '%23');
 }
 
-const EXPECTED_HOST_VERSION = '2026-12-03-v15';
+export const EXPECTED_HOST_VERSION = '2026-12-03-v21';
+
+export interface HostSessionInfo {
+  ok: boolean;
+  hostVersion: string;
+  jsxStamp: string;
+}
+
 let jsxReloadPromise: Promise<string | null> | null = null;
-let hostInitPromise: Promise<void> | null = null;
+let hostInitPromise: Promise<HostSessionInfo | null> | null = null;
+let verifiedCepRef: CepRuntime | null = null;
+let verifiedHostVersion: string | null = null;
+let verifiedHostStamp = '';
+let activeHostInfo: HostSessionInfo | null = null;
+
+export function getActiveHostInfo(): {
+  expectedHostVersion: string;
+  activeHostVersion: string | null;
+  jsxStamp: string | null;
+  verified: boolean;
+} {
+  return {
+    expectedHostVersion: EXPECTED_HOST_VERSION,
+    activeHostVersion: activeHostInfo?.hostVersion ?? null,
+    jsxStamp: activeHostInfo?.jsxStamp ?? null,
+    verified: verifiedHostVersion === EXPECTED_HOST_VERSION && verifiedCepRef !== null,
+  };
+}
+
+function clearHostVerification(): void {
+  verifiedCepRef = null;
+  verifiedHostVersion = null;
+  verifiedHostStamp = '';
+  activeHostInfo = null;
+}
+
+function markHostVerified(cep: CepRuntime, hostVersion: string, resolvedStamp: string, diskStamp: string): HostSessionInfo {
+  verifiedCepRef = cep;
+  verifiedHostVersion = hostVersion;
+  verifiedHostStamp = diskStamp;
+  activeHostInfo = { ok: true, hostVersion, jsxStamp: resolvedStamp };
+  return activeHostInfo;
+}
 
 function getDeployedJsxStamp(cep: CepRuntime): string {
   if (!isNodeAvailable()) return '';
@@ -72,6 +112,7 @@ function evalRawScript(cep: CepRuntime, script: string): Promise<string> {
 }
 
 function resolveExtensionJsxFile(cep: CepRuntime): string {
+  const fs = getNodeModule('fs');
   const path = getNodeModule('path');
   let extDir = cep.getSystemPath?.('extension') ?? '';
   if (/^file:\/\//i.test(extDir)) {
@@ -80,15 +121,23 @@ function resolveExtensionJsxFile(cep: CepRuntime): string {
     } catch {}
     extDir = extDir.replace(/^file:\/\/(?:localhost)?/i, '').replace(/^\/([A-Za-z]:)/, '$1');
   }
-  if (!extDir && typeof location !== 'undefined' && location.pathname) {
+  const primary = extDir ? path.join(extDir, 'jsx', 'albert-ppro.jsx').replace(/\\/g, '/') : '';
+  if (primary && fs.existsSync(primary)) {
+    return primary;
+  }
+  if (typeof location !== 'undefined' && location.pathname) {
     let htmlPath = location.pathname;
     try {
       htmlPath = decodeURI(htmlPath);
     } catch {}
     htmlPath = htmlPath.replace(/^\/([A-Za-z]:)/, '$1');
-    extDir = path.resolve(path.dirname(htmlPath), '..');
+    const locDir = path.resolve(path.dirname(htmlPath), '..');
+    const locCandidate = path.join(locDir, 'jsx', 'albert-ppro.jsx').replace(/\\/g, '/');
+    if (fs.existsSync(locCandidate) || !primary) {
+      return locCandidate;
+    }
   }
-  return path.join(extDir, 'jsx', 'albert-ppro.jsx').replace(/\\/g, '/');
+  return primary || path.join(extDir, 'jsx', 'albert-ppro.jsx').replace(/\\/g, '/');
 }
 
 async function forceReloadHostJsx(): Promise<{ ok: boolean; error?: string }> {
@@ -159,9 +208,25 @@ function evalJsxOnce<T = unknown>(method: string, params?: unknown): Promise<{ r
 }
 
 export async function callJsx<T = unknown>(method: string, params?: unknown): Promise<T> {
-  if (hostInitPromise && method !== 'initialize') {
-    await hostInitPromise.catch(() => {});
+  const cep = getCep();
+  if (!cep) {
+    return Promise.reject(new Error('Fora do Adobe Premiere Pro (modo browser standalone)'));
   }
+
+  if (method !== 'initialize') {
+    if (hostInitPromise) {
+      await hostInitPromise.catch(() => {});
+    }
+    const currentStamp = getDeployedJsxStamp(cep);
+    const needsVerify =
+      verifiedCepRef !== cep ||
+      verifiedHostVersion !== EXPECTED_HOST_VERSION ||
+      (Boolean(currentStamp) && verifiedHostStamp !== currentStamp);
+    if (needsVerify) {
+      await ensureHostInitialized();
+    }
+  }
+
   const first = await evalJsxOnce<T>(method, params);
   if (!first.evalError) {
     return first.value as T;
@@ -171,13 +236,35 @@ export async function callJsx<T = unknown>(method: string, params?: unknown): Pr
   const reload = await forceReloadHostJsx();
   if (reload.ok) {
     if (method !== 'initialize') {
-      await evalJsxOnce('initialize');
+      const afterInit = await evalJsxOnce<{
+        ok: boolean;
+        hostVersion?: string;
+        jsxStamp?: string;
+      }>('initialize');
+      if (
+        afterInit.evalError ||
+        !afterInit.value ||
+        afterInit.value.hostVersion !== EXPECTED_HOST_VERSION
+      ) {
+        clearHostVerification();
+        throw new Error(
+          `Versão incompatível do host ExtendScript (${afterInit.value?.hostVersion ?? 'indefinida'}, esperado ${EXPECTED_HOST_VERSION})`,
+        );
+      }
+      const diskStamp = getDeployedJsxStamp(cep);
+      markHostVerified(
+        cep,
+        afterInit.value.hostVersion,
+        afterInit.value.jsxStamp || diskStamp,
+        diskStamp,
+      );
     }
     const second = await evalJsxOnce<T>(method, params);
     if (!second.evalError) {
       return second.value as T;
     }
   }
+  clearHostVerification();
   throw new Error(
     reload.error
       ? `ExtendScript error em $.albert.${method} (${reload.error})`
@@ -185,13 +272,14 @@ export async function callJsx<T = unknown>(method: string, params?: unknown): Pr
   );
 }
 
-export async function ensureHostInitialized(): Promise<void> {
+export async function ensureHostInitialized(): Promise<HostSessionInfo | null> {
   const cep = getCep();
-  if (!cep) return;
+  if (!cep) return null;
   if (!hostInitPromise) {
-    hostInitPromise = (async () => {
+    hostInitPromise = (async (): Promise<HostSessionInfo> => {
       const currentStamp = getDeployedJsxStamp(cep);
       let needsReload = false;
+      let resolvedStamp = currentStamp;
       try {
         const info = await evalJsxOnce<{
           ok: boolean;
@@ -211,28 +299,45 @@ export async function ensureHostInitialized(): Promise<void> {
         } else if (currentStamp && loadedStamp === '') {
           // Stamp the already-current host once so subsequent deploys auto-detect changes
           await evalRawScript(cep, `$.__albertJsxStamp = ${JSON.stringify(currentStamp)};`);
+          resolvedStamp = currentStamp;
+        } else {
+          resolvedStamp = loadedStamp || currentStamp;
         }
       } catch {
         needsReload = true;
       }
 
-      if (!needsReload) return;
+      if (!needsReload) {
+        return markHostVerified(cep, EXPECTED_HOST_VERSION, resolvedStamp, currentStamp);
+      }
 
       const reload = await forceReloadHostJsx();
       if (!reload.ok) {
+        clearHostVerification();
         throw new Error(`Falha ao carregar ExtendScript do Albert: ${reload.error ?? 'erro desconhecido'}`);
       }
-      const afterInit = await evalJsxOnce<{ ok: boolean; hostVersion?: string }>('initialize');
+      const afterInit = await evalJsxOnce<{
+        ok: boolean;
+        hostVersion?: string;
+        jsxStamp?: string;
+      }>('initialize');
       if (afterInit.evalError || !afterInit.value || afterInit.value.hostVersion !== EXPECTED_HOST_VERSION) {
+        clearHostVerification();
         throw new Error(
           `Versão incompatível do host ExtendScript (${afterInit.value?.hostVersion ?? 'indefinida'}, esperado ${EXPECTED_HOST_VERSION})`,
         );
       }
+      return markHostVerified(
+        cep,
+        afterInit.value.hostVersion,
+        afterInit.value.jsxStamp || currentStamp,
+        currentStamp,
+      );
     })().finally(() => {
       hostInitPromise = null;
     });
   }
-  await hostInitPromise;
+  return hostInitPromise;
 }
 
 export function subscribeHostEvent(type: string, handler: () => void): () => void {
@@ -389,6 +494,48 @@ export const hostApi = {
     setTimeVarying?: boolean;
     toggleKeyframeAtPlayhead?: boolean;
   }) => callJsx<{ ok: boolean }>('setClipEffectParam', payload),
+  setClipPlayheadRatio: (payload: { clipNodeId?: string; ratio: number }) =>
+    callJsx<{ ok: boolean; playheadRatio: number; clipNodeId: string | null }>(
+      'setClipPlayheadRatio',
+      payload,
+    ),
+  moveClipEffectKeyframe: (payload: {
+    clipNodeId?: string;
+    componentIndex: number;
+    paramIndex: number;
+    kind: string;
+    oldTicks: string;
+    newOffsetRatio: number;
+    newValue?: unknown;
+  }) =>
+    callJsx<{ ok: boolean; ticks: string; offsetRatio: number }>(
+      'moveClipEffectKeyframe',
+      payload,
+    ),
+  ensureTransformEffect: (payload?: {
+    clipNodeId?: string;
+    forceNew?: boolean;
+    preferredComponentIndex?: number;
+  }) =>
+    callJsx<{
+      ok: boolean;
+      created: boolean;
+      clipNodeId: string | null;
+      componentIndex: number;
+      transformIndices: number[];
+    }>('ensureTransformEffect', payload),
+  removeClipEffectKeyframe: (payload: {
+    clipNodeId?: string;
+    componentIndex: number;
+    paramIndex: number;
+    ticks: string;
+    clearRangeStartTicks?: string;
+    clearRangeEndTicks?: string;
+  }) =>
+    callJsx<{ ok: boolean; removedCount: number; remainingKeys: number }>(
+      'removeClipEffectKeyframe',
+      payload,
+    ),
   removeClipEffect: (payload: { clipNodeId?: string; componentIndex: number }) =>
     callJsx<{ ok: boolean; removedName: string }>('removeClipEffect', payload),
   reorderClipEffects: (payload: { clipNodeId?: string; orderedComponentIndices: number[] }) =>

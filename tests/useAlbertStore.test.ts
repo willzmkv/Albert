@@ -1,9 +1,30 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { MogrtControlType, type MogrtDefinition, type RawSelectionState } from '../src/shared/types';
+import {
+  MogrtControlType,
+  type ClipEffectComponentInfo,
+  type ClipEffectsSelectionState,
+  type CurveSegmentMetaRecord,
+  type MogrtDefinition,
+  type RawSelectionState,
+  type SavedCurvePreset,
+} from '../src/shared/types';
+import { bakeCurveSegment, CURVE_PRESETS, TICKS_PER_SECOND } from '../src/shared/curvesMath';
+import { makeCurveSegmentKey, reconcileParamKeyframesWithCurveMeta } from '../src/shared/curvesTransform';
 import { buildEnrichedPropertyTree } from '../src/client/state/selectionEnricher';
 import * as cepBridge from '../src/client/cepBridge';
 import * as fsBridge from '../src/node/fsBridge';
-import { useAlbertStore } from '../src/client/state/useAlbertStore';
+import { ConfigStore } from '../src/node/configStore';
+import * as libraryScanner from '../src/node/libraryScanner';
+import * as prfpsetParser from '../src/node/prfpsetParser';
+import * as fontEnumerator from '../src/node/fontEnumerator';
+import {
+  makeCurveMetaKey,
+  resolveTargetTransformComponent,
+  useAlbertStore,
+} from '../src/client/state/useAlbertStore';
 
 describe('selectionEnricher', () => {
   it('enriches raw MGT properties with cached definition.json groups, slider bounds, dropdown options, and duration', () => {
@@ -942,6 +963,2546 @@ describe('useAlbertStore curves integration', () => {
       cepSpy.mockRestore();
       useAlbertStore.setState({ config: prevConfig });
       useAlbertStore.getState().setTransitionEdge('auto');
+    }
+  });
+
+  it('preserves host initialization error across refreshLibraries() instead of clearing errorMessage to null', async () => {
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(true);
+    const ensureSpy = vi
+      .spyOn(cepBridge, 'ensureHostInitialized')
+      .mockRejectedValue(new Error('Falha ao carregar ExtendScript do Albert: ERR:Missing file'));
+    const loadCfgSpy = vi.spyOn(ConfigStore.prototype, 'loadConfig').mockReturnValue({
+      libraries: [],
+      bricksEnabled: true,
+      ffmpegPath: '',
+      ffprobePath: '',
+      transitionCutMode: false,
+      includeAudioOnInsert: true,
+      keepTextsOnReplace: true,
+      keepColorsOnReplace: true,
+    });
+    const favSpy = vi.spyOn(ConfigStore.prototype, 'getFavorites').mockReturnValue([]);
+    const defSpy = vi.spyOn(ConfigStore.prototype, 'getDefinitionsMap').mockReturnValue({});
+    const presetsSpy = vi.spyOn(ConfigStore.prototype, 'getAllPresets').mockReturnValue([]);
+    const palSpy = vi.spyOn(ConfigStore.prototype, 'getPalettes').mockReturnValue([]);
+    const fxPresetsSpy = vi.spyOn(ConfigStore.prototype, 'getEffectPresets').mockReturnValue([]);
+    const cacheIdxSpy = vi.spyOn(ConfigStore.prototype, 'getCachedLibraryIndex').mockReturnValue(null);
+    const favFxSpy = vi.spyOn(ConfigStore.prototype, 'getFavoriteEffects').mockReturnValue([]);
+    const expFoldersSpy = vi.spyOn(ConfigStore.prototype, 'getExpandedFolders').mockReturnValue({});
+    const saveCacheSpy = vi.spyOn(ConfigStore.prototype, 'saveCachedLibraryIndex').mockImplementation(() => {});
+    const fontsSpy = vi.spyOn(fontEnumerator, 'listSystemFonts').mockReturnValue([]);
+    const prfpsetSpy = vi.spyOn(prfpsetParser, 'loadAllPremierePresets').mockReturnValue([]);
+    const scanSpy = vi.spyOn(libraryScanner, 'scanLibraries').mockResolvedValue({
+      tree: [],
+      items: [],
+      definitions: [],
+      discoveredPrfpsets: [],
+    });
+
+    const prevInit = useAlbertStore.getState().initialized;
+    const prevErr = useAlbertStore.getState().errorMessage;
+    try {
+      useAlbertStore.setState({ initialized: false, errorMessage: null });
+      await useAlbertStore.getState().initialize();
+      // Let background refreshLibraries() settle
+      await new Promise((r) => setTimeout(r, 20));
+      expect(useAlbertStore.getState().errorMessage).toContain('Falha ao carregar ExtendScript do Albert');
+    } finally {
+      cepSpy.mockRestore();
+      ensureSpy.mockRestore();
+      loadCfgSpy.mockRestore();
+      favSpy.mockRestore();
+      defSpy.mockRestore();
+      presetsSpy.mockRestore();
+      palSpy.mockRestore();
+      fxPresetsSpy.mockRestore();
+      cacheIdxSpy.mockRestore();
+      favFxSpy.mockRestore();
+      expFoldersSpy.mockRestore();
+      saveCacheSpy.mockRestore();
+      fontsSpy.mockRestore();
+      prfpsetSpy.mockRestore();
+      scanSpy.mockRestore();
+      useAlbertStore.setState({ initialized: prevInit, errorMessage: prevErr });
+    }
+  });
+
+  it('cepBridge callJsx verifies host version before executing and auto-reloads when disk jsxStamp changes', async () => {
+    const tmpExtDir = fs.mkdtempSync(path.join(os.tmpdir(), 'albert-cep-test-'));
+    const jsxDir = path.join(tmpExtDir, 'jsx');
+    fs.mkdirSync(jsxDir, { recursive: true });
+    const jsxFile = path.join(jsxDir, 'albert-ppro.jsx');
+    fs.writeFileSync(jsxFile, '// v16 initial', 'utf8');
+
+    const g = globalThis as unknown as { __adobe_cep__?: unknown };
+    const prevCep = g.__adobe_cep__;
+    try {
+      // 1. Stale host v14 left in Premiere $: callJsx must NOT silently invoke getInstalledEffects on v14
+      const staleCalledMethods: string[] = [];
+      g.__adobe_cep__ = {
+        getSystemPath: () => path.join(tmpExtDir, 'nonexistent-ext'),
+        evalScript: (script: string, cb: (res: string) => void) => {
+          if (script.includes('$.albert.initialize')) {
+            staleCalledMethods.push('initialize');
+            cb(JSON.stringify({ result: { ok: true, hostVersion: '2026-12-03-v14', jsxStamp: '' } }));
+            return;
+          }
+          if (script.includes('$.albert.getInstalledEffects')) {
+            staleCalledMethods.push('getInstalledEffects');
+            cb(JSON.stringify({ result: { videoEffects: ['STALE_V14'], audioEffects: [], videoTransitions: [], audioTransitions: [] } }));
+            return;
+          }
+          cb('EvalScript error.');
+        },
+      };
+
+      await expect(cepBridge.hostApi.getInstalledEffects()).rejects.toThrow(/Falha ao carregar ExtendScript/i);
+      expect(staleCalledMethods).not.toContain('getInstalledEffects');
+
+      // 2. Host v17 verified once, then disk jsxStamp changes -> next callJsx triggers reload automatically
+      let activeStamp = '';
+      let activeVersion = '2026-12-03-v15';
+      let reloadCount = 0;
+      const expectedVer = (cepBridge as unknown as { EXPECTED_HOST_VERSION?: string }).EXPECTED_HOST_VERSION ?? '2026-12-03-v17';
+
+      g.__adobe_cep__ = {
+        getSystemPath: () => tmpExtDir,
+        evalScript: (script: string, cb: (res: string) => void) => {
+          const stampAssign = script.match(/\$\.__albertJsxStamp\s*=\s*("[^"]*")/);
+          if (stampAssign && !script.includes('$.evalFile') && !script.includes('decodeURIComponent')) {
+            activeStamp = JSON.parse(stampAssign[1]);
+            cb('');
+            return;
+          }
+          if (script.includes('$.evalFile')) {
+            reloadCount++;
+            activeVersion = expectedVer;
+            if (stampAssign) activeStamp = JSON.parse(stampAssign[1]);
+            cb('OK');
+            return;
+          }
+          if (script.includes('$.albert.initialize')) {
+            cb(JSON.stringify({ result: { ok: true, hostVersion: activeVersion, jsxStamp: activeStamp } }));
+            return;
+          }
+          if (script.includes('$.albert.getInstalledEffects')) {
+            cb(JSON.stringify({ result: { videoEffects: ['Push'], audioEffects: [], videoTransitions: [], audioTransitions: [] } }));
+            return;
+          }
+          cb('');
+        },
+      };
+
+      const res1 = await cepBridge.hostApi.getInstalledEffects();
+      expect(res1.videoEffects).toEqual(['Push']);
+      expect(reloadCount).toBe(1);
+
+      // Same stamp on disk -> no extra reload
+      await cepBridge.hostApi.getInstalledEffects();
+      expect(reloadCount).toBe(1);
+
+      // Update file on disk (size & mtime change) -> next callJsx detects stamp change and reloads
+      fs.writeFileSync(jsxFile, '// v16 redeployed with longer content to guarantee size+stamp change!', 'utf8');
+      await cepBridge.hostApi.getInstalledEffects();
+      expect(reloadCount).toBe(2);
+    } finally {
+      g.__adobe_cep__ = prevCep;
+      fs.rmSync(tmpExtDir, { recursive: true, force: true });
+    }
+  });
+
+  it('scrubs playhead and moves keyframes optimistically via hostApi while locking refreshClipEffects during active interaction', async () => {
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(true);
+    const setPlayheadSpy = vi
+      .spyOn(cepBridge.hostApi, 'setClipPlayheadRatio')
+      .mockResolvedValue({ ok: true, playheadRatio: 0.65, clipNodeId: 'clip-ec-1' });
+    const moveKfSpy = vi
+      .spyOn(cepBridge.hostApi, 'moveClipEffectKeyframe')
+      .mockResolvedValue({ ok: true, ticks: '42336000000', offsetRatio: 0.5 });
+
+    let resolveClipState!: (val: any) => void;
+    const getStateSpy = vi.spyOn(cepBridge.hostApi, 'getClipEffectsState').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveClipState = resolve;
+        }),
+    );
+    const animSpy = vi.spyOn(cepBridge.hostApi, 'getAnimatedProperties').mockResolvedValue({
+      hasSequence: true,
+      clipNodeId: 'clip-ec-1',
+      clipName: 'Clip.mp4',
+      fps: 30,
+      ticksPerFrame: 8467200000,
+      properties: [],
+    });
+
+    try {
+      useAlbertStore.setState({
+        effectsInteractionDepth: 0,
+        clipEffectsState: {
+          hasSequence: true,
+          clipNodeId: 'clip-ec-1',
+          clipName: 'Clip.mp4',
+          mediaType: 'video',
+          durationSeconds: 2,
+          fps: 30,
+          playheadRatio: 0.1,
+          components: [
+            {
+              componentIndex: 0,
+              displayName: 'Motion',
+              matchName: 'AE.ADBE Motion',
+              mediaType: 'video',
+              isIntrinsic: true,
+              properties: [
+                {
+                  paramIndex: 0,
+                  displayName: 'Opacity',
+                  kind: 'number',
+                  value: 100,
+                  isTimeVarying: true,
+                  keyCount: 2,
+                  keyframes: [
+                    { ticks: '0', offsetRatio: 0, relSeconds: 0, value: 0, interp: 0 },
+                    { ticks: '508032000000', offsetRatio: 1, relSeconds: 2, value: 100, interp: 0 },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      });
+
+      // 1. Lock interaction -> poll refreshClipEffects skips without calling host
+      useAlbertStore.getState().beginEffectsInteraction();
+      await useAlbertStore.getState().refreshClipEffects({ fromPoll: true });
+      expect(getStateSpy).not.toHaveBeenCalled();
+
+      // 2. Optimistic playhead scrub coalesces via enqueueLatestWins('ec:playhead')
+      await useAlbertStore.getState().scrubClipPlayhead(0.65);
+      expect(useAlbertStore.getState().clipEffectsState?.playheadRatio).toBe(0.65);
+      expect(setPlayheadSpy).toHaveBeenCalledWith({
+        clipNodeId: 'clip-ec-1',
+        ratio: 0.65,
+      });
+
+      // Ending interaction triggers missed refresh; concurrent polls while in-flight do not overlap
+      useAlbertStore.getState().endEffectsInteraction();
+      await Promise.resolve();
+      expect(getStateSpy).toHaveBeenCalledTimes(1);
+
+      const overlapPoll = useAlbertStore.getState().refreshClipEffects({ fromPoll: true });
+      expect(getStateSpy).toHaveBeenCalledTimes(1);
+
+      resolveClipState({
+        hasSequence: true,
+        clipNodeId: 'clip-ec-1',
+        clipName: 'Clip.mp4',
+        mediaType: 'video',
+        durationSeconds: 2,
+        fps: 30,
+        playheadRatio: 0.65,
+        components: [],
+      });
+      await overlapPoll;
+
+      // 3. Move keyframe updates state optimistically & calls hostApi.moveClipEffectKeyframe
+      useAlbertStore.setState({
+        clipEffectsState: {
+          hasSequence: true,
+          clipNodeId: 'clip-ec-1',
+          clipName: 'Clip.mp4',
+          mediaType: 'video',
+          durationSeconds: 2,
+          fps: 30,
+          playheadRatio: 0.65,
+          components: [
+            {
+              componentIndex: 0,
+              displayName: 'Motion',
+              matchName: 'AE.ADBE Motion',
+              mediaType: 'video',
+              isIntrinsic: true,
+              properties: [
+                {
+                  paramIndex: 0,
+                  displayName: 'Opacity',
+                  kind: 'number',
+                  value: 100,
+                  isTimeVarying: true,
+                  keyCount: 2,
+                  keyframes: [
+                    { ticks: '0', offsetRatio: 0, relSeconds: 0, value: 0, interp: 0 },
+                    { ticks: '508032000000', offsetRatio: 1, relSeconds: 2, value: 100, interp: 0 },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      });
+      getStateSpy.mockResolvedValue({
+        hasSequence: true,
+        clipNodeId: 'clip-ec-1',
+        clipName: 'Clip.mp4',
+        mediaType: 'video',
+        durationSeconds: 2,
+        fps: 30,
+        playheadRatio: 0.65,
+        components: [],
+      });
+
+      await useAlbertStore.getState().moveClipEffectKeyframe({
+        clipNodeId: 'clip-ec-1',
+        componentIndex: 0,
+        paramIndex: 0,
+        kind: 'number',
+        oldTicks: '0',
+        newOffsetRatio: 0.5,
+        newValue: 40,
+      });
+
+      expect(moveKfSpy).toHaveBeenCalledWith({
+        clipNodeId: 'clip-ec-1',
+        componentIndex: 0,
+        paramIndex: 0,
+        kind: 'number',
+        oldTicks: '0',
+        newOffsetRatio: 0.5,
+        newValue: 40,
+      });
+      expect(animSpy).toHaveBeenCalled();
+
+      // Let enqueueLatestWins settled refresh timer fire cleanly while mocks are still active
+      await new Promise((r) => setTimeout(r, 260));
+    } finally {
+      cepSpy.mockRestore();
+      setPlayheadSpy.mockRestore();
+      moveKfSpy.mockRestore();
+      getStateSpy.mockRestore();
+      animSpy.mockRestore();
+    }
+  });
+});
+
+describe('useAlbertStore Etapa 3 Transform, Curve Meta, Presets & Preview', () => {
+  const TPF_30 = Math.round(TICKS_PER_SECOND / 30);
+
+  function createTransformComponent(
+    componentIndex: number,
+    overrides?: {
+      uniformScale?: boolean;
+      scaleValue?: number;
+      scaleKeyframes?: ClipEffectComponentInfo['properties'][number]['keyframes'];
+      posKeyframes?: ClipEffectComponentInfo['properties'][number]['keyframes'];
+      rotValue?: number;
+      opacityValue?: number;
+    },
+  ): ClipEffectComponentInfo {
+    const scaleKfs = overrides?.scaleKeyframes;
+    const posKfs = overrides?.posKeyframes;
+    return {
+      componentIndex,
+      displayName: 'Transform',
+      matchName: 'AE.ADBE Geometry2',
+      mediaType: 'video',
+      isIntrinsic: false,
+      properties: [
+        {
+          paramIndex: 0,
+          displayName: 'Anchor Point',
+          kind: 'point2d',
+          value: [0.5, 0.5],
+          isTimeVarying: false,
+          keyCount: 0,
+        },
+        {
+          paramIndex: 1,
+          displayName: 'Position',
+          kind: 'point2d',
+          value: [0.5, 0.5],
+          isTimeVarying: Boolean(posKfs && posKfs.length > 0),
+          keyCount: posKfs?.length ?? 0,
+          ...(posKfs ? { keyframes: posKfs } : {}),
+        },
+        {
+          paramIndex: 2,
+          displayName: 'Uniform Scale',
+          kind: 'boolean',
+          value: overrides?.uniformScale ?? true,
+          isTimeVarying: false,
+          keyCount: 0,
+        },
+        {
+          paramIndex: 3,
+          displayName: 'Scale Height',
+          kind: 'number',
+          value: overrides?.scaleValue ?? 100,
+          isTimeVarying: Boolean(scaleKfs && scaleKfs.length > 0),
+          keyCount: scaleKfs?.length ?? 0,
+          ...(scaleKfs ? { keyframes: scaleKfs } : {}),
+        },
+        {
+          paramIndex: 4,
+          displayName: 'Scale Width',
+          kind: 'number',
+          value: 100,
+          isTimeVarying: false,
+          keyCount: 0,
+        },
+        {
+          paramIndex: 7,
+          displayName: 'Rotation',
+          kind: 'number',
+          value: overrides?.rotValue ?? 0,
+          isTimeVarying: false,
+          keyCount: 0,
+        },
+        {
+          paramIndex: 8,
+          displayName: 'Opacity',
+          kind: 'number',
+          value: overrides?.opacityValue ?? 100,
+          isTimeVarying: false,
+          keyCount: 0,
+        },
+      ],
+    };
+  }
+
+  function createTempConfigSpies() {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'albert-store-etapa3-'));
+    const effectPresetsFile = path.join(tmpDir, 'effect-presets.json');
+    const sentinel = [{ id: 'keep-me', name: 'Sentinel', folderPath: '', source: 'albert', createdAt: '', components: [] }];
+    fs.writeFileSync(effectPresetsFile, JSON.stringify(sentinel), 'utf8');
+    const rawCfg = new ConfigStore({ dataDir: tmpDir, defaultLibraryCandidates: [] });
+
+    const orig = {
+      loadConfig: ConfigStore.prototype.loadConfig,
+      getCacheDir: ConfigStore.prototype.getCacheDir,
+      getTempDir: ConfigStore.prototype.getTempDir,
+      getFavorites: ConfigStore.prototype.getFavorites,
+      getDefinitionsMap: ConfigStore.prototype.getDefinitionsMap,
+      getAllPresets: ConfigStore.prototype.getAllPresets,
+      getPalettes: ConfigStore.prototype.getPalettes,
+      getEffectPresets: ConfigStore.prototype.getEffectPresets,
+      getCachedLibraryIndex: ConfigStore.prototype.getCachedLibraryIndex,
+      saveCachedLibraryIndex: ConfigStore.prototype.saveCachedLibraryIndex,
+      getFavoriteEffects: ConfigStore.prototype.getFavoriteEffects,
+      getExpandedFolders: ConfigStore.prototype.getExpandedFolders,
+      getCurvePresets: ConfigStore.prototype.getCurvePresets,
+      saveCurvePreset: ConfigStore.prototype.saveCurvePreset,
+      deleteCurvePreset: ConfigStore.prototype.deleteCurvePreset,
+      getCurveSegmentMetaMap: ConfigStore.prototype.getCurveSegmentMetaMap,
+      saveCurveSegmentMetaMap: ConfigStore.prototype.saveCurveSegmentMetaMap,
+      upsertCurveSegmentMeta: ConfigStore.prototype.upsertCurveSegmentMeta,
+      deleteCurveSegmentMeta: ConfigStore.prototype.deleteCurveSegmentMeta,
+    };
+
+    const tmpCfg = {
+      getCurvePresets: () => orig.getCurvePresets.call(rawCfg),
+      saveCurvePreset: (p: SavedCurvePreset) => orig.saveCurvePreset.call(rawCfg, p),
+      deleteCurvePreset: (id: string) => orig.deleteCurvePreset.call(rawCfg, id),
+      getCurveSegmentMetaMap: () => orig.getCurveSegmentMetaMap.call(rawCfg),
+      upsertCurveSegmentMeta: (r: CurveSegmentMetaRecord) => orig.upsertCurveSegmentMeta.call(rawCfg, r),
+      deleteCurveSegmentMeta: (k: string) => orig.deleteCurveSegmentMeta.call(rawCfg, k),
+    };
+
+    const spies = [
+      vi.spyOn(fsBridge, 'isNodeAvailable').mockReturnValue(true),
+      vi.spyOn(ConfigStore.prototype, 'loadConfig').mockImplementation(() => orig.loadConfig.call(rawCfg)),
+      vi.spyOn(ConfigStore.prototype, 'getCacheDir').mockImplementation(() => orig.getCacheDir.call(rawCfg)),
+      vi.spyOn(ConfigStore.prototype, 'getTempDir').mockImplementation(() => orig.getTempDir.call(rawCfg)),
+      vi.spyOn(ConfigStore.prototype, 'getFavorites').mockImplementation(() => orig.getFavorites.call(rawCfg)),
+      vi.spyOn(ConfigStore.prototype, 'getDefinitionsMap').mockImplementation(() => orig.getDefinitionsMap.call(rawCfg)),
+      vi.spyOn(ConfigStore.prototype, 'getAllPresets').mockImplementation(() => orig.getAllPresets.call(rawCfg)),
+      vi.spyOn(ConfigStore.prototype, 'getPalettes').mockImplementation(() => orig.getPalettes.call(rawCfg)),
+      vi.spyOn(ConfigStore.prototype, 'getEffectPresets').mockImplementation(() => orig.getEffectPresets.call(rawCfg)),
+      vi.spyOn(ConfigStore.prototype, 'getCachedLibraryIndex').mockImplementation(() => orig.getCachedLibraryIndex.call(rawCfg)),
+      vi.spyOn(ConfigStore.prototype, 'saveCachedLibraryIndex').mockImplementation((idx) => orig.saveCachedLibraryIndex.call(rawCfg, idx)),
+      vi.spyOn(ConfigStore.prototype, 'getFavoriteEffects').mockImplementation(() => orig.getFavoriteEffects.call(rawCfg)),
+      vi.spyOn(ConfigStore.prototype, 'getExpandedFolders').mockImplementation(() => orig.getExpandedFolders.call(rawCfg)),
+      vi.spyOn(ConfigStore.prototype, 'getCurvePresets').mockImplementation(() => orig.getCurvePresets.call(rawCfg)),
+      vi.spyOn(ConfigStore.prototype, 'saveCurvePreset').mockImplementation((p) => orig.saveCurvePreset.call(rawCfg, p)),
+      vi.spyOn(ConfigStore.prototype, 'deleteCurvePreset').mockImplementation((id) => orig.deleteCurvePreset.call(rawCfg, id)),
+      vi.spyOn(ConfigStore.prototype, 'getCurveSegmentMetaMap').mockImplementation(() => orig.getCurveSegmentMetaMap.call(rawCfg)),
+      vi.spyOn(ConfigStore.prototype, 'saveCurveSegmentMetaMap').mockImplementation((m) => orig.saveCurveSegmentMetaMap.call(rawCfg, m)),
+      vi.spyOn(ConfigStore.prototype, 'upsertCurveSegmentMeta').mockImplementation((r) => orig.upsertCurveSegmentMeta.call(rawCfg, r)),
+      vi.spyOn(ConfigStore.prototype, 'deleteCurveSegmentMeta').mockImplementation((k) => orig.deleteCurveSegmentMeta.call(rawCfg, k)),
+    ];
+
+    return {
+      tmpDir,
+      tmpCfg,
+      effectPresetsFile,
+      beforeEffectPresetsRaw: fs.readFileSync(effectPresetsFile, 'utf8'),
+      cleanup: () => {
+        for (const s of spies) s.mockRestore();
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      },
+    };
+  }
+
+  it('loads curvePresets and curveMetaByClip cleanly on initialize() without altering effect-presets.json', async () => {
+    const env = createTempConfigSpies();
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(false);
+    const fontsSpy = vi.spyOn(fontEnumerator, 'listSystemFonts').mockReturnValue([]);
+    const prfSpy = vi.spyOn(prfpsetParser, 'loadAllPremierePresets').mockReturnValue([]);
+    const scanSpy = vi.spyOn(libraryScanner, 'scanLibraries').mockResolvedValue({
+      tree: [],
+      items: [],
+      definitions: [],
+      discoveredPrfpsets: [],
+    });
+
+    const preset: SavedCurvePreset = {
+      id: 'cp-init-1',
+      name: 'Fast Pop',
+      curve: [0.16, 1, 0.3, 1],
+      createdAt: '2026-12-04T00:00:00.000Z',
+    };
+    const meta: CurveSegmentMetaRecord = {
+      key: 'clip-init:1:3',
+      clipNodeId: 'clip-init',
+      componentIndex: 1,
+      paramIndex: 3,
+      anchors: [
+        { ticks: '0', value: 100, interp: 0 },
+        { ticks: String(TPF_30 * 30), value: 150, interp: 0 },
+      ],
+      segments: {
+        [`0:${TPF_30 * 30}`]: {
+          startTicks: '0',
+          endTicks: String(TPF_30 * 30),
+          curve: CURVE_PRESETS.snappy.curve,
+          samples: 24,
+          bakedSampleCount: 23,
+          startValue: 100,
+          endValue: 150,
+        },
+      },
+      updatedAt: '2026-12-04T00:00:00.000Z',
+    };
+    env.tmpCfg.saveCurvePreset(preset);
+    env.tmpCfg.upsertCurveSegmentMeta(meta);
+
+    const prevInit = useAlbertStore.getState().initialized;
+    try {
+      useAlbertStore.setState({
+        initialized: false,
+        curvePresets: [],
+        curveMetaByClip: {},
+      });
+      await useAlbertStore.getState().initialize();
+      await new Promise((r) => setTimeout(r, 15));
+
+      expect(useAlbertStore.getState().curvePresets).toEqual([preset]);
+      expect(useAlbertStore.getState().curveMetaByClip).toEqual({ [meta.key]: meta });
+      expect(fs.readFileSync(env.effectPresetsFile, 'utf8')).toBe(env.beforeEffectPresetsRaw);
+    } finally {
+      useAlbertStore.setState({ initialized: prevInit });
+      cepSpy.mockRestore();
+      fontsSpy.mockRestore();
+      prfSpy.mockRestore();
+      scanSpy.mockRestore();
+      env.cleanup();
+    }
+  });
+
+  it('makeCurveMetaKey & resolveTargetTransformComponent resolve selected, fallback last, or null cleanly', () => {
+    expect(makeCurveMetaKey('clip-a', 2, 3)).toBe('clip-a:2:3');
+    expect(resolveTargetTransformComponent(null, {})).toEqual({
+      component: null,
+      transformComponents: [],
+    });
+
+    const motionOnly: ClipEffectsSelectionState = {
+      hasSequence: true,
+      clipNodeId: 'clip-a',
+      clipName: 'A.mp4',
+      mediaType: 'video',
+      durationSeconds: 3,
+      fps: 30,
+      components: [
+        {
+          componentIndex: 0,
+          displayName: 'Motion',
+          matchName: 'AE.ADBE Motion',
+          mediaType: 'video',
+          isIntrinsic: true,
+          properties: [],
+        },
+      ],
+    };
+    expect(resolveTargetTransformComponent(motionOnly, { 'clip-a': 0 })).toEqual({
+      component: null,
+      transformComponents: [],
+    });
+
+    const tr1 = createTransformComponent(1);
+    const tr2 = createTransformComponent(3);
+    const twoTransforms: ClipEffectsSelectionState = {
+      ...motionOnly,
+      components: [...motionOnly.components, tr1, tr2],
+    };
+
+    // Unselected -> last Transform
+    expect(resolveTargetTransformComponent(twoTransforms, {})).toEqual({
+      component: tr2,
+      transformComponents: [tr1, tr2],
+    });
+    // Explicitly selected tr1 -> tr1
+    expect(resolveTargetTransformComponent(twoTransforms, { 'clip-a': 1 })).toEqual({
+      component: tr1,
+      transformComponents: [tr1, tr2],
+    });
+    // Stale selection -> falls back to last Transform
+    expect(resolveTargetTransformComponent(twoTransforms, { 'clip-a': 99 })).toEqual({
+      component: tr2,
+      transformComponents: [tr1, tr2],
+    });
+  });
+
+  it('lazily creates 1 Transform once under concurrent drags, enforces Uniform Scale=true for scale, and supports + Novo Transform', async () => {
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(true);
+    let resolveEnsure!: (v: {
+      ok: boolean;
+      created: boolean;
+      clipNodeId: string | null;
+      componentIndex: number;
+      transformIndices: number[];
+    }) => void;
+    const ensureSpy = vi.spyOn(cepBridge.hostApi, 'ensureTransformEffect').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveEnsure = resolve;
+        }),
+    );
+    const setParamSpy = vi.spyOn(cepBridge.hostApi, 'setClipEffectParam').mockResolvedValue({ ok: true });
+    const getEffectsSpy = vi.spyOn(cepBridge.hostApi, 'getClipEffectsState').mockResolvedValue({
+      hasSequence: true,
+      clipNodeId: 'clip-lazy-1',
+      clipName: 'Scene.mp4',
+      mediaType: 'video',
+      durationSeconds: 3,
+      fps: 30,
+      components: [
+        {
+          componentIndex: 0,
+          displayName: 'Motion',
+          matchName: 'AE.ADBE Motion',
+          mediaType: 'video',
+          isIntrinsic: true,
+          properties: [],
+        },
+        createTransformComponent(1, { uniformScale: false, scaleValue: 100 }),
+      ],
+    });
+    const animSpy = vi.spyOn(cepBridge.hostApi, 'getAnimatedProperties').mockResolvedValue({
+      hasSequence: true,
+      clipNodeId: 'clip-lazy-1',
+      clipName: 'Scene.mp4',
+      fps: 30,
+      ticksPerFrame: TPF_30,
+      properties: [],
+    });
+
+    try {
+      useAlbertStore.setState({
+        effectsInteractionDepth: 0,
+        selectedTransformByClip: {},
+        clipEffectsState: {
+          hasSequence: true,
+          clipNodeId: 'clip-lazy-1',
+          clipName: 'Scene.mp4',
+          mediaType: 'video',
+          durationSeconds: 3,
+          fps: 30,
+          components: [
+            {
+              componentIndex: 0,
+              displayName: 'Motion',
+              matchName: 'AE.ADBE Motion',
+              mediaType: 'video',
+              isIntrinsic: true,
+              properties: [],
+            },
+          ],
+        },
+      });
+
+      // Fire 4 concurrent setCurvesTransformParam calls before Transform exists
+      const p1 = useAlbertStore.getState().setCurvesTransformParam({ controlId: 'scale', value: 110 });
+      const p2 = useAlbertStore.getState().setCurvesTransformParam({ controlId: 'scale', value: 120 });
+      const p3 = useAlbertStore.getState().setCurvesTransformParam({ controlId: 'scale', value: 135 });
+      const p4 = useAlbertStore.getState().setCurvesTransformParam({ controlId: 'rotation', value: 15 });
+
+      expect(ensureSpy).toHaveBeenCalledTimes(1);
+
+      resolveEnsure({
+        ok: true,
+        created: true,
+        clipNodeId: 'clip-lazy-1',
+        componentIndex: 1,
+        transformIndices: [1],
+      });
+      await Promise.all([p1, p2, p3, p4]);
+
+      expect(ensureSpy).toHaveBeenCalledTimes(1);
+      expect(useAlbertStore.getState().selectedTransformByClip['clip-lazy-1']).toBe(1);
+
+      // Uniform Scale [2] must have been forced to true BEFORE Scale Height [3]
+      const uniformCallIdx = setParamSpy.mock.calls.findIndex(
+        (c) => c[0].componentIndex === 1 && c[0].paramIndex === 2 && c[0].value === true,
+      );
+      const scaleCallIdx = setParamSpy.mock.calls.findIndex(
+        (c) => c[0].componentIndex === 1 && c[0].paramIndex === 3,
+      );
+      expect(uniformCallIdx).toBeGreaterThanOrEqual(0);
+      expect(scaleCallIdx).toBeGreaterThan(uniformCallIdx);
+      expect(setParamSpy.mock.calls.some((c) => c[0].paramIndex === 7 && c[0].value === 15)).toBe(true);
+
+      // Subsequent keyframe toggle reuses existing Transform without calling ensureTransformEffect
+      await useAlbertStore.getState().setCurvesTransformParam({
+        controlId: 'position',
+        toggleKeyframeAtPlayhead: true,
+      });
+      expect(ensureSpy).toHaveBeenCalledTimes(1);
+
+      // Explicit "+ Novo Transform" calls ensureTransformEffect with forceNew: true & selects it
+      const tr2 = createTransformComponent(2);
+      ensureSpy.mockResolvedValueOnce({
+        ok: true,
+        created: true,
+        clipNodeId: 'clip-lazy-1',
+        componentIndex: 2,
+        transformIndices: [1, 2],
+      });
+      getEffectsSpy.mockResolvedValueOnce({
+        hasSequence: true,
+        clipNodeId: 'clip-lazy-1',
+        clipName: 'Scene.mp4',
+        mediaType: 'video',
+        durationSeconds: 3,
+        fps: 30,
+        components: [
+          {
+            componentIndex: 0,
+            displayName: 'Motion',
+            matchName: 'AE.ADBE Motion',
+            mediaType: 'video',
+            isIntrinsic: true,
+            properties: [],
+          },
+          createTransformComponent(1),
+          tr2,
+        ],
+      });
+
+      const createdIdx = await useAlbertStore.getState().createAdditionalTransformForClip('clip-lazy-1');
+      expect(createdIdx).toBe(2);
+      expect(ensureSpy).toHaveBeenLastCalledWith({ clipNodeId: 'clip-lazy-1', forceNew: true });
+      expect(useAlbertStore.getState().selectedTransformByClip['clip-lazy-1']).toBe(2);
+
+      // Switch back to Transform #1 via selectTransformForClip
+      useAlbertStore.getState().selectTransformForClip('clip-lazy-1', 1);
+      expect(useAlbertStore.getState().selectedTransformByClip['clip-lazy-1']).toBe(1);
+
+      // Flush enqueueLatestWins settled refresh timers before restoring spies
+      await new Promise((r) => setTimeout(r, 270));
+    } finally {
+      cepSpy.mockRestore();
+      ensureSpy.mockRestore();
+      setParamSpy.mockRestore();
+      getEffectsSpy.mockRestore();
+      animSpy.mockRestore();
+    }
+  });
+
+  it('applyCurveToTransformSegment avoids duplicating Transform, preserves logical anchors across re-bakes (Ease -> Overshoot), and persists meta', async () => {
+    const env = createTempConfigSpies();
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(true);
+    const ensureSpy = vi.spyOn(cepBridge.hostApi, 'ensureTransformEffect').mockResolvedValue({
+      ok: true,
+      created: false,
+      clipNodeId: 'clip-seg-1',
+      componentIndex: 1,
+      transformIndices: [1],
+    });
+    const t0 = 0;
+    const t1 = TPF_30 * 20;
+    const t2 = TPF_30 * 40;
+    const easeCurve = CURVE_PRESETS.easeInOut.curve;
+    const overshootCurve = CURVE_PRESETS.overshoot.curve;
+
+    let currentScaleKeys = [
+      { ticks: String(t0), offsetRatio: 0, relSeconds: 0, value: 100, interp: 0 },
+      { ticks: String(t1), offsetRatio: 0.5, relSeconds: 20 / 30, value: 150, interp: 0 },
+      { ticks: String(t2), offsetRatio: 1, relSeconds: 40 / 30, value: 120, interp: 0 },
+    ];
+
+    const applyBakedSpy = vi.spyOn(cepBridge.hostApi, 'applyBakedCurve').mockImplementation(async (payload) => {
+      const startNum = Number(payload.rangeStartTicks);
+      const endNum = Number(payload.rangeEndTicks);
+      const kept = currentScaleKeys.filter((k) => {
+        const t = Number(k.ticks);
+        return t <= startNum + 100 || t >= endNum - 100;
+      });
+      const inserted = payload.samples.map((s) => ({
+        ticks: s.ticks,
+        offsetRatio: Number(s.ticks) / t2,
+        relSeconds: Number(s.ticks) / TICKS_PER_SECOND,
+        value: s.value as number,
+        interp: 0,
+      }));
+      currentScaleKeys = [...kept, ...inserted].sort((a, b) => Number(a.ticks) - Number(b.ticks));
+      return {
+        ok: true,
+        originalKeys: [
+          { ticks: payload.rangeStartTicks, value: 100, interp: 0 },
+          { ticks: payload.rangeEndTicks, value: 150, interp: 0 },
+        ],
+        bakedCount: payload.samples.length,
+        totalKeys: currentScaleKeys.length,
+      };
+    });
+
+    const getEffectsSpy = vi.spyOn(cepBridge.hostApi, 'getClipEffectsState').mockImplementation(async () => ({
+      hasSequence: true,
+      clipNodeId: 'clip-seg-1',
+      clipName: 'Clip.mp4',
+      mediaType: 'video',
+      durationSeconds: 40 / 30,
+      fps: 30,
+      components: [createTransformComponent(1, { scaleKeyframes: currentScaleKeys })],
+    }));
+    const animSpy = vi.spyOn(cepBridge.hostApi, 'getAnimatedProperties').mockResolvedValue({
+      hasSequence: true,
+      clipNodeId: 'clip-seg-1',
+      clipName: 'Clip.mp4',
+      fps: 30,
+      ticksPerFrame: TPF_30,
+      properties: [],
+    });
+
+    try {
+      useAlbertStore.setState({
+        curveMetaByClip: {},
+        curveBackups: {},
+        selectedTransformByClip: { 'clip-seg-1': 1 },
+        clipEffectsState: {
+          hasSequence: true,
+          clipNodeId: 'clip-seg-1',
+          clipName: 'Clip.mp4',
+          mediaType: 'video',
+          durationSeconds: 40 / 30,
+          fps: 30,
+          components: [createTransformComponent(1, { scaleKeyframes: currentScaleKeys })],
+        },
+        animatedPropsState: null,
+      });
+
+      // 1. Apply Ease to segment 0 ([t0..t1])
+      await useAlbertStore.getState().applyCurveToTransformSegment({
+        controlId: 'scale',
+        segmentIndex: 0,
+        curve: easeCurve,
+        samples: 24,
+      });
+      expect(ensureSpy).not.toHaveBeenCalled(); // Reused existing Transform in clipEffectsState
+      expect(applyBakedSpy).toHaveBeenCalledTimes(1);
+
+      const metaKey = makeCurveMetaKey('clip-seg-1', 1, 3);
+      const easeMeta = useAlbertStore.getState().curveMetaByClip[metaKey];
+      expect(easeMeta).toBeDefined();
+      expect(easeMeta.anchors.map((a) => a.ticks)).toEqual([String(t0), String(t1), String(t2)]);
+      const seg0Key = makeCurveSegmentKey(t0, t1);
+      expect(easeMeta.segments[seg0Key].curve).toEqual(easeCurve);
+      expect(easeMeta.segments[seg0Key].bakedSampleCount).toBe(
+        bakeCurveSegment({
+          startTicks: t0,
+          endTicks: t1,
+          startValue: 100,
+          endValue: 150,
+          curve: easeCurve,
+          samples: 24,
+          ticksPerFrame: TPF_30,
+        }).length,
+      );
+
+      // Reconciled keys MUST collapse back to exactly 3 logical anchors (never baking samples over samples!)
+      const reconciledAfterEase = reconcileParamKeyframesWithCurveMeta(currentScaleKeys, easeMeta);
+      expect(reconciledAfterEase.anchors.map((a) => a.ticks)).toEqual([String(t0), String(t1), String(t2)]);
+      expect(reconciledAfterEase.segments[0].appliedCurve).toEqual(easeCurve);
+
+      // 2. Re-apply Overshoot to segment 0 -> still 3 logical anchors, Overshoot replaces Ease cleanly
+      await useAlbertStore.getState().applyCurveToTransformSegment({
+        controlId: 'scale',
+        segmentIndex: 0,
+        curve: overshootCurve,
+        samples: 24,
+      });
+      expect(applyBakedSpy).toHaveBeenCalledTimes(2);
+      const secondCall = applyBakedSpy.mock.calls[1][0];
+      expect(secondCall.rangeStartTicks).toBe(String(t0));
+      expect(secondCall.rangeEndTicks).toBe(String(t1));
+      expect(secondCall.samples.some((s) => Number(s.value) > 150)).toBe(true);
+
+      const overshootMeta = useAlbertStore.getState().curveMetaByClip[metaKey];
+      expect(overshootMeta.anchors.map((a) => a.ticks)).toEqual([String(t0), String(t1), String(t2)]);
+      expect(overshootMeta.segments[seg0Key].curve).toEqual(overshootCurve);
+      expect(env.tmpCfg.getCurveSegmentMetaMap()[metaKey]).toEqual(overshootMeta);
+      expect(useAlbertStore.getState().curveBackups[metaKey]).toBeDefined();
+      expect(useAlbertStore.getState().curveStatusReadout).toContain('baked /');
+
+      // 3. Apply Snappy across ALL segments (segmentIndex: null) -> bakes per segment, preserves middle anchor t1
+      const snappyCurve = CURVE_PRESETS.snappy.curve;
+      await useAlbertStore.getState().applyCurveToTransformSegment({
+        controlId: 'scale',
+        segmentIndex: null,
+        curve: snappyCurve,
+        samples: 12,
+      });
+      expect(applyBakedSpy).toHaveBeenCalledTimes(4); // +2 calls (seg 0 and seg 1 separately)
+      const allMeta = useAlbertStore.getState().curveMetaByClip[metaKey];
+      const seg1Key = makeCurveSegmentKey(t1, t2);
+      expect(allMeta.segments[seg0Key].curve).toEqual(snappyCurve);
+      expect(allMeta.segments[seg1Key].curve).toEqual(snappyCurve);
+      expect(allMeta.segments[seg0Key].bakedSampleCount).toBe(
+        bakeCurveSegment({
+          startTicks: t0,
+          endTicks: t1,
+          startValue: 100,
+          endValue: 150,
+          curve: snappyCurve,
+          samples: 12,
+          ticksPerFrame: TPF_30,
+        }).length,
+      );
+      expect(allMeta.segments[seg1Key].bakedSampleCount).toBe(
+        bakeCurveSegment({
+          startTicks: t1,
+          endTicks: t2,
+          startValue: 150,
+          endValue: 120,
+          curve: snappyCurve,
+          samples: 12,
+          ticksPerFrame: TPF_30,
+        }).length,
+      );
+      const reconciledAll = reconcileParamKeyframesWithCurveMeta(currentScaleKeys, allMeta);
+      expect(reconciledAll.anchors.map((a) => a.ticks)).toEqual([String(t0), String(t1), String(t2)]);
+      expect(reconciledAll.segments[0].appliedCurve).toEqual(snappyCurve);
+      expect(reconciledAll.segments[1].appliedCurve).toEqual(snappyCurve);
+    } finally {
+      cepSpy.mockRestore();
+      ensureSpy.mockRestore();
+      applyBakedSpy.mockRestore();
+      getEffectsSpy.mockRestore();
+      animSpy.mockRestore();
+      env.cleanup();
+    }
+  });
+
+  it('moveCurvesTransformKeyframe, removeCurvesTransformKeyframe, and clearCurvesSegmentBaking clean interior baked samples and update ConfigStore', async () => {
+    const env = createTempConfigSpies();
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(true);
+    const t0 = 0;
+    const t1 = TPF_30 * 15;
+    const t2 = TPF_30 * 30;
+    const c1 = CURVE_PRESETS.easeOut.curve;
+    const c2 = CURVE_PRESETS.overshoot.curve;
+
+    const s1 = bakeCurveSegment({
+      startTicks: t0,
+      endTicks: t1,
+      startValue: 100,
+      endValue: 140,
+      curve: c1,
+      samples: 12,
+      ticksPerFrame: TPF_30,
+    });
+    const s2 = bakeCurveSegment({
+      startTicks: t1,
+      endTicks: t2,
+      startValue: 140,
+      endValue: 180,
+      curve: c2,
+      samples: 12,
+      ticksPerFrame: TPF_30,
+    });
+
+    const fullKeys = [
+      { ticks: String(t0), offsetRatio: 0, relSeconds: 0, value: 100, interp: 0 },
+      ...s1.map((s) => ({
+        ticks: String(s.ticks),
+        offsetRatio: s.ticks / t2,
+        relSeconds: s.ticks / TICKS_PER_SECOND,
+        value: s.value,
+        interp: 0,
+      })),
+      { ticks: String(t1), offsetRatio: 0.5, relSeconds: t1 / TICKS_PER_SECOND, value: 140, interp: 0 },
+      ...s2.map((s) => ({
+        ticks: String(s.ticks),
+        offsetRatio: s.ticks / t2,
+        relSeconds: s.ticks / TICKS_PER_SECOND,
+        value: s.value,
+        interp: 0,
+      })),
+      { ticks: String(t2), offsetRatio: 1, relSeconds: t2 / TICKS_PER_SECOND, value: 180, interp: 0 },
+    ];
+
+    const metaKey = makeCurveMetaKey('clip-clean', 1, 3);
+    const initialMeta: CurveSegmentMetaRecord = {
+      key: metaKey,
+      clipNodeId: 'clip-clean',
+      componentIndex: 1,
+      paramIndex: 3,
+      anchors: [
+        { ticks: String(t0), value: 100, interp: 0 },
+        { ticks: String(t1), value: 140, interp: 0 },
+        { ticks: String(t2), value: 180, interp: 0 },
+      ],
+      segments: {
+        [makeCurveSegmentKey(t0, t1)]: {
+          startTicks: String(t0),
+          endTicks: String(t1),
+          curve: c1,
+          samples: 12,
+          bakedSampleCount: s1.length,
+          startValue: 100,
+          endValue: 140,
+        },
+        [makeCurveSegmentKey(t1, t2)]: {
+          startTicks: String(t1),
+          endTicks: String(t2),
+          curve: c2,
+          samples: 12,
+          bakedSampleCount: s2.length,
+          startValue: 140,
+          endValue: 180,
+        },
+      },
+      updatedAt: '2026-12-04T00:00:00.000Z',
+    };
+
+    const callOrder: string[] = [];
+    const resetSpy = vi.spyOn(cepBridge.hostApi, 'resetCurveSegment').mockImplementation(async () => {
+      callOrder.push('resetCurveSegment');
+      return { ok: true, totalKeys: 2 };
+    });
+    const moveSpy = vi.spyOn(cepBridge.hostApi, 'moveClipEffectKeyframe').mockImplementation(async () => {
+      callOrder.push('moveClipEffectKeyframe');
+      return { ok: true, ticks: String(TPF_30 * 18), offsetRatio: 0.6 };
+    });
+    const removeSpy = vi.spyOn(cepBridge.hostApi, 'removeClipEffectKeyframe').mockResolvedValue({
+      ok: true,
+      removedCount: 1 + s1.length + s2.length,
+      remainingKeys: 2,
+    });
+    const getEffectsSpy = vi.spyOn(cepBridge.hostApi, 'getClipEffectsState').mockResolvedValue({
+      hasSequence: true,
+      clipNodeId: 'clip-clean',
+      clipName: 'Clean.mp4',
+      mediaType: 'video',
+      durationSeconds: 1,
+      fps: 30,
+      components: [createTransformComponent(1, { scaleKeyframes: fullKeys })],
+    });
+    const animSpy = vi.spyOn(cepBridge.hostApi, 'getAnimatedProperties').mockResolvedValue({
+      hasSequence: true,
+      clipNodeId: 'clip-clean',
+      clipName: 'Clean.mp4',
+      fps: 30,
+      ticksPerFrame: TPF_30,
+      properties: [],
+    });
+
+    try {
+      // 1. clearCurvesSegmentBaking on segment 0 keeps segment 1 intact, then clearing remaining segment deletes meta record
+      env.tmpCfg.upsertCurveSegmentMeta(initialMeta);
+      useAlbertStore.setState({
+        curveMetaByClip: { [metaKey]: initialMeta },
+        clipEffectsState: {
+          hasSequence: true,
+          clipNodeId: 'clip-clean',
+          clipName: 'Clean.mp4',
+          mediaType: 'video',
+          durationSeconds: 1,
+          fps: 30,
+          components: [createTransformComponent(1, { scaleKeyframes: fullKeys })],
+        },
+      });
+
+      await useAlbertStore.getState().clearCurvesSegmentBaking({
+        clipNodeId: 'clip-clean',
+        componentIndex: 1,
+        paramIndex: 3,
+        segmentIndex: 0,
+      });
+      expect(resetSpy).toHaveBeenCalledWith({
+        clipNodeId: 'clip-clean',
+        componentIndex: 1,
+        paramIndex: 3,
+        rangeStartTicks: String(t0),
+        rangeEndTicks: String(t1),
+        originalKeys: [
+          { ticks: String(t0), value: 100, interp: 0 },
+          { ticks: String(t1), value: 140, interp: 0 },
+        ],
+      });
+      expect(Object.keys(useAlbertStore.getState().curveMetaByClip[metaKey].segments)).toEqual([
+        makeCurveSegmentKey(t1, t2),
+      ]);
+
+      // Clear remaining segment -> deletes meta record completely
+      useAlbertStore.setState({
+        clipEffectsState: {
+          hasSequence: true,
+          clipNodeId: 'clip-clean',
+          clipName: 'Clean.mp4',
+          mediaType: 'video',
+          durationSeconds: 1,
+          fps: 30,
+          components: [
+            createTransformComponent(1, {
+              scaleKeyframes: fullKeys.filter((k) => Number(k.ticks) === t0 || Number(k.ticks) >= t1),
+            }),
+          ],
+        },
+      });
+      await useAlbertStore.getState().clearCurvesSegmentBaking({
+        clipNodeId: 'clip-clean',
+        componentIndex: 1,
+        paramIndex: 3,
+        segmentIndex: 1,
+      });
+      expect(useAlbertStore.getState().curveMetaByClip[metaKey]).toBeUndefined();
+      expect(env.tmpCfg.getCurveSegmentMetaMap()[metaKey]).toBeUndefined();
+
+      // 2. removeCurvesTransformKeyframe on middle anchor t1 clears [t0..t2] covering both adjacent baked segments
+      env.tmpCfg.upsertCurveSegmentMeta(initialMeta);
+      useAlbertStore.setState({
+        curveMetaByClip: { [metaKey]: initialMeta },
+        clipEffectsState: {
+          hasSequence: true,
+          clipNodeId: 'clip-clean',
+          clipName: 'Clean.mp4',
+          mediaType: 'video',
+          durationSeconds: 1,
+          fps: 30,
+          components: [createTransformComponent(1, { scaleKeyframes: fullKeys })],
+        },
+      });
+
+      await useAlbertStore.getState().removeCurvesTransformKeyframe({
+        clipNodeId: 'clip-clean',
+        componentIndex: 1,
+        paramIndex: 3,
+        ticks: String(t1),
+      });
+      expect(removeSpy).toHaveBeenCalledWith({
+        clipNodeId: 'clip-clean',
+        componentIndex: 1,
+        paramIndex: 3,
+        ticks: String(t1),
+        clearRangeStartTicks: String(t0),
+        clearRangeEndTicks: String(t2),
+      });
+      expect(useAlbertStore.getState().curveMetaByClip[metaKey]).toBeUndefined();
+      expect(env.tmpCfg.getCurveSegmentMetaMap()[metaKey]).toBeUndefined();
+
+      // 3. moveCurvesTransformKeyframe on middle anchor t1 cleans interior samples BEFORE moving, then prunes invalidated segments
+      callOrder.length = 0;
+      resetSpy.mockClear();
+      moveSpy.mockClear();
+      env.tmpCfg.upsertCurveSegmentMeta(initialMeta);
+      useAlbertStore.setState({
+        curveMetaByClip: { [metaKey]: initialMeta },
+        clipEffectsState: {
+          hasSequence: true,
+          clipNodeId: 'clip-clean',
+          clipName: 'Clean.mp4',
+          mediaType: 'video',
+          durationSeconds: 1,
+          fps: 30,
+          components: [createTransformComponent(1, { scaleKeyframes: fullKeys })],
+        },
+      });
+
+      await useAlbertStore.getState().moveCurvesTransformKeyframe({
+        clipNodeId: 'clip-clean',
+        componentIndex: 1,
+        paramIndex: 3,
+        kind: 'number',
+        oldTicks: String(t1),
+        newOffsetRatio: 0.6,
+      });
+
+      expect(resetSpy).toHaveBeenCalledTimes(2);
+      expect(moveSpy).toHaveBeenCalledTimes(1);
+      expect(callOrder.slice(0, 2)).toEqual(['resetCurveSegment', 'resetCurveSegment']);
+      expect(callOrder[2]).toBe('moveClipEffectKeyframe');
+      expect(useAlbertStore.getState().curveMetaByClip[metaKey]).toBeUndefined();
+      expect(env.tmpCfg.getCurveSegmentMetaMap()[metaKey]).toBeUndefined();
+
+      // 4. removeCurvesTransformKeyframe on externally invalidated segment must NOT pass clearRangeStartTicks/EndTicks
+      removeSpy.mockClear();
+      const invalidatedKeys = fullKeys.map((k, idx) =>
+        idx === 2 ? { ...k, interp: 5, value: 999 } : k,
+      );
+      const seg0OnlyMeta: CurveSegmentMetaRecord = {
+        ...initialMeta,
+        segments: {
+          [makeCurveSegmentKey(t0, t1)]: initialMeta.segments[makeCurveSegmentKey(t0, t1)],
+        },
+      };
+      env.tmpCfg.upsertCurveSegmentMeta(seg0OnlyMeta);
+      useAlbertStore.setState({
+        curveMetaByClip: { [metaKey]: seg0OnlyMeta },
+        clipEffectsState: {
+          hasSequence: true,
+          clipNodeId: 'clip-clean',
+          clipName: 'Clean.mp4',
+          mediaType: 'video',
+          durationSeconds: 1,
+          fps: 30,
+          components: [createTransformComponent(1, { scaleKeyframes: invalidatedKeys })],
+        },
+      });
+      await useAlbertStore.getState().removeCurvesTransformKeyframe({
+        clipNodeId: 'clip-clean',
+        componentIndex: 1,
+        paramIndex: 3,
+        ticks: String(t1),
+      });
+      expect(removeSpy).toHaveBeenCalledWith({
+        clipNodeId: 'clip-clean',
+        componentIndex: 1,
+        paramIndex: 3,
+        ticks: String(t1),
+      });
+      expect(useAlbertStore.getState().curveMetaByClip[metaKey]).toBeUndefined();
+
+      // 5. moveCurvesTransformKeyframe on externally modified baked segment skips resetCurveSegment so manual keys stay intact, while still moving and pruning stale meta
+      resetSpy.mockClear();
+      moveSpy.mockClear();
+      env.tmpCfg.upsertCurveSegmentMeta(seg0OnlyMeta);
+      useAlbertStore.setState({
+        curveMetaByClip: { [metaKey]: seg0OnlyMeta },
+        clipEffectsState: {
+          hasSequence: true,
+          clipNodeId: 'clip-clean',
+          clipName: 'Clean.mp4',
+          mediaType: 'video',
+          durationSeconds: 1,
+          fps: 30,
+          components: [createTransformComponent(1, { scaleKeyframes: invalidatedKeys })],
+        },
+      });
+      await useAlbertStore.getState().moveCurvesTransformKeyframe({
+        clipNodeId: 'clip-clean',
+        componentIndex: 1,
+        paramIndex: 3,
+        kind: 'number',
+        oldTicks: String(t1),
+        newOffsetRatio: 0.7,
+      });
+      expect(resetSpy).not.toHaveBeenCalled();
+      expect(moveSpy).toHaveBeenCalledTimes(1);
+      expect(useAlbertStore.getState().curveMetaByClip[metaKey]).toBeUndefined();
+      expect(env.tmpCfg.getCurveSegmentMetaMap()[metaKey]).toBeUndefined();
+    } finally {
+      cepSpy.mockRestore();
+      resetSpy.mockRestore();
+      moveSpy.mockRestore();
+      removeSpy.mockRestore();
+      getEffectsSpy.mockRestore();
+      animSpy.mockRestore();
+      env.cleanup();
+    }
+  });
+
+  it('saveCustomCurvePreset and deleteCustomCurvePreset validate inputs, persist via ConfigStore, and work in memory without backend', () => {
+    // 1. With ConfigStore backend
+    const env = createTempConfigSpies();
+    try {
+      useAlbertStore.setState({ curvePresets: [] });
+      expect(useAlbertStore.getState().saveCustomCurvePreset('   ', [0.42, 0, 0.58, 1])).toBe(false);
+      expect(
+        useAlbertStore.getState().saveCustomCurvePreset('Bad', [Number.NaN, 0, 0.58, 1] as unknown as [number, number, number, number]),
+      ).toBe(false);
+      expect(useAlbertStore.getState().curvePresets).toEqual([]);
+
+      expect(useAlbertStore.getState().saveCustomCurvePreset('  Whip Snap  ', [0.16, 1, 0.3, 1])).toBe(true);
+      const saved = useAlbertStore.getState().curvePresets;
+      expect(saved).toHaveLength(1);
+      expect(saved[0].name).toBe('Whip Snap');
+      expect(saved[0].curve).toEqual([0.16, 1, 0.3, 1]);
+      expect(env.tmpCfg.getCurvePresets()).toHaveLength(1);
+
+      useAlbertStore.getState().deleteCustomCurvePreset(saved[0].id);
+      expect(useAlbertStore.getState().curvePresets).toEqual([]);
+      expect(env.tmpCfg.getCurvePresets()).toEqual([]);
+    } finally {
+      env.cleanup();
+    }
+
+    // 2. Without Node backend (in-memory fallback)
+    const nodeAvailSpy = vi.spyOn(fsBridge, 'isNodeAvailable').mockReturnValue(false);
+    try {
+      useAlbertStore.setState({ curvePresets: [] });
+      expect(useAlbertStore.getState().saveCustomCurvePreset('Browser Only', [0.22, 1, 0.36, 1])).toBe(true);
+      const list = useAlbertStore.getState().curvePresets;
+      expect(list).toHaveLength(1);
+      expect(list[0].name).toBe('Browser Only');
+      useAlbertStore.getState().deleteCustomCurvePreset(list[0].id);
+      expect(useAlbertStore.getState().curvePresets).toEqual([]);
+    } finally {
+      nodeAvailSpy.mockRestore();
+    }
+  });
+
+  it('previewSegmentOnPremiere scrubs without overlapping in-flight host calls and stops/restores cleanly on toggle, tab switch, undo, and clip switch', async () => {
+    vi.useFakeTimers();
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(true);
+
+    let resolveStep0!: (v: { ok: boolean; playheadRatio: number; clipNodeId: string | null }) => void;
+    const setPlayheadSpy = vi
+      .spyOn(cepBridge.hostApi, 'setClipPlayheadRatio')
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStep0 = resolve;
+          }),
+      )
+      .mockImplementation(async (payload) => ({
+        ok: true,
+        playheadRatio: payload.ratio,
+        clipNodeId: payload.clipNodeId ?? 'clip-prev-1',
+      }));
+    const undoSpy = vi.spyOn(cepBridge.hostApi, 'undo').mockResolvedValue({ ok: true });
+    const redoSpy = vi.spyOn(cepBridge.hostApi, 'redo').mockResolvedValue({ ok: true });
+    const selSpy = vi.spyOn(cepBridge.hostApi, 'getSelectionState').mockResolvedValue({
+      hasSequence: true,
+      sequenceId: 'seq-1',
+      sequenceName: 'Main',
+      sequenceWidth: 1920,
+      sequenceHeight: 1080,
+      frameRate: 30,
+      totalSelectedClips: 1,
+      editableClips: [],
+      truncatedCount: 0,
+    });
+    const animSpy = vi.spyOn(cepBridge.hostApi, 'getAnimatedProperties').mockResolvedValue({
+      hasSequence: true,
+      clipNodeId: 'clip-prev-1',
+      clipName: 'Clip.mp4',
+      fps: 30,
+      ticksPerFrame: TPF_30,
+      properties: [],
+    });
+    const getEffectsSpy = vi.spyOn(cepBridge.hostApi, 'getClipEffectsState').mockResolvedValue({
+      hasSequence: true,
+      clipNodeId: 'clip-prev-1',
+      clipName: 'Clip.mp4',
+      mediaType: 'video',
+      durationSeconds: 2,
+      fps: 30,
+      playheadRatio: 0.15,
+      components: [],
+    });
+
+    try {
+      useAlbertStore.setState({
+        activeTab: 'curves',
+        previewingCurveSegment: false,
+        clipEffectsState: {
+          hasSequence: true,
+          clipNodeId: 'clip-prev-1',
+          clipName: 'Clip.mp4',
+          mediaType: 'video',
+          durationSeconds: 2,
+          fps: 30,
+          playheadRatio: 0.15,
+          components: [],
+        },
+      });
+
+      // 1. Start preview: step 0 fires; while step 0 is in flight, advancing timers must NOT pile up extra calls!
+      await useAlbertStore.getState().previewSegmentOnPremiere({
+        clipNodeId: 'clip-prev-1',
+        startRatio: 0.2,
+        endRatio: 0.8,
+        durationSeconds: 0.4,
+      });
+      expect(useAlbertStore.getState().previewingCurveSegment).toBe(true);
+      expect(setPlayheadSpy).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(500);
+      expect(setPlayheadSpy).toHaveBeenCalledTimes(1); // Still 1 because step 0 is still in flight!
+
+      // Resolve step 0 -> subsequent steps advance sequentially
+      resolveStep0({ ok: true, playheadRatio: 0.2, clipNodeId: 'clip-prev-1' });
+      await vi.advanceTimersByTimeAsync(120);
+      expect(setPlayheadSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+
+      // 2. Calling previewSegmentOnPremiere again toggles off & restores starting playhead ratio (0.15)
+      await useAlbertStore.getState().previewSegmentOnPremiere({
+        clipNodeId: 'clip-prev-1',
+        startRatio: 0.2,
+        endRatio: 0.8,
+      });
+      expect(useAlbertStore.getState().previewingCurveSegment).toBe(false);
+      expect(setPlayheadSpy).toHaveBeenLastCalledWith({
+        clipNodeId: 'clip-prev-1',
+        ratio: 0.15,
+      });
+      const countAfterStop = setPlayheadSpy.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(300);
+      expect(setPlayheadSpy).toHaveBeenCalledTimes(countAfterStop);
+
+      // 3. Switching away from 'curves' tab stops preview and restores playhead ratio
+      useAlbertStore.setState({
+        clipEffectsState: {
+          ...useAlbertStore.getState().clipEffectsState!,
+          playheadRatio: 0.12,
+        },
+      });
+      await useAlbertStore.getState().previewSegmentOnPremiere({
+        clipNodeId: 'clip-prev-1',
+        startRatio: 0.3,
+        endRatio: 0.9,
+      });
+      expect(useAlbertStore.getState().previewingCurveSegment).toBe(true);
+      useAlbertStore.getState().setActiveTab('effects');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(useAlbertStore.getState().previewingCurveSegment).toBe(false);
+      expect(setPlayheadSpy).toHaveBeenLastCalledWith({
+        clipNodeId: 'clip-prev-1',
+        ratio: 0.12,
+      });
+
+      // 4. Undo & Redo stop active preview and restore playhead before calling hostApi.undo / redo
+      useAlbertStore.setState({
+        activeTab: 'curves',
+        clipEffectsState: {
+          ...useAlbertStore.getState().clipEffectsState!,
+          playheadRatio: 0.25,
+        },
+      });
+      await useAlbertStore.getState().previewSegmentOnPremiere({
+        clipNodeId: 'clip-prev-1',
+        startRatio: 0.4,
+        endRatio: 0.7,
+      });
+      await useAlbertStore.getState().undo();
+      expect(useAlbertStore.getState().previewingCurveSegment).toBe(false);
+      expect(undoSpy).toHaveBeenCalledTimes(1);
+      expect(setPlayheadSpy).toHaveBeenLastCalledWith({
+        clipNodeId: 'clip-prev-1',
+        ratio: 0.25,
+      });
+
+      await useAlbertStore.getState().previewSegmentOnPremiere({
+        clipNodeId: 'clip-prev-1',
+        startRatio: 0.4,
+        endRatio: 0.7,
+      });
+      await useAlbertStore.getState().redo();
+      expect(useAlbertStore.getState().previewingCurveSegment).toBe(false);
+      expect(redoSpy).toHaveBeenCalledTimes(1);
+
+      // 5. Clip switch during refreshClipEffects stops active preview cleanly
+      await useAlbertStore.getState().previewSegmentOnPremiere({
+        clipNodeId: 'clip-prev-1',
+        startRatio: 0.1,
+        endRatio: 0.5,
+      });
+      expect(useAlbertStore.getState().previewingCurveSegment).toBe(true);
+      getEffectsSpy.mockResolvedValueOnce({
+        hasSequence: true,
+        clipNodeId: 'clip-prev-2',
+        clipName: 'Other.mp4',
+        mediaType: 'video',
+        durationSeconds: 3,
+        fps: 30,
+        playheadRatio: 0,
+        components: [],
+      });
+      await useAlbertStore.getState().refreshClipEffects();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(useAlbertStore.getState().previewingCurveSegment).toBe(false);
+
+      // 6. Zero/inverted/non-finite spans are clean no-ops without mutating previewingCurveSegment or calling setClipPlayheadRatio
+      const beforeInvalidCalls = setPlayheadSpy.mock.calls.length;
+      for (const badSpan of [
+        { startRatio: 0.5, endRatio: 0.5 },
+        { startRatio: 0.8, endRatio: 0.2 },
+        { startRatio: Number.NaN, endRatio: 0.5 },
+        { startRatio: -0.5, endRatio: -0.1 },
+      ]) {
+        await useAlbertStore.getState().previewSegmentOnPremiere({
+          clipNodeId: 'clip-prev-1',
+          ...badSpan,
+        });
+        expect(useAlbertStore.getState().previewingCurveSegment).toBe(false);
+      }
+      expect(setPlayheadSpy).toHaveBeenCalledTimes(beforeInvalidCalls);
+
+      // 7. Restarting previewSegmentOnPremiere while stopPreviewOnPremiere() is awaiting an in-flight restore serializes cleanly without deadlock or overlap
+      useAlbertStore.setState({
+        activeTab: 'curves',
+        clipEffectsState: {
+          ...useAlbertStore.getState().clipEffectsState!,
+          clipNodeId: 'clip-prev-1',
+          playheadRatio: 0.1,
+        },
+      });
+      await useAlbertStore.getState().previewSegmentOnPremiere({
+        clipNodeId: 'clip-prev-1',
+        startRatio: 0.2,
+        endRatio: 0.8,
+        durationSeconds: 0.4,
+      });
+      expect(useAlbertStore.getState().previewingCurveSegment).toBe(true);
+
+      let resolveRestore!: (v: { ok: boolean; playheadRatio: number; clipNodeId: string | null }) => void;
+      setPlayheadSpy.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRestore = resolve;
+          }),
+      );
+      const countBeforeStopRace = setPlayheadSpy.mock.calls.length;
+      const stopPromise = useAlbertStore.getState().stopPreviewOnPremiere();
+      expect(useAlbertStore.getState().previewingCurveSegment).toBe(false);
+      // Restore call is now in flight (1 new call)
+      expect(setPlayheadSpy).toHaveBeenCalledTimes(countBeforeStopRace + 1);
+
+      // Immediately restart before restore resolves -> must wait for restore, NOT overlap a second setClipPlayheadRatio call
+      const restartPromise = useAlbertStore.getState().previewSegmentOnPremiere({
+        clipNodeId: 'clip-prev-1',
+        startRatio: 0.3,
+        endRatio: 0.9,
+        durationSeconds: 0.4,
+      });
+      expect(useAlbertStore.getState().previewingCurveSegment).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(setPlayheadSpy).toHaveBeenCalledTimes(countBeforeStopRace + 1);
+
+      resolveRestore({ ok: true, playheadRatio: 0.1, clipNodeId: 'clip-prev-1' });
+      await Promise.all([stopPromise, restartPromise]);
+      expect(useAlbertStore.getState().previewingCurveSegment).toBe(true);
+      expect(setPlayheadSpy).toHaveBeenCalledTimes(countBeforeStopRace + 2);
+      expect(setPlayheadSpy).toHaveBeenLastCalledWith({
+        clipNodeId: 'clip-prev-1',
+        ratio: 0.3,
+      });
+      await vi.advanceTimersByTimeAsync(120);
+      expect(setPlayheadSpy.mock.calls.length).toBeGreaterThan(countBeforeStopRace + 2);
+    } finally {
+      await useAlbertStore.getState().stopPreviewOnPremiere();
+      vi.useRealTimers();
+      cepSpy.mockRestore();
+      setPlayheadSpy.mockRestore();
+      undoSpy.mockRestore();
+      redoSpy.mockRestore();
+      selSpy.mockRestore();
+      animSpy.mockRestore();
+      getEffectsSpy.mockRestore();
+      useAlbertStore.setState({ activeTab: 'browse', previewingCurveSegment: false });
+    }
+  });
+
+  it('optimistically updates animated Scale/Position keyframes at playhead in setClipEffectParam and bakes Auto frame-by-frame (samples: 0) with clipEffectsState.ticksPerFrame', async () => {
+    const TPF_2997 = Math.round((TICKS_PER_SECOND * 1001) / 30000);
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(true);
+    const setParamSpy = vi.spyOn(cepBridge.hostApi, 'setClipEffectParam').mockResolvedValue({ ok: true });
+    const applyBakedSpy = vi.spyOn(cepBridge.hostApi, 'applyBakedCurve').mockResolvedValue({
+      ok: true,
+      originalKeys: [
+        { ticks: '0', value: 100, interp: 0 },
+        { ticks: String(30 * TPF_2997), value: 160, interp: 0 },
+      ],
+      bakedCount: 29,
+      totalKeys: 31,
+    });
+    const getEffectsSpy = vi.spyOn(cepBridge.hostApi, 'getClipEffectsState').mockImplementation(async () => {
+      return useAlbertStore.getState().clipEffectsState!;
+    });
+    const animSpy = vi.spyOn(cepBridge.hostApi, 'getAnimatedProperties').mockResolvedValue({
+      hasSequence: true,
+      clipNodeId: 'clip-opt-1',
+      clipName: 'Clip.mp4',
+      fps: 30000 / 1001,
+      ticksPerFrame: TPF_2997,
+      properties: [],
+    });
+
+    try {
+      const t0 = 0;
+      const t1 = 30 * TPF_2997;
+      const scaleKfs = [
+        { ticks: String(t0), offsetRatio: 0, relSeconds: 0, value: 100, interp: 0 },
+        { ticks: String(t1), offsetRatio: 1, relSeconds: (30 * TPF_2997) / TICKS_PER_SECOND, value: 160, interp: 0 },
+      ];
+      useAlbertStore.setState({
+        selectedTransformByClip: { 'clip-opt-1': 1 },
+        curveMetaByClip: {},
+        clipEffectsState: {
+          hasSequence: true,
+          clipNodeId: 'clip-opt-1',
+          clipName: 'Clip.mp4',
+          mediaType: 'video',
+          durationSeconds: (30 * TPF_2997) / TICKS_PER_SECOND,
+          fps: 30000 / 1001,
+          ticksPerFrame: TPF_2997,
+          playheadRatio: 1,
+          components: [createTransformComponent(1, { scaleValue: 160, scaleKeyframes: scaleKfs })],
+        },
+        animatedPropsState: null,
+      });
+
+      // 1. Optimistic update on existing keyframe at playheadRatio=1 updates both value AND matching keyframe[1] immediately
+      await useAlbertStore.getState().setClipEffectParam({
+        clipNodeId: 'clip-opt-1',
+        componentIndex: 1,
+        paramIndex: 3,
+        kind: 'number',
+        value: 185,
+      });
+      const afterExistingEdit = useAlbertStore.getState().clipEffectsState!.components[0].properties.find(
+        (p) => p.paramIndex === 3,
+      )!;
+      expect(afterExistingEdit.value).toBe(185);
+      expect(afterExistingEdit.keyframes![1].value).toBe(185);
+      expect(afterExistingEdit.keyframes![0].value).toBe(100);
+
+      // 2. Optimistic update between keyframes (playheadRatio=0.5) inserts sorted preview keyframe cleanly without duplicates on repeat edits
+      useAlbertStore.setState({
+        clipEffectsState: {
+          ...useAlbertStore.getState().clipEffectsState!,
+          playheadRatio: 0.5,
+        },
+      });
+      await useAlbertStore.getState().setClipEffectParam({
+        clipNodeId: 'clip-opt-1',
+        componentIndex: 1,
+        paramIndex: 3,
+        kind: 'number',
+        value: 140,
+      });
+      await useAlbertStore.getState().setClipEffectParam({
+        clipNodeId: 'clip-opt-1',
+        componentIndex: 1,
+        paramIndex: 3,
+        kind: 'number',
+        value: 145,
+      });
+      const afterMidEdit = useAlbertStore.getState().clipEffectsState!.components[0].properties.find(
+        (p) => p.paramIndex === 3,
+      )!;
+      expect(afterMidEdit.value).toBe(145);
+      expect(afterMidEdit.keyframes).toHaveLength(3);
+      expect(afterMidEdit.keyframes!.map((k) => k.value)).toEqual([100, 145, 185]);
+
+      // 3. Auto frame-by-frame baking (samples: 0) uses clipEffectsState.ticksPerFrame (TPF_2997) -> 14 interior keys per 15-frame half-segment (29 total across 2 segments)
+      await useAlbertStore.getState().applyCurveToTransformSegment({
+        clipNodeId: 'clip-opt-1',
+        controlId: 'scale',
+        segmentIndex: 0,
+        curve: CURVE_PRESETS.easeInOut.curve,
+        samples: 0,
+      });
+      expect(applyBakedSpy).toHaveBeenCalledTimes(1);
+      expect(applyBakedSpy.mock.calls[0][0].samples).toHaveLength(14);
+
+      await new Promise((r) => setTimeout(r, 270));
+    } finally {
+      cepSpy.mockRestore();
+      setParamSpy.mockRestore();
+      applyBakedSpy.mockRestore();
+      getEffectsSpy.mockRestore();
+      animSpy.mockRestore();
+    }
+  });
+
+  it('applies curves and clears applied curves down to 2 endpoints across multiple selected properties simultaneously', async () => {
+    const TPF_30 = Math.round(TICKS_PER_SECOND / 30);
+    const t0 = 0;
+    const t1 = TPF_30 * 20;
+
+    // Dense untracked Smoothify/external keys on Scale (to verify dense fallback) + clean 2-keyframe Position
+    const denseScaleKeys = Array.from({ length: 21 }, (_, i) => ({
+      ticks: String(t0 + TPF_30 * i),
+      offsetRatio: i / 20,
+      relSeconds: i / 30,
+      value: 100 + i * 2,
+      interp: 0,
+    }));
+
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(true);
+    const applyBakedSpy = vi.spyOn(cepBridge.hostApi, 'applyBakedCurve').mockImplementation(async (req) => ({
+      ok: true,
+      originalKeys: [
+        { ticks: req.rangeStartTicks, value: req.paramIndex === 1 ? [0.5, 0.5] : 100, interp: 0 },
+        { ticks: req.rangeEndTicks, value: req.paramIndex === 1 ? [0.7, 0.5] : 140, interp: 0 },
+      ],
+      bakedCount: 19,
+      totalKeys: 21,
+    }));
+    const resetSegSpy = vi.spyOn(cepBridge.hostApi, 'resetCurveSegment').mockResolvedValue({
+      ok: true,
+      totalKeys: 2,
+    });
+    const getEffectsSpy = vi.spyOn(cepBridge.hostApi, 'getClipEffectsState').mockResolvedValue({
+      hasSequence: true,
+      clipNodeId: 'clip-multi-1',
+      clipName: 'Multi.mp4',
+      trackLabel: 'V1',
+      mediaType: 'video',
+      durationSeconds: 2,
+      fps: 30,
+      ticksPerFrame: TPF_30,
+      playheadRatio: 0.2,
+      components: [
+        {
+          componentIndex: 1,
+          displayName: 'Transform',
+          matchName: 'AE.ADBE Geometry2',
+          mediaType: 'video',
+          isIntrinsic: false,
+          properties: [
+            {
+              paramIndex: 1,
+              displayName: 'Position',
+              kind: 'point2d',
+              value: [0.5, 0.5],
+              isTimeVarying: true,
+              keyCount: 2,
+              keyframes: [
+                { ticks: String(t0), offsetRatio: 0, relSeconds: 0, value: [0.5, 0.5], interp: 0 },
+                { ticks: String(t1), offsetRatio: 1 / 3, relSeconds: 20 / 30, value: [0.7, 0.5], interp: 0 },
+              ],
+            },
+            { paramIndex: 2, displayName: 'Uniform Scale', kind: 'boolean', value: true, isTimeVarying: false, keyCount: 0 },
+            {
+              paramIndex: 3,
+              displayName: 'Scale Height',
+              kind: 'number',
+              value: 108,
+              isTimeVarying: true,
+              keyCount: denseScaleKeys.length,
+              keyframes: denseScaleKeys,
+            },
+          ],
+        },
+      ],
+    });
+    const animSpy = vi.spyOn(cepBridge.hostApi, 'getAnimatedProperties').mockResolvedValue({
+      hasSequence: true,
+      clipNodeId: 'clip-multi-1',
+      clipName: 'Multi.mp4',
+      fps: 30,
+      ticksPerFrame: TPF_30,
+      properties: [],
+    });
+
+    try {
+      await useAlbertStore.getState().refreshClipEffects();
+
+      // 1. Clear dense untracked Scale + unbaked Position via clearAppliedCurvesToEndpoints -> clears only Scale's 19 interior keys leaving strictly [t0, t1]
+      await useAlbertStore.getState().clearAppliedCurvesToEndpoints({
+        clipNodeId: 'clip-multi-1',
+        targets: [
+          { controlId: 'position', segmentIndex: 0 },
+          { controlId: 'scale', segmentIndex: 0 },
+        ],
+      });
+      expect(resetSegSpy).toHaveBeenCalledTimes(1);
+      expect(resetSegSpy.mock.calls[0][0]).toMatchObject({
+        clipNodeId: 'clip-multi-1',
+        componentIndex: 1,
+        paramIndex: 3,
+        rangeStartTicks: String(t0),
+        rangeEndTicks: String(t1),
+        originalKeys: [
+          { ticks: String(t0), value: 100, interp: 0 },
+          { ticks: String(t1), value: 140, interp: 0 },
+        ],
+      });
+
+      // 2. Replace Scale mock with 2 clean anchor keys, then apply curve to BOTH Position + Scale simultaneously
+      const fx = useAlbertStore.getState().clipEffectsState!;
+      fx.components[0].properties[2].keyframes = [
+        { ticks: String(t0), offsetRatio: 0, relSeconds: 0, value: 100, interp: 0 },
+        { ticks: String(t1), offsetRatio: 1 / 3, relSeconds: 20 / 30, value: 140, interp: 0 },
+      ];
+
+      getEffectsSpy.mockResolvedValueOnce({
+        ...fx,
+        components: [
+          {
+            ...fx.components[0],
+            properties: fx.components[0].properties,
+          },
+        ],
+      });
+
+      await useAlbertStore.getState().applyCurveToTransformTargets({
+        clipNodeId: 'clip-multi-1',
+        targets: [
+          { controlId: 'position', segmentIndex: 0 },
+          { controlId: 'scale', segmentIndex: 0 },
+        ],
+        curve: CURVE_PRESETS.snappy.curve,
+        samples: 0,
+      });
+
+      expect(applyBakedSpy).toHaveBeenCalledTimes(2);
+      expect(applyBakedSpy.mock.calls.map(([req]) => req.paramIndex)).toEqual([1, 3]);
+      expect(useAlbertStore.getState().curveStatusReadout).toBe('baked / 2 props');
+      expect(useAlbertStore.getState().curveMetaByClip['clip-multi-1:1:1']).toBeDefined();
+      expect(useAlbertStore.getState().curveMetaByClip['clip-multi-1:1:3']).toBeDefined();
+
+      // Note getEffectsSpy refreshed once at end (preserving anchors); now clear BOTH Position + Scale simultaneously via curveMeta
+      resetSegSpy.mockClear();
+      await useAlbertStore.getState().clearAppliedCurvesToEndpoints({
+        clipNodeId: 'clip-multi-1',
+        targets: [
+          { controlId: 'position', segmentIndex: 0 },
+          { controlId: 'scale', segmentIndex: 0 },
+        ],
+      });
+      expect(resetSegSpy).toHaveBeenCalledTimes(2);
+      expect(resetSegSpy.mock.calls.map(([req]) => req.paramIndex)).toEqual([1, 3]);
+      expect(useAlbertStore.getState().curveStatusReadout).toBe('reset / 2 props');
+      expect(useAlbertStore.getState().curveMetaByClip['clip-multi-1:1:1']).toBeUndefined();
+      expect(useAlbertStore.getState().curveMetaByClip['clip-multi-1:1:3']).toBeUndefined();
+    } finally {
+      cepSpy.mockRestore();
+      applyBakedSpy.mockRestore();
+      resetSegSpy.mockRestore();
+      getEffectsSpy.mockRestore();
+      animSpy.mockRestore();
+    }
+  });
+
+  it('erases sparse baked segment when segmentIndex points to an unbaked linear segment and refreshes after partial batch error', async () => {
+    const TPF_30 = Math.round(TICKS_PER_SECOND / 30);
+    const t0 = 0;
+    const t1 = TPF_30 * 30;
+    const tMid = TPF_30 * 60;
+    const t2 = TPF_30 * 90;
+    const seg1Key = makeCurveSegmentKey(String(t1), String(t2));
+    const metaKeyPos = makeCurveMetaKey('clip-mixed-store', 1, 1);
+
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(true);
+    const resetSegSpy = vi.spyOn(cepBridge.hostApi, 'resetCurveSegment').mockResolvedValue({
+      ok: true,
+      totalKeys: 3,
+    });
+    const applyBakedSpy = vi.spyOn(cepBridge.hostApi, 'applyBakedCurve');
+    const getEffectsSpy = vi.spyOn(cepBridge.hostApi, 'getClipEffectsState');
+    const animSpy = vi.spyOn(cepBridge.hostApi, 'getAnimatedProperties').mockResolvedValue({
+      hasSequence: true,
+      clipNodeId: 'clip-mixed-store',
+      clipName: 'MixedStore.mp4',
+      fps: 30,
+      ticksPerFrame: TPF_30,
+      properties: [],
+    });
+
+    try {
+      const mixedState = {
+        hasSequence: true,
+        clipNodeId: 'clip-mixed-store',
+        clipName: 'MixedStore.mp4',
+        trackLabel: 'V1',
+        mediaType: 'video' as const,
+        durationSeconds: 4,
+        fps: 30,
+        ticksPerFrame: TPF_30,
+        playheadRatio: 0.1,
+        components: [
+          {
+            componentIndex: 1,
+            displayName: 'Transform',
+            matchName: 'AE.ADBE Geometry2',
+            mediaType: 'video' as const,
+            isIntrinsic: false,
+            properties: [
+              {
+                paramIndex: 1,
+                displayName: 'Position',
+                kind: 'point2d' as const,
+                value: [0.5, 0.5],
+                isTimeVarying: true,
+                keyCount: 4,
+                keyframes: [
+                  { ticks: String(t0), offsetRatio: 0, relSeconds: 0, value: [0.5, 0.5], interp: 0 },
+                  { ticks: String(t1), offsetRatio: 0.25, relSeconds: 1, value: [0.5, 0.5], interp: 0 },
+                  { ticks: String(tMid), offsetRatio: 0.5, relSeconds: 2, value: [0.6, 0.5], interp: 0 },
+                  { ticks: String(t2), offsetRatio: 0.75, relSeconds: 3, value: [0.7, 0.5], interp: 0 },
+                ],
+              },
+              {
+                paramIndex: 3,
+                displayName: 'Scale Height',
+                kind: 'number' as const,
+                value: 100,
+                isTimeVarying: true,
+                keyCount: 2,
+                keyframes: [
+                  { ticks: String(t0), offsetRatio: 0, relSeconds: 0, value: 100, interp: 0 },
+                  { ticks: String(t1), offsetRatio: 0.25, relSeconds: 1, value: 140, interp: 0 },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+
+      getEffectsSpy.mockResolvedValue(mixedState);
+      useAlbertStore.setState({
+        selectedTransformByClip: { 'clip-mixed-store': 1 },
+        errorMessage: null,
+        clipEffectsState: mixedState,
+        curveMetaByClip: {
+          [metaKeyPos]: {
+            key: metaKeyPos,
+            clipNodeId: 'clip-mixed-store',
+            componentIndex: 1,
+            paramIndex: 1,
+            anchors: [
+              { ticks: String(t1), value: [0.5, 0.5], interp: 0 },
+              { ticks: String(t2), value: [0.7, 0.5], interp: 0 },
+            ],
+            segments: {
+              [seg1Key]: {
+                startTicks: String(t1),
+                endTicks: String(t2),
+                curve: CURVE_PRESETS.easeInOut.curve,
+                samples: 0,
+                bakedSampleCount: 1,
+                startValue: [0.5, 0.5],
+                endValue: [0.7, 0.5],
+              },
+            },
+            updatedAt: '2026-12-04T00:00:00.000Z',
+          },
+        },
+      });
+
+      // 1) Passing segmentIndex: 0 (unbaked seg 0) still finds and resets sparse-baked seg 1
+      await useAlbertStore.getState().clearAppliedCurvesToEndpoints({
+        clipNodeId: 'clip-mixed-store',
+        targets: [{ controlId: 'position', segmentIndex: 0 }],
+      });
+      expect(resetSegSpy).toHaveBeenCalledTimes(1);
+      expect(resetSegSpy.mock.calls[0][0]).toMatchObject({
+        paramIndex: 1,
+        rangeStartTicks: String(t1),
+        rangeEndTicks: String(t2),
+      });
+      expect(useAlbertStore.getState().curveMetaByClip[metaKeyPos]).toBeUndefined();
+
+      // 2) Partial batch error during applyCurveToTransformTargets refreshes clip state for target #1 while preserving target #2's errorMessage
+      getEffectsSpy.mockClear();
+      animSpy.mockClear();
+      applyBakedSpy
+        .mockResolvedValueOnce({
+          ok: true,
+          originalKeys: [
+            { ticks: String(t0), value: [0.5, 0.5], interp: 0 },
+            { ticks: String(t1), value: [0.5, 0.5], interp: 0 },
+          ],
+          bakedCount: 14,
+          totalKeys: 16,
+        })
+        .mockRejectedValueOnce(new Error('Scale target busy'));
+
+      await useAlbertStore.getState().applyCurveToTransformTargets({
+        clipNodeId: 'clip-mixed-store',
+        targets: [
+          { controlId: 'position', segmentIndex: 0 },
+          { controlId: 'scale', segmentIndex: 0 },
+        ],
+        curve: CURVE_PRESETS.easeInOut.curve,
+        samples: 0,
+      });
+
+      expect(useAlbertStore.getState().errorMessage).toBe('Scale target busy');
+      expect(useAlbertStore.getState().curveStatusReadout).toBe('baked / 16 keys');
+      expect(getEffectsSpy).toHaveBeenCalled();
+      expect(animSpy).toHaveBeenCalled();
+    } finally {
+      useAlbertStore.setState({ errorMessage: null });
+      cepSpy.mockRestore();
+      resetSegSpy.mockRestore();
+      applyBakedSpy.mockRestore();
+      getEffectsSpy.mockRestore();
+      animSpy.mockRestore();
+    }
+  });
+
+  it('resetCurvesTransformEffect resets all modified/animated Transform params, clears curveMetaByClip, and preserves Motion/other effects', async () => {
+    const env = createTempConfigSpies();
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(true);
+    const setParamSpy = vi.spyOn(cepBridge.hostApi, 'setClipEffectParam').mockResolvedValue({ ok: true });
+    const getEffectsSpy = vi.spyOn(cepBridge.hostApi, 'getClipEffectsState');
+    const animSpy = vi.spyOn(cepBridge.hostApi, 'getAnimatedProperties').mockResolvedValue({
+      hasSequence: true,
+      clipNodeId: 'clip-reset-all',
+      clipName: 'Reset.mp4',
+      fps: 30,
+      ticksPerFrame: TPF_30,
+      properties: [],
+    });
+
+    try {
+      const t0 = 0;
+      const t1 = TPF_30 * 30;
+      const metaKey = makeCurveMetaKey('clip-reset-all', 1, 3);
+      const scaleMeta: CurveSegmentMetaRecord = {
+        key: metaKey,
+        clipNodeId: 'clip-reset-all',
+        componentIndex: 1,
+        paramIndex: 3,
+        anchors: [
+          { ticks: String(t0), value: 120, interp: 0 },
+          { ticks: String(t1), value: 180, interp: 0 },
+        ],
+        segments: {
+          [makeCurveSegmentKey(t0, t1)]: {
+            startTicks: String(t0),
+            endTicks: String(t1),
+            curve: CURVE_PRESETS.snappy.curve,
+            samples: 0,
+            bakedSampleCount: 29,
+            startValue: 120,
+            endValue: 180,
+          },
+        },
+        updatedAt: '2026-12-04T00:00:00.000Z',
+      };
+      env.tmpCfg.upsertCurveSegmentMeta(scaleMeta);
+
+      const cleanTransform = createTransformComponent(1);
+      const dirtyTransform = createTransformComponent(1, {
+        uniformScale: false,
+        scaleValue: 165,
+        scaleKeyframes: [
+          { ticks: String(t0), offsetRatio: 0, relSeconds: 0, value: 120, interp: 0 },
+          { ticks: String(t1), offsetRatio: 1, relSeconds: 1, value: 180, interp: 0 },
+        ],
+        posKeyframes: [
+          { ticks: String(t0), offsetRatio: 0, relSeconds: 0, value: [0.3, 0.4], interp: 0 },
+          { ticks: String(t1), offsetRatio: 1, relSeconds: 1, value: [0.7, 0.6], interp: 0 },
+        ],
+        rotValue: 25,
+        opacityValue: 75,
+      });
+
+      const initialEffectsState: ClipEffectsSelectionState = {
+        hasSequence: true,
+        clipNodeId: 'clip-reset-all',
+        clipName: 'Reset.mp4',
+        trackLabel: 'V1',
+        mediaType: 'video',
+        durationSeconds: 2,
+        fps: 30,
+        playheadRatio: 0.5,
+        components: [
+          {
+            componentIndex: 0,
+            displayName: 'Motion',
+            matchName: 'AE.ADBE Motion',
+            mediaType: 'video',
+            isIntrinsic: true,
+            properties: [
+              { paramIndex: 1, displayName: 'Scale', kind: 'number', value: 150, isTimeVarying: false, keyCount: 0 },
+            ],
+          },
+          dirtyTransform,
+        ],
+      };
+
+      const refreshedState: ClipEffectsSelectionState = {
+        ...initialEffectsState,
+        components: [initialEffectsState.components[0], cleanTransform],
+      };
+      getEffectsSpy.mockResolvedValue(refreshedState);
+
+      useAlbertStore.setState({
+        selectedTransformByClip: { 'clip-reset-all': 1 },
+        curveMetaByClip: { [metaKey]: scaleMeta },
+        clipEffectsState: initialEffectsState,
+        errorMessage: null,
+      });
+
+      await useAlbertStore.getState().resetCurvesTransformEffect({
+        clipNodeId: 'clip-reset-all',
+        componentIndex: 1,
+      });
+
+      // Uniform Scale [2] must be reset BEFORE Scale Height [3], animated props clear timeVarying + value
+      const uniformSetCallIdx = setParamSpy.mock.calls.findIndex(
+        (c) => c[0].paramIndex === 2 && c[0].value === true,
+      );
+      const scaleClearTvIdx = setParamSpy.mock.calls.findIndex(
+        (c) => c[0].paramIndex === 3 && c[0].setTimeVarying === false,
+      );
+      const scaleResetValIdx = setParamSpy.mock.calls.findIndex(
+        (c) => c[0].paramIndex === 3 && c[0].value === 100,
+      );
+      expect(uniformSetCallIdx).toBeGreaterThanOrEqual(0);
+      expect(scaleClearTvIdx).toBeGreaterThan(uniformSetCallIdx);
+      expect(scaleResetValIdx).toBeGreaterThan(scaleClearTvIdx);
+
+      expect(setParamSpy.mock.calls.some((c) => c[0].paramIndex === 1 && c[0].setTimeVarying === false)).toBe(true);
+      expect(setParamSpy.mock.calls.some((c) => c[0].paramIndex === 1 && Array.isArray(c[0].value))).toBe(true);
+      expect(setParamSpy.mock.calls.some((c) => c[0].paramIndex === 7 && c[0].value === 0)).toBe(true);
+      expect(setParamSpy.mock.calls.some((c) => c[0].paramIndex === 8 && c[0].value === 100)).toBe(true);
+      // Intrinsic Motion (componentIndex 0) must never be touched
+      expect(setParamSpy.mock.calls.every((c) => c[0].componentIndex === 1)).toBe(true);
+
+      expect(useAlbertStore.getState().curveMetaByClip[metaKey]).toBeUndefined();
+      expect(env.tmpCfg.getCurveSegmentMetaMap()[metaKey]).toBeUndefined();
+      expect(useAlbertStore.getState().curveStatusReadout).toBe('reset / Transform');
+      expect(getEffectsSpy).toHaveBeenCalledTimes(1);
+      expect(animSpy).toHaveBeenCalledTimes(1);
+
+      // 2. When Uniform Scale is false and Scale Width [4] is dirty/animated, Scale Width resets BEFORE Uniform Scale = true
+      setParamSpy.mockClear();
+      const nonUniformDirty = createTransformComponent(1, {
+        uniformScale: false,
+        scaleValue: 150,
+      });
+      nonUniformDirty.properties = nonUniformDirty.properties.map((p) =>
+        p.paramIndex === 4
+          ? {
+              ...p,
+              value: 175,
+              isTimeVarying: true,
+              keyCount: 2,
+              keyframes: [
+                { ticks: String(t0), offsetRatio: 0, relSeconds: 0, value: 100, interp: 0 },
+                { ticks: String(t1), offsetRatio: 1, relSeconds: 1, value: 175, interp: 0 },
+              ],
+            }
+          : p,
+      );
+      useAlbertStore.setState({
+        clipEffectsState: {
+          ...initialEffectsState,
+          components: [initialEffectsState.components[0], nonUniformDirty],
+        },
+      });
+      await useAlbertStore.getState().resetCurvesTransformEffect({
+        clipNodeId: 'clip-reset-all',
+        componentIndex: 1,
+      });
+      const swValIdx = setParamSpy.mock.calls.findIndex(
+        (c) => c[0].paramIndex === 4 && c[0].value === 100,
+      );
+      const uniTrueIdx = setParamSpy.mock.calls.findIndex(
+        (c) => c[0].paramIndex === 2 && c[0].value === true,
+      );
+      expect(swValIdx).toBeGreaterThanOrEqual(0);
+      expect(uniTrueIdx).toBeGreaterThan(swValIdx);
+
+      // 3. When Uniform Scale is true and Scale Width has no keyframes, locked Scale Width is skipped
+      setParamSpy.mockClear();
+      const lockedUniform = createTransformComponent(1, {
+        uniformScale: true,
+        scaleValue: 140,
+      });
+      lockedUniform.properties = lockedUniform.properties.map((p) =>
+        p.paramIndex === 4 ? { ...p, value: 140 } : p,
+      );
+      useAlbertStore.setState({
+        clipEffectsState: {
+          ...initialEffectsState,
+          components: [initialEffectsState.components[0], lockedUniform],
+        },
+      });
+      await useAlbertStore.getState().resetCurvesTransformEffect({
+        clipNodeId: 'clip-reset-all',
+        componentIndex: 1,
+      });
+      expect(setParamSpy.mock.calls.some((c) => c[0].paramIndex === 4)).toBe(false);
+
+      // 4. Host failure preserves curveMetaByClip for un-reset params, sets errorMessage, and refreshes host state
+      env.tmpCfg.upsertCurveSegmentMeta(scaleMeta);
+      useAlbertStore.setState({
+        curveMetaByClip: { [metaKey]: scaleMeta },
+        clipEffectsState: {
+          ...initialEffectsState,
+          components: [initialEffectsState.components[0], dirtyTransform],
+        },
+        errorMessage: null,
+      });
+      setParamSpy.mockRejectedValueOnce(new Error('Premiere host busy'));
+      getEffectsSpy.mockResolvedValueOnce({
+        ...initialEffectsState,
+        components: [initialEffectsState.components[0], dirtyTransform],
+      });
+
+      await useAlbertStore.getState().resetCurvesTransformEffect({
+        clipNodeId: 'clip-reset-all',
+        componentIndex: 1,
+      });
+      expect(useAlbertStore.getState().errorMessage).toBe('Premiere host busy');
+      expect(useAlbertStore.getState().curveMetaByClip[metaKey]).toEqual(scaleMeta);
+      expect(env.tmpCfg.getCurveSegmentMetaMap()[metaKey]).toEqual(scaleMeta);
+    } finally {
+      useAlbertStore.setState({ errorMessage: null });
+      cepSpy.mockRestore();
+      setParamSpy.mockRestore();
+      getEffectsSpy.mockRestore();
+      animSpy.mockRestore();
+      env.cleanup();
+    }
+  });
+
+  it('applyCurveToTransformTargets re-bakes untracked 32-key dense Smoothify runs simultaneously across Position and Scale', async () => {
+    const env = createTempConfigSpies();
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(true);
+
+    const tpf = Math.round(TICKS_PER_SECOND / 30);
+    const makeDenseKeys = (isPoint: boolean) =>
+      Array.from({ length: 32 }, (_, i) => ({
+        ticks: String(tpf * i),
+        offsetRatio: i / 120,
+        relSeconds: i / 30,
+        value: isPoint ? [0.5 + i * 0.005, 0.5] : 100 + i * 2,
+        interp: 0,
+      }));
+
+    let posKeys = makeDenseKeys(true);
+    let scaleKeys = makeDenseKeys(false);
+
+    const buildEffectsState = (): ClipEffectsSelectionState => ({
+      hasSequence: true,
+      clipNodeId: 'clip-smooth-multi',
+      clipName: 'Zoom',
+      trackLabel: 'V2',
+      mediaType: 'video',
+      durationSeconds: 4,
+      fps: 30,
+      ticksPerFrame: tpf,
+      playheadRatio: 0.05,
+      components: [
+        {
+          componentIndex: 1,
+          displayName: 'Transform',
+          matchName: 'AE.ADBE Geometry2',
+          mediaType: 'video',
+          isIntrinsic: false,
+          properties: [
+            {
+              paramIndex: 1,
+              displayName: 'Position',
+              kind: 'point2d',
+              value: [0.58, 0.5],
+              isTimeVarying: true,
+              keyCount: posKeys.length,
+              keyframes: posKeys,
+            },
+            {
+              paramIndex: 3,
+              displayName: 'Scale Height',
+              kind: 'number',
+              value: 132,
+              isTimeVarying: true,
+              keyCount: scaleKeys.length,
+              keyframes: scaleKeys,
+            },
+          ],
+        },
+      ],
+    });
+
+    const applyBakedSpy = vi
+      .spyOn(cepBridge.hostApi, 'applyBakedCurve')
+      .mockImplementation(async (req) => {
+        const updateFn = (keys: typeof posKeys) => {
+          const first = keys[0];
+          const last = keys[keys.length - 1];
+          return [
+            first,
+            ...req.samples.map((s) => ({
+              ticks: String(s.ticks),
+              offsetRatio: Number(s.ticks) / (4 * TICKS_PER_SECOND),
+              relSeconds: Number(s.ticks) / TICKS_PER_SECOND,
+              value: s.value as number | number[],
+              interp: 0,
+            })),
+            last,
+          ];
+        };
+        if (req.paramIndex === 1) {
+          posKeys = updateFn(posKeys);
+        } else if (req.paramIndex === 3) {
+          scaleKeys = updateFn(scaleKeys);
+        }
+        return {
+          ok: true,
+          originalKeys: [
+            { ticks: req.rangeStartTicks, value: req.paramIndex === 1 ? [0.5, 0.5] : 100, interp: 0 },
+            { ticks: req.rangeEndTicks, value: req.paramIndex === 1 ? [0.655, 0.5] : 162, interp: 0 },
+          ],
+          bakedCount: req.samples.length,
+          totalKeys: req.samples.length + 2,
+        };
+      });
+    const getEffectsSpy = vi
+      .spyOn(cepBridge.hostApi, 'getClipEffectsState')
+      .mockImplementation(async () => buildEffectsState());
+    const animSpy = vi
+      .spyOn(cepBridge.hostApi, 'getAnimatedProperties')
+      .mockResolvedValue({
+        hasSequence: true,
+        clipNodeId: 'clip-smooth-multi',
+        clipName: 'Zoom',
+        fps: 30,
+        ticksPerFrame: tpf,
+        properties: [],
+      });
+
+    try {
+      useAlbertStore.setState({
+        clipEffectsState: buildEffectsState(),
+        curveMetaByClip: {},
+      });
+
+      await useAlbertStore.getState().applyCurveToTransformTargets({
+        clipNodeId: 'clip-smooth-multi',
+        componentIndex: 1,
+        targets: [
+          { controlId: 'position', paramIndex: 1, kind: 'point2d', segmentIndex: 0 },
+          { controlId: 'scale', paramIndex: 3, kind: 'number', segmentIndex: 0 },
+        ],
+        curve: CURVE_PRESETS.overshoot.curve,
+        samples: 0,
+      });
+
+      expect(applyBakedSpy).toHaveBeenCalledTimes(2);
+      expect(applyBakedSpy.mock.calls.map(([req]) => req.paramIndex)).toEqual([1, 3]);
+      for (const [req] of applyBakedSpy.mock.calls) {
+        expect(req.rangeStartTicks).toBe('0');
+        expect(req.rangeEndTicks).toBe(String(tpf * 31));
+        expect(req.samples.length).toBeGreaterThanOrEqual(25);
+      }
+
+      const metaMap = useAlbertStore.getState().curveMetaByClip;
+      const segKey = makeCurveSegmentKey('0', String(tpf * 31));
+      expect(metaMap['clip-smooth-multi:1:1']?.segments[segKey]?.curve).toEqual(
+        CURVE_PRESETS.overshoot.curve,
+      );
+      expect(metaMap['clip-smooth-multi:1:3']?.segments[segKey]?.curve).toEqual(
+        CURVE_PRESETS.overshoot.curve,
+      );
+      expect(useAlbertStore.getState().curveStatusReadout).toBe('baked / 2 props');
+    } finally {
+      useAlbertStore.setState({
+        clipEffectsState: null,
+        curveMetaByClip: {},
+        curveStatusReadout: null,
+        errorMessage: null,
+      });
+      cepSpy.mockRestore();
+      applyBakedSpy.mockRestore();
+      getEffectsSpy.mockRestore();
+      animSpy.mockRestore();
+      env.cleanup();
+    }
+  });
+
+  it('preserves adjacent Albert-tracked curve when clearing an isExternalDense Smoothify segment, and cleans dense samples when moving or removing its endpoint', async () => {
+    const env = createTempConfigSpies();
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(true);
+    const tpf = Math.round(TICKS_PER_SECOND / 30);
+
+    // Segment 0: Albert-tracked curve on frames 0..10
+    const albertCurve = CURVE_PRESETS.easeOut.curve;
+    const albertSegKey = makeCurveSegmentKey('0', String(tpf * 10));
+    const albertSamples = bakeCurveSegment({
+      startTicks: 0,
+      endTicks: tpf * 10,
+      startValue: 100,
+      endValue: 130,
+      curve: albertCurve,
+      samples: 8,
+      ticksPerFrame: tpf,
+    }).map((s) => ({
+      ticks: String(s.ticks),
+      offsetRatio: Number(s.ticks) / (4 * TICKS_PER_SECOND),
+      relSeconds: Number(s.ticks) / TICKS_PER_SECOND,
+      value: s.value,
+      interp: 0,
+    }));
+    const metaKey = makeCurveMetaKey('clip-mixed-dense', 1, 3);
+    const existingMeta: CurveSegmentMetaRecord = {
+      key: metaKey,
+      clipNodeId: 'clip-mixed-dense',
+      componentIndex: 1,
+      paramIndex: 3,
+      anchors: [
+        { ticks: '0', value: 100, interp: 0 },
+        { ticks: String(tpf * 10), value: 130, interp: 0 },
+      ],
+      segments: {
+        [albertSegKey]: {
+          startTicks: '0',
+          endTicks: String(tpf * 10),
+          curve: albertCurve,
+          samples: 8,
+          bakedSampleCount: albertSamples.length,
+          startValue: 100,
+          endValue: 130,
+        },
+      },
+      updatedAt: '2026-12-04T00:00:00.000Z',
+    };
+    env.tmpCfg.upsertCurveSegmentMeta(existingMeta);
+
+    // Segment 1 (frames 10..60) is sparse unbaked; Segment 2 (frames 60..71) is untracked Smoothify dense (12 keys)
+    const denseSmoothKeys = Array.from({ length: 12 }, (_, i) => ({
+      ticks: String(tpf * (60 + i)),
+      offsetRatio: (60 + i) / 120,
+      relSeconds: (60 + i) / 30,
+      value: 130 + i * 3,
+      interp: 0,
+    }));
+
+    const mixedState: ClipEffectsSelectionState = {
+      hasSequence: true,
+      clipNodeId: 'clip-mixed-dense',
+      clipName: 'MixedDense.mp4',
+      trackLabel: 'V1',
+      mediaType: 'video',
+      durationSeconds: 4,
+      fps: 30,
+      ticksPerFrame: tpf,
+      playheadRatio: 0.05,
+      components: [
+        {
+          componentIndex: 1,
+          displayName: 'Transform',
+          matchName: 'AE.ADBE Geometry2',
+          mediaType: 'video',
+          isIntrinsic: false,
+          properties: [
+            {
+              paramIndex: 3,
+              displayName: 'Scale Height',
+              kind: 'number',
+              value: 163,
+              isTimeVarying: true,
+              keyCount: 2 + albertSamples.length + denseSmoothKeys.length,
+              keyframes: [
+                { ticks: '0', offsetRatio: 0, relSeconds: 0, value: 100, interp: 0 },
+                ...albertSamples,
+                { ticks: String(tpf * 10), offsetRatio: 10 / 120, relSeconds: 10 / 30, value: 130, interp: 0 },
+                ...denseSmoothKeys,
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const resetSegSpy = vi.spyOn(cepBridge.hostApi, 'resetCurveSegment').mockResolvedValue({
+      ok: true,
+      totalKeys: 4,
+    });
+    const moveKfSpy = vi.spyOn(cepBridge.hostApi, 'moveClipEffectKeyframe').mockResolvedValue({
+      ok: true,
+      ticks: String(tpf * 75),
+      offsetRatio: 0.65,
+    });
+    const removeKfSpy = vi.spyOn(cepBridge.hostApi, 'removeClipEffectKeyframe').mockResolvedValue({
+      ok: true,
+      removedCount: 11,
+      remainingKeys: 2,
+    });
+    const getEffectsSpy = vi.spyOn(cepBridge.hostApi, 'getClipEffectsState').mockResolvedValue(mixedState);
+    const animSpy = vi.spyOn(cepBridge.hostApi, 'getAnimatedProperties').mockResolvedValue({
+      hasSequence: true,
+      clipNodeId: 'clip-mixed-dense',
+      clipName: 'MixedDense.mp4',
+      fps: 30,
+      ticksPerFrame: tpf,
+      properties: [],
+    });
+
+    try {
+      useAlbertStore.setState({
+        clipEffectsState: mixedState,
+        curveMetaByClip: { [metaKey]: existingMeta },
+      });
+
+      // 1. Clearing segmentIndex 2 (Smoothify burst f60..f71 while playhead sits in segment 0) resets ONLY f60..f71 and keeps Albert seg 0!
+      await useAlbertStore.getState().clearAppliedCurvesToEndpoints({
+        clipNodeId: 'clip-mixed-dense',
+        componentIndex: 1,
+        targets: [{ controlId: 'scale', paramIndex: 3, segmentIndex: 2 }],
+      });
+      expect(resetSegSpy).toHaveBeenCalledTimes(1);
+      expect(resetSegSpy.mock.calls[0][0]).toMatchObject({
+        rangeStartTicks: String(tpf * 60),
+        rangeEndTicks: String(tpf * 71),
+      });
+      expect(useAlbertStore.getState().curveMetaByClip[metaKey]?.segments[albertSegKey]).toBeDefined();
+
+      // 2. Moving endpoint keyframe f71 of the Smoothify dense segment clears f60..f71 interior keys via resetCurveSegment first
+      resetSegSpy.mockClear();
+      await useAlbertStore.getState().moveCurvesTransformKeyframe({
+        clipNodeId: 'clip-mixed-dense',
+        componentIndex: 1,
+        paramIndex: 3,
+        kind: 'number',
+        oldTicks: String(tpf * 71),
+        newOffsetRatio: 0.65,
+      });
+      expect(resetSegSpy).toHaveBeenCalledTimes(1);
+      expect(resetSegSpy.mock.calls[0][0]).toMatchObject({
+        rangeStartTicks: String(tpf * 60),
+        rangeEndTicks: String(tpf * 71),
+      });
+      expect(moveKfSpy).toHaveBeenCalledTimes(1);
+
+      // 3. Removing endpoint keyframe f60 of the Smoothify dense segment passes clearRangeStartTicks/clearRangeEndTicks to avoid orphan samples
+      await useAlbertStore.getState().removeCurvesTransformKeyframe({
+        clipNodeId: 'clip-mixed-dense',
+        componentIndex: 1,
+        paramIndex: 3,
+        ticks: String(tpf * 60),
+      });
+      expect(removeKfSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ticks: String(tpf * 60),
+          clearRangeStartTicks: String(tpf * 60),
+          clearRangeEndTicks: String(tpf * 71),
+        }),
+      );
+    } finally {
+      useAlbertStore.setState({
+        clipEffectsState: null,
+        curveMetaByClip: {},
+        curveStatusReadout: null,
+        errorMessage: null,
+      });
+      cepSpy.mockRestore();
+      resetSegSpy.mockRestore();
+      moveKfSpy.mockRestore();
+      removeKfSpy.mockRestore();
+      getEffectsSpy.mockRestore();
+      animSpy.mockRestore();
+      env.cleanup();
     }
   });
 });

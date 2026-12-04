@@ -1,40 +1,14 @@
+import {
+  formatTicksToTimecode,
+  resolveClipTimeFrame,
+  resolveSequenceTicksPerFrame,
+} from './effectsHost';
+
 declare var app: any;
 declare var Time: any;
 
 var TICKS_PER_SEC = 254016000000;
 var KF_INTERP_LINEAR = 0;
-
-function pad2(n: number): string {
-  var s = String(Math.floor(n));
-  return s.length < 2 ? '0' + s : s;
-}
-
-function ticksToTc(ticksNum: number, fps: number): string {
-  var safeFps = fps > 0 ? Math.round(fps) : 30;
-  var totalFrames = Math.max(0, Math.round((ticksNum / TICKS_PER_SEC) * safeFps));
-  var f = totalFrames % safeFps;
-  var totalSec = Math.floor(totalFrames / safeFps);
-  var s = totalSec % 60;
-  var totalMin = Math.floor(totalSec / 60);
-  var m = totalMin % 60;
-  var h = Math.floor(totalMin / 60);
-  return pad2(h) + ':' + pad2(m) + ':' + pad2(s) + ':' + pad2(f);
-}
-
-function resolveSequenceFps(seq: any): { fps: number; ticksPerFrame: number } {
-  var ticksPerFrame = 0;
-  try {
-    var settings = seq.getSettings ? seq.getSettings() : null;
-    if (settings && settings.videoFrameRate && settings.videoFrameRate.ticks) {
-      ticksPerFrame = Number(settings.videoFrameRate.ticks);
-    }
-  } catch (e) {}
-  if (!ticksPerFrame || ticksPerFrame <= 0) {
-    ticksPerFrame = Number(seq.timebase || Math.round(TICKS_PER_SEC / 30));
-  }
-  var fps = ticksPerFrame > 0 ? TICKS_PER_SEC / ticksPerFrame : 30;
-  return { fps: fps, ticksPerFrame: ticksPerFrame };
-}
 
 function curvesColLen(col: any): number {
   if (!col) return 0;
@@ -115,12 +89,32 @@ function getInterpSafe(prop: any, keyTime: any): number {
   return 0;
 }
 
-function setInterpSafe(prop: any, keyTime: any, mode: number): void {
+function setInterpSafe(prop: any, keyTime: any, mode: number, updateUI?: boolean): void {
   try {
     if (prop.setInterpolationTypeAtKey) {
-      prop.setInterpolationTypeAtKey(keyTime, mode, true);
+      prop.setInterpolationTypeAtKey(
+        keyTime,
+        mode,
+        updateUI === undefined ? true : Boolean(updateUI),
+      );
     }
   } catch (e) {}
+}
+
+function removeKeysFastSafe(prop: any, keysToRemove: any[]): void {
+  if (!keysToRemove || keysToRemove.length === 0) return;
+  keysToRemove.sort(function (a, b) {
+    return Number(a.ticks) - Number(b.ticks);
+  });
+  if (keysToRemove.length >= 2 && typeof prop.removeKeyRange === 'function') {
+    try {
+      prop.removeKeyRange(keysToRemove[0], keysToRemove[keysToRemove.length - 1], true);
+      return;
+    } catch (eRange) {}
+  }
+  for (var r = keysToRemove.length - 1; r >= 0; r--) {
+    prop.removeKey(keysToRemove[r]);
+  }
 }
 
 function readKeyValueSafe(prop: any, keyTime: any): { ok: boolean; value: unknown } {
@@ -144,19 +138,21 @@ export function getAnimatedPropertiesAction(): Record<string, unknown> {
     return { hasSequence: false, clipNodeId: null, clipName: null, fps: 30, ticksPerFrame: 8467200000, properties: [] };
   }
 
-  var timing = resolveSequenceFps(seq);
+  var ticksPerFrame = resolveSequenceTicksPerFrame(seq);
+  var fps = ticksPerFrame > 0 ? TICKS_PER_SEC / ticksPerFrame : 30;
   var clip = findClipByIdOrFirst(seq);
   if (!clip || !clip.components) {
     return {
       hasSequence: true,
       clipNodeId: null,
       clipName: null,
-      fps: timing.fps,
-      ticksPerFrame: timing.ticksPerFrame,
+      fps: fps,
+      ticksPerFrame: ticksPerFrame,
       properties: [],
     };
   }
 
+  var clipFrame = resolveClipTimeFrame(seq, clip);
   var propsOut: Record<string, unknown>[] = [];
   for (var c = 0; c < curvesColLen(clip.components); c++) {
     var comp = clip.components[c];
@@ -182,11 +178,12 @@ export function getAnimatedPropertiesAction(): Record<string, unknown> {
           }
           var val = kv.value;
           var tNum = Number(kt.ticks);
+          var relTicks = tNum - clipFrame.srcInTicks;
           keys.push({
             ticks: String(kt.ticks),
             ticksNum: tNum,
-            seconds: Number(kt.seconds),
-            timecode: ticksToTc(tNum, timing.fps),
+            seconds: relTicks / TICKS_PER_SEC,
+            timecode: formatTicksToTimecode(seq, relTicks, false),
             value: normalizeKeyValue(val),
             interp: getInterpSafe(prop, kt),
           });
@@ -225,8 +222,8 @@ export function getAnimatedPropertiesAction(): Record<string, unknown> {
     hasSequence: true,
     clipNodeId: String(clip.nodeId || ''),
     clipName: String(clip.name || ''),
-    fps: timing.fps,
-    ticksPerFrame: timing.ticksPerFrame,
+    fps: fps,
+    ticksPerFrame: ticksPerFrame,
     properties: propsOut,
   };
 }
@@ -257,6 +254,7 @@ export function applyBakedCurveAction(opts: {
   var innerMin = Number(opts.rangeStartTicks) + 100;
   var innerMax = Number(opts.rangeEndTicks) - 100;
 
+  var samples = opts.samples || [];
   var existingKeys = prop.getKeys() || [];
   var originalKeys: Array<{ ticks: string; value: unknown; interp: number }> = [];
   var toRemove: any[] = [];
@@ -277,29 +275,28 @@ export function applyBakedCurveAction(opts: {
       if (kt > innerMin && kt < innerMax) {
         toRemove.push(k);
       } else {
-        setInterpSafe(prop, k, KF_INTERP_LINEAR);
+        setInterpSafe(prop, k, KF_INTERP_LINEAR, samples.length === 0);
       }
     }
   }
 
-  for (var r = toRemove.length - 1; r >= 0; r--) {
-    prop.removeKey(toRemove[r]);
-  }
+  removeKeysFastSafe(prop, toRemove);
 
-  for (var s = 0; s < opts.samples.length; s++) {
-    var sample = opts.samples[s];
+  for (var s = 0; s < samples.length; s++) {
+    var isLast = s === samples.length - 1;
+    var sample = samples[s];
     var tObj = new Time();
     tObj.ticks = String(sample.ticks);
     prop.addKey(tObj);
-    prop.setValueAtKey(tObj, sample.value, true);
-    setInterpSafe(prop, tObj, KF_INTERP_LINEAR);
+    prop.setValueAtKey(tObj, sample.value, isLast);
+    setInterpSafe(prop, tObj, KF_INTERP_LINEAR, isLast);
   }
 
   var afterKeys = prop.getKeys() || [];
   return {
     ok: true,
     originalKeys: originalKeys,
-    bakedCount: opts.samples.length,
+    bakedCount: samples.length,
     totalKeys: afterKeys.length,
   };
 }
@@ -324,21 +321,26 @@ export function resetCurveSegmentAction(opts: {
   var minT = Number(opts.rangeStartTicks) - 100;
   var maxT = Number(opts.rangeEndTicks) + 100;
   var current = prop.getKeys() || [];
+  var toRemove: any[] = [];
 
-  for (var i = current.length - 1; i >= 0; i--) {
+  for (var i = 0; i < current.length; i++) {
     var kt = Number(current[i].ticks);
     if (kt >= minT && kt <= maxT) {
-      prop.removeKey(current[i]);
+      toRemove.push(current[i]);
     }
   }
 
-  for (var j = 0; j < opts.originalKeys.length; j++) {
-    var orig = opts.originalKeys[j];
+  removeKeysFastSafe(prop, toRemove);
+
+  var origKeys = opts.originalKeys || [];
+  for (var j = 0; j < origKeys.length; j++) {
+    var isLast = j === origKeys.length - 1;
+    var orig = origKeys[j];
     var tObj = new Time();
     tObj.ticks = String(orig.ticks);
     prop.addKey(tObj);
-    prop.setValueAtKey(tObj, orig.value, true);
-    setInterpSafe(prop, tObj, orig.interp);
+    prop.setValueAtKey(tObj, orig.value, isLast);
+    setInterpSafe(prop, tObj, orig.interp, isLast);
   }
 
   var afterKeys = prop.getKeys() || [];

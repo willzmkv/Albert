@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { FolderPlus, Trash2, X } from 'lucide-react';
+import { EXPECTED_HOST_VERSION } from '../cepBridge';
 import { useAlbertStore } from '../state/useAlbertStore';
 
 export const SettingsModal: React.FC = () => {
@@ -10,6 +11,10 @@ export const SettingsModal: React.FC = () => {
   const addFolder = useAlbertStore((s) => s.addFolder);
   const addFolderPath = useAlbertStore((s) => s.addFolderPath);
   const removeFolder = useAlbertStore((s) => s.removeFolder);
+  const inPremiere = useAlbertStore((s) => s.inPremiere);
+  const hostVersion = useAlbertStore((s) => s.hostVersion);
+  const hostJsxStamp = useAlbertStore((s) => s.hostJsxStamp);
+  const hostInitError = useAlbertStore((s) => s.hostInitError);
 
   const [manualFolderPath, setManualFolderPath] = useState('');
 
@@ -130,6 +135,25 @@ export const SettingsModal: React.FC = () => {
               placeholder="Ex.: C:\ffmpeg\bin\ffmpeg.exe"
               onChange={(e) => updateConfig({ ffmpegPath: e.target.value })}
             />
+          </div>
+
+          <div
+            style={{
+              fontSize: 10,
+              color: hostInitError ? '#f28b82' : '#8b8b95',
+              borderTop: '1px solid rgba(255,255,255,0.08)',
+              paddingTop: 8,
+              display: 'flex',
+              flexWrap: 'wrap',
+              justifyContent: 'space-between',
+              gap: 6,
+            }}
+          >
+            <span>
+              Host JSX: {hostVersion ?? (inPremiere ? 'não inicializado' : 'standalone')} (esp.{' '}
+              {EXPECTED_HOST_VERSION})
+            </span>
+            {hostJsxStamp && <span>stamp: {hostJsxStamp}</span>}
           </div>
         </div>
       </div>

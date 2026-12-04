@@ -5,6 +5,9 @@ import {
   isIgnoredDirName,
   isValidMediaExtension,
   MogrtControlType,
+  type ClipEffectsSelectionState,
+  type CurveSegmentMetaRecord,
+  type SavedCurvePreset,
 } from '../src/shared/types';
 
 describe('shared/types', () => {
@@ -67,5 +70,54 @@ describe('shared/types', () => {
     expect(sapphireFolder.children.find((c) => c.name === 'S_Lighting')?.entries[0].name).toBe(
       'S_Glow',
     );
+  });
+
+  it('supports extended ClipEffectsSelectionState and curve persistence types', () => {
+    const selection: ClipEffectsSelectionState = {
+      hasSequence: true,
+      clipNodeId: 'clip-1',
+      clipName: 'Intro.mp4',
+      trackLabel: 'V1',
+      mediaType: 'video',
+      durationSeconds: 4,
+      fps: 30,
+      playheadRatio: 0.5,
+      playheadSequenceTimecode: '00:00:02:00',
+      sequenceWidth: 1920,
+      sequenceHeight: 1080,
+      components: [],
+    };
+    const preset: SavedCurvePreset = {
+      id: 'cp-1',
+      name: 'Fast Pop',
+      curve: [0.22, 1, 0.36, 1],
+      createdAt: '2026-12-04T00:00:00.000Z',
+    };
+    const meta: CurveSegmentMetaRecord = {
+      key: 'clip-1:1:3',
+      clipNodeId: 'clip-1',
+      componentIndex: 1,
+      paramIndex: 3,
+      anchors: [
+        { ticks: '0', value: 100, interp: 0 },
+        { ticks: '254016000000', value: 150, interp: 0 },
+      ],
+      segments: {
+        '0:254016000000': {
+          startTicks: '0',
+          endTicks: '254016000000',
+          curve: [0.42, 0, 0.58, 1],
+          samples: 24,
+          startValue: 100,
+          endValue: 150,
+        },
+      },
+      updatedAt: '2026-12-04T00:00:00.000Z',
+    };
+
+    expect(selection.trackLabel).toBe('V1');
+    expect(selection.playheadSequenceTimecode).toBe('00:00:02:00');
+    expect(preset.curve).toEqual([0.22, 1, 0.36, 1]);
+    expect(meta.anchors).toHaveLength(2);
   });
 });

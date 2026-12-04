@@ -9,13 +9,29 @@ export interface CurvePreset {
 }
 
 export const CURVE_PRESETS: Record<string, CurvePreset> = {
-  easeInOut: { id: 'easeInOut', label: 'Ease In/Out', curve: [0.42, 0, 0.58, 1] },
-  easeOut: { id: 'easeOut', label: 'Ease Out', curve: [0, 0, 0.58, 1] },
-  easeIn: { id: 'easeIn', label: 'Ease In', curve: [0.42, 0, 1, 1] },
+  easeInOut: { id: 'easeInOut', label: 'Ease', curve: [0.42, 0, 0.58, 1] },
+  easeOut: { id: 'easeOut', label: 'Out', curve: [0, 0, 0.58, 1] },
+  easeIn: { id: 'easeIn', label: 'In', curve: [0.42, 0, 1, 1] },
   smooth: { id: 'smooth', label: 'Smooth', curve: [0.33, 0, 0.1, 1] },
   snappy: { id: 'snappy', label: 'Snappy', curve: [0.22, 1, 0.36, 1] },
   overshoot: { id: 'overshoot', label: 'Overshoot', curve: [0.34, 1.56, 0.64, 1] },
 };
+
+export const CURVE_BUILTIN_PRESETS: CurvePreset[] = [
+  CURVE_PRESETS.easeInOut,
+  CURVE_PRESETS.easeOut,
+  CURVE_PRESETS.easeIn,
+  CURVE_PRESETS.snappy,
+  CURVE_PRESETS.overshoot,
+];
+
+export function isValidCurveTuple(value: unknown): value is CurveTuple {
+  return (
+    Array.isArray(value) &&
+    value.length === 4 &&
+    value.every((n) => typeof n === 'number' && Number.isFinite(n))
+  );
+}
 
 export const TICKS_PER_SECOND = 254016000000;
 
@@ -70,11 +86,10 @@ export function bakeCurveSegment(opts: {
   startValue: unknown;
   endValue: unknown;
   curve: CurveTuple;
-  samples: number;
+  samples?: number;
   ticksPerFrame: number;
 }): BakedSample[] {
   const { startTicks, endTicks, startValue, endValue, curve, ticksPerFrame } = opts;
-  const n = Math.max(2, Math.min(60, Math.round(opts.samples)));
   const span = endTicks - startTicks;
   if (span <= 0) return [];
 
@@ -83,6 +98,35 @@ export function bakeCurveSegment(opts: {
 
   const seenTicks = new Set<number>();
   const out: BakedSample[] = [];
+
+  // Auto Frame-by-Frame mode (Smoothify FPSMath): samples === 0 or undefined
+  if (
+    opts.samples === undefined ||
+    !Number.isFinite(opts.samples) ||
+    opts.samples <= 0
+  ) {
+    const safeTpf =
+      typeof ticksPerFrame === 'number' && Number.isFinite(ticksPerFrame) && ticksPerFrame > 0
+        ? ticksPerFrame
+        : TICKS_PER_SECOND / 30;
+    const frameCount = Math.min(3600, Math.max(1, Math.round(span / safeTpf)));
+    for (let i = 1; i < frameCount; i++) {
+      const u = i / frameCount;
+      const ticks = Math.round(startTicks + span * u);
+      if (ticks <= startTicks || ticks >= endTicks) continue;
+      if (seenTicks.has(ticks)) continue;
+      seenTicks.add(ticks);
+
+      const e = evaluate(u);
+      out.push({
+        ticks,
+        value: interpolateValue(startValue, endValue, e),
+      });
+    }
+    return out;
+  }
+
+  const n = Math.max(2, Math.min(120, Math.round(opts.samples)));
 
   for (let i = 1; i < n; i++) {
     const rawTicks = startTicks + span * (i / n);
@@ -107,7 +151,7 @@ export function bakePropertySegments(opts: {
   keys: Array<{ ticks: number; value: unknown }>;
   segmentIndex: number | null; // null => All segments
   curve: CurveTuple;
-  samples: number;
+  samples?: number;
   ticksPerFrame: number;
 }): BakedSample[] {
   const sorted = opts.keys.slice().sort((a, b) => a.ticks - b.ticks);

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import { EXPECTED_HOST_VERSION, hostApi } from '../src/client/cepBridge';
 
 function createMockPremiereEnv() {
   const TICKS_PER_SEC = 254016000000;
@@ -30,6 +31,7 @@ function createMockPremiereEnv() {
   let colorArr: [number, number, number, number] = [255, 255, 0, 0];
   let durVal = 3;
 
+  const scaleKeys = new Map<string, number>([['0', 50]]);
   const mockClip = {
     nodeId: 'clip-1',
     name: 'Hero Title',
@@ -47,10 +49,28 @@ function createMockPremiereEnv() {
       0: {
         matchName: 'AE.ADBE Motion',
         properties: {
+          numItems: 2,
+          0: {
+            displayName: 'Position',
+            getValue: () => [0.5, 0.5],
+          },
           1: {
+            displayName: 'Scale',
             getValue: () => scaleValue,
             setValue: (v: number) => {
               scaleValue = v;
+            },
+            isTimeVarying: () => true,
+            getKeys: () => [...scaleKeys.keys()].map((ticks) => ({ ticks })),
+            getValueAtKey: (t: { ticks: string }) => scaleKeys.get(t.ticks),
+            addKey: (t: { ticks: string }) => {
+              scaleKeys.set(t.ticks, scaleValue);
+            },
+            removeKey: (t: { ticks: string }) => {
+              scaleKeys.delete(t.ticks);
+            },
+            setValueAtKey: (t: { ticks: string }, v: number) => {
+              scaleKeys.set(t.ticks, v);
             },
           },
         },
@@ -96,6 +116,7 @@ function createMockPremiereEnv() {
   const insertedCalls: Array<{ path: string; ticks: string; v: number; a: number }> = [];
   const addedTracks: Array<{ v: number; a: number }> = [];
   let undoCount = 0;
+  let playerPositionTicks = String(10 * TICKS_PER_SEC);
 
   const activeSequence = {
     sequenceID: 'seq-1',
@@ -103,7 +124,13 @@ function createMockPremiereEnv() {
     frameSizeHorizontal: 1920,
     frameSizeVertical: 1080,
     timebase: String(Math.round(TICKS_PER_SEC / 30)),
-    getPlayerPosition: () => makeTime(10),
+    getPlayerPosition: () => ({
+      seconds: Number(playerPositionTicks) / TICKS_PER_SEC,
+      ticks: playerPositionTicks,
+    }),
+    setPlayerPosition: (ticksStr: string) => {
+      playerPositionTicks = ticksStr;
+    },
     getSelection: () => [mockClip],
     setSelection: () => {},
     videoTracks: {
@@ -201,6 +228,8 @@ function createMockPremiereEnv() {
     insertedCalls,
     addedTracks,
     getScale: () => scaleValue,
+    getScaleKeys: () => scaleKeys,
+    getPlayerPositionTicks: () => playerPositionTicks,
     getTextJson: () => JSON.parse(textJson),
     getColorArr: () => colorArr,
     getClipEndSec: () => mockClip.end.seconds,
@@ -265,5 +294,142 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
     // Playhead is at 10s, cutOffset 1s -> 9s, overlaps mockClip [10..13] on V0 -> adds V1 (index 1)
     expect(env.insertedCalls[0].v).toBe(1);
     expect(env.getScale()).toBe(100);
+  });
+
+  it('exposes setClipPlayheadRatio and moveClipEffectKeyframe via $.albert', () => {
+    const env = createMockPremiereEnv();
+    expect(typeof env.albert.setClipPlayheadRatio).toBe('function');
+    expect(typeof env.albert.moveClipEffectKeyframe).toBe('function');
+
+    const phRes = JSON.parse(
+      env.albert.setClipPlayheadRatio(JSON.stringify({ clipNodeId: 'clip-1', ratio: 0.5 })),
+    );
+    expect(phRes.result.ok).toBe(true);
+    expect(phRes.result.playheadRatio).toBeCloseTo(0.5, 4);
+    expect(env.getPlayerPositionTicks()).toBe(String(Math.round(11.5 * 254016000000)));
+
+    const kfRes = JSON.parse(
+      env.albert.moveClipEffectKeyframe(
+        JSON.stringify({
+          clipNodeId: 'clip-1',
+          componentIndex: 0,
+          paramIndex: 1,
+          kind: 'number',
+          oldTicks: '0',
+          newOffsetRatio: 0.5,
+          newValue: 85,
+        }),
+      ),
+    );
+    expect(kfRes.result.ok).toBe(true);
+    expect(env.getScaleKeys().has('0')).toBe(false);
+    expect(env.getScaleKeys().get(kfRes.result.ticks)).toBe(85);
+  });
+
+  it('bumps hostVersion to 2026-12-03-v21 and exposes ensureTransformEffect + removeClipEffectKeyframe via $.albert and hostApi', async () => {
+    const env = createMockPremiereEnv();
+    const initRes = JSON.parse(env.albert.initialize()).result;
+    expect(EXPECTED_HOST_VERSION).toBe('2026-12-03-v21');
+    expect(initRes.hostVersion).toBe(EXPECTED_HOST_VERSION);
+    expect(typeof env.albert.ensureTransformEffect).toBe('function');
+    expect(typeof env.albert.removeClipEffectKeyframe).toBe('function');
+
+    // Verify removeClipEffectKeyframe works via $.albert
+    const rmRes = JSON.parse(
+      env.albert.removeClipEffectKeyframe(
+        JSON.stringify({
+          clipNodeId: 'clip-1',
+          componentIndex: 0,
+          paramIndex: 1,
+          ticks: '0',
+        }),
+      ),
+    ).result;
+    expect(rmRes).toEqual({ ok: true, removedCount: 1, remainingKeys: 0 });
+    expect(env.getScaleKeys().size).toBe(0);
+
+    // Verify hostApi typed wrappers forward ensureTransformEffect & removeClipEffectKeyframe through __adobe_cep__
+    const g = globalThis as unknown as {
+      __adobe_cep__?: {
+        evalScript: (script: string, cb: (result: string) => void) => void;
+      };
+    };
+    const prevCep = g.__adobe_cep__;
+    const calledScripts: string[] = [];
+    g.__adobe_cep__ = {
+      evalScript: (script: string, cb: (result: string) => void) => {
+        calledScripts.push(script);
+        if (script.includes('$.albert.initialize')) {
+          cb(JSON.stringify({ result: { ok: true, hostVersion: EXPECTED_HOST_VERSION, jsxStamp: '' } }));
+          return;
+        }
+        if (script.includes('$.albert.ensureTransformEffect')) {
+          cb(
+            JSON.stringify({
+              result: {
+                ok: true,
+                created: true,
+                clipNodeId: 'clip-1',
+                componentIndex: 2,
+                transformIndices: [2],
+              },
+            }),
+          );
+          return;
+        }
+        if (script.includes('$.albert.removeClipEffectKeyframe')) {
+          cb(JSON.stringify({ result: { ok: true, removedCount: 2, remainingKeys: 1 } }));
+          return;
+        }
+        cb(JSON.stringify({ result: {} }));
+      },
+    };
+
+    try {
+      const api = hostApi as unknown as {
+        ensureTransformEffect: (payload?: {
+          clipNodeId?: string;
+          forceNew?: boolean;
+          preferredComponentIndex?: number;
+        }) => Promise<{
+          ok: boolean;
+          created: boolean;
+          clipNodeId: string | null;
+          componentIndex: number;
+          transformIndices: number[];
+        }>;
+        removeClipEffectKeyframe: (payload: {
+          clipNodeId?: string;
+          componentIndex: number;
+          paramIndex: number;
+          ticks: string;
+          clearRangeStartTicks?: string;
+          clearRangeEndTicks?: string;
+        }) => Promise<{ ok: boolean; removedCount: number; remainingKeys: number }>;
+      };
+
+      const ensureRes = await api.ensureTransformEffect({ clipNodeId: 'clip-1', forceNew: false });
+      expect(ensureRes).toEqual({
+        ok: true,
+        created: true,
+        clipNodeId: 'clip-1',
+        componentIndex: 2,
+        transformIndices: [2],
+      });
+
+      const removeRes = await api.removeClipEffectKeyframe({
+        clipNodeId: 'clip-1',
+        componentIndex: 2,
+        paramIndex: 3,
+        ticks: '0',
+        clearRangeStartTicks: '0',
+        clearRangeEndTicks: '254016000000',
+      });
+      expect(removeRes).toEqual({ ok: true, removedCount: 2, remainingKeys: 1 });
+      expect(calledScripts.some((s) => s.includes('$.albert.ensureTransformEffect'))).toBe(true);
+      expect(calledScripts.some((s) => s.includes('$.albert.removeClipEffectKeyframe'))).toBe(true);
+    } finally {
+      g.__adobe_cep__ = prevCep;
+    }
   });
 });

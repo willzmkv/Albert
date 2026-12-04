@@ -1,150 +1,1147 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as d3 from 'd3';
-import { HelpCircle, RefreshCw, RotateCcw, Sparkles, X } from 'lucide-react';
 import {
+  ArrowLeftRight,
+  ChevronDown,
+  ChevronRight,
+  Columns2,
+  GripVertical,
+  Plus,
+  Redo2,
+  RefreshCw,
+  RotateCcw,
+  Rows2,
+  SlidersHorizontal,
+  Sparkles,
+  Timer,
+  Trash2,
+  Undo2,
+  X,
+} from 'lucide-react';
+import {
+  CURVE_BUILTIN_PRESETS,
   CURVE_PRESETS,
   clampX,
   createCurveEvaluator,
   type CurveTuple,
 } from '../../shared/curvesMath';
-import { useAlbertStore } from '../state/useAlbertStore';
+import {
+  normalizedPointToPixels,
+  valuesMatch,
+  type TransformControlId,
+} from '../../shared/curvesTransform';
+import { isRunningInCep } from '../cepBridge';
+import { resolveTargetTransformComponent, useAlbertStore } from '../state/useAlbertStore';
+import {
+  buildMiniCurveSvgPath,
+  buildNormalizedPositionFromAxisEdit,
+  buildTransformControlRows,
+  canEraseControlCurve,
+  clamp01,
+  clampBezierY,
+  clampInspectorRatio,
+  clampSplitRatio,
+  computeAdaptiveCanvasSize,
+  computeMarqueeSelectedAnchors,
+  curvesMatch,
+  DEFAULT_CURVES_LAYOUT_PREFS,
+  formatOpacityDisplay,
+  formatPositionPixels,
+  formatRotationDisplay,
+  formatScaleDisplay,
+  generateRulerTicks,
+  getTimelineWindowZoom,
+  MINI_CURVE_VIEWBOX,
+  normalizeCurvesLayoutPrefs,
+  panTimelineWindow,
+  panTimelineWindowToCenter,
+  parseOpacityInput,
+  parsePositionAxisInput,
+  parseRotationInput,
+  parseScaleInput,
+  resizeTimelineWindowEnd,
+  resizeTimelineWindowStart,
+  resolveDefaultControlId,
+  resolveDefaultSegmentIndex,
+  resolveHeaderTimecode,
+  resolvePillDisplayState,
+  resolvePillEditOutcome,
+  resolveRowKeyframeNavigation,
+  resolveSelectedTargetControls,
+  revealRatioInTimelineWindow,
+  type CurvesLayoutPrefs,
+  type CurvesPaneId,
+  type MarqueeLaneGeometry,
+  type MarqueeSelectionRect,
+  type PendingPillState,
+  type ReconciledTransformControlRow,
+  type ReconciledTransformKeyPoint,
+  type TimelineViewportWindow,
+} from './curvesTimelineHelpers';
 
-function clampY(y: number): number {
-  return Math.max(-1.5, Math.min(2.2, Number.isFinite(y) ? y : 0));
+export interface CurvesPanelProps {
+  initialMotionMenuOpen?: boolean;
+  initialCoordsOpen?: boolean;
+  initialAddingPreset?: boolean;
 }
 
-function formatNum(n: number): string {
+const DEFAULT_EASE_CURVE: CurveTuple = [...CURVE_PRESETS.easeInOut.curve] as CurveTuple;
+
+const blockHtml5DragProps = {
+  draggable: false as const,
+  onDragStart: (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+  },
+};
+
+function formatCoordInput(n: number): string {
   return Number.isFinite(n) ? n.toFixed(2) : '0.00';
 }
 
-function tuplesMatch(a: CurveTuple, b: CurveTuple): boolean {
-  return (
-    Math.abs(a[0] - b[0]) < 0.005 &&
-    Math.abs(a[1] - b[1]) < 0.005 &&
-    Math.abs(a[2] - b[2]) < 0.005 &&
-    Math.abs(a[3] - b[3]) < 0.005
-  );
+function capturePointerSafe(el: Element | null, pointerId: number): void {
+  if (!el) return;
+  try {
+    (el as HTMLElement).setPointerCapture?.(pointerId);
+  } catch {
+    // Ignore synthetic or non-capturable pointer events
+  }
 }
 
-export const CurvesPanel: React.FC = () => {
-  const animatedPropsState = useAlbertStore((s) => s.animatedPropsState);
-  const curveBackups = useAlbertStore((s) => s.curveBackups);
+function releasePointerSafe(el: Element | null, pointerId: number): void {
+  if (!el) return;
+  try {
+    const htmlEl = el as HTMLElement;
+    if (htmlEl.hasPointerCapture?.(pointerId)) {
+      htmlEl.releasePointerCapture?.(pointerId);
+    }
+  } catch {
+    // Ignore
+  }
+}
+
+interface BufferedCoordInputProps {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  onCommit: (nextVal: number) => void;
+}
+
+const BufferedCoordInput: React.FC<BufferedCoordInputProps> = ({
+  label,
+  value,
+  min,
+  max,
+  onCommit,
+}) => {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const isEditingRef = useRef<boolean>(false);
+  const ignoreNextBlurRef = useRef<boolean>(false);
+  const draftTextRef = useRef<string>('');
+  const [editing, setEditing] = useState<boolean>(false);
+  const [draftText, setDraftText] = useState<string>('');
+
+  const parseCoord = (raw: string): number | null => {
+    const cleaned = raw.trim().replace(',', '.');
+    if (!cleaned || cleaned === '-' || cleaned === '.' || cleaned === '-.') return null;
+    const num = Number(cleaned);
+    return Number.isFinite(num) ? num : null;
+  };
+
+  const finishEdit = (action: 'commit' | 'cancel' | 'blur') => {
+    if (action === 'blur' && ignoreNextBlurRef.current) {
+      ignoreNextBlurRef.current = false;
+      return;
+    }
+    if (!isEditingRef.current) return;
+
+    const decision = resolvePillEditOutcome({
+      action,
+      isEditing: isEditingRef.current,
+      ignoreBlur: ignoreNextBlurRef.current,
+      hasActiveInteraction: false,
+      draftText: draftTextRef.current,
+      parseEdit: parseCoord,
+      min,
+      max,
+    });
+
+    isEditingRef.current = decision.nextEditing;
+    if (decision.shouldCommitValue && decision.committedValue !== null) {
+      onCommit(decision.committedValue);
+    }
+    setEditing(false);
+
+    if (action !== 'blur') {
+      ignoreNextBlurRef.current = true;
+      inputRef.current?.blur();
+      ignoreNextBlurRef.current = false;
+    }
+  };
+
+  return (
+    <label className="curves-coord-field">
+      <span className="curves-coord-tag">{label}</span>
+      <input
+        ref={inputRef}
+        type="text"
+        inputMode="decimal"
+        className="curves-coord-input"
+        value={editing ? draftText : formatCoordInput(value)}
+        onFocus={(e) => {
+          if (isEditingRef.current) return;
+          const initial = formatCoordInput(value);
+          isEditingRef.current = true;
+          ignoreNextBlurRef.current = false;
+          draftTextRef.current = initial;
+          setDraftText(initial);
+          setEditing(true);
+          e.currentTarget.select?.();
+        }}
+        onChange={(e) => {
+          if (!isEditingRef.current) return;
+          draftTextRef.current = e.target.value;
+          setDraftText(e.target.value);
+        }}
+        onBlur={() => finishEdit('blur')}
+        onKeyDown={(e) => {
+          if (!isEditingRef.current) return;
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            finishEdit('commit');
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            finishEdit('cancel');
+          }
+        }}
+        {...blockHtml5DragProps}
+      />
+    </label>
+  );
+};
+
+interface PresetCurveCardProps {
+  label: string;
+  curve: CurveTuple;
+  active: boolean;
+  onSelect: () => void;
+  onDelete?: () => void;
+}
+
+const PresetCurveCard: React.FC<PresetCurveCardProps> = ({
+  label,
+  curve,
+  active,
+  onSelect,
+  onDelete,
+}) => {
+  const buttonEl = (
+    <button
+      type="button"
+      className={`curves-preset-card ${active ? 'active' : ''}`}
+      title={`${label} (${curve.join(', ')})`}
+      onClick={onSelect}
+    >
+      <svg
+        viewBox={`0 0 ${MINI_CURVE_VIEWBOX.width} ${MINI_CURVE_VIEWBOX.height}`}
+        className="curves-preset-mini-svg"
+        aria-hidden="true"
+      >
+        <line
+          x1={MINI_CURVE_VIEWBOX.padX}
+          y1={MINI_CURVE_VIEWBOX.height - MINI_CURVE_VIEWBOX.padY}
+          x2={MINI_CURVE_VIEWBOX.width - MINI_CURVE_VIEWBOX.padX}
+          y2={MINI_CURVE_VIEWBOX.padY}
+          stroke="rgba(255,255,255,0.12)"
+          strokeWidth={1}
+          strokeDasharray="2 2"
+        />
+        <path
+          d={buildMiniCurveSvgPath(curve)}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={1.8}
+          strokeLinecap="round"
+        />
+      </svg>
+      <span className="curves-preset-name">{label}</span>
+    </button>
+  );
+
+  if (!onDelete) return buttonEl;
+
+  return (
+    <div className="curves-preset-custom-wrap">
+      {buttonEl}
+      <button
+        type="button"
+        className="curves-preset-delete-btn"
+        title={`Excluir preset "${label}"`}
+        aria-label={`Excluir preset ${label}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onDelete();
+        }}
+      >
+        <X size={10} />
+      </button>
+    </div>
+  );
+};
+
+interface ScrubbablePillInputProps {
+  numericValue: number;
+  displayValue: string;
+  scopeKey: string;
+  resetToken: number;
+  hasError?: boolean;
+  className?: string;
+  title?: string;
+  ariaLabel?: string;
+  min?: number;
+  max?: number;
+  stepPerPx: number;
+  disabled?: boolean;
+  formatRawEdit?: (val: number) => string;
+  formatDisplay?: (val: number) => string;
+  parseEdit: (raw: string) => number | null;
+  onChangeValue: (next: number) => Promise<void> | void;
+  onBeginInteraction: () => void;
+  onEndInteraction: () => void;
+}
+
+const ScrubbablePillInput: React.FC<ScrubbablePillInputProps> = ({
+  numericValue,
+  displayValue,
+  scopeKey,
+  resetToken,
+  hasError = false,
+  className,
+  title,
+  ariaLabel,
+  min,
+  max,
+  stepPerPx,
+  disabled = false,
+  formatRawEdit,
+  formatDisplay,
+  parseEdit,
+  onChangeValue,
+  onBeginInteraction,
+  onEndInteraction,
+}) => {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const cleanupDragRef = useRef<(() => void) | null>(null);
+  const focusInteractionRef = useRef<boolean>(false);
+  const isEditingRef = useRef<boolean>(false);
+  const ignoreNextBlurRef = useRef<boolean>(false);
+  const draftTextRef = useRef<string>('');
+  const displayValueRef = useRef<string>(displayValue);
+  displayValueRef.current = displayValue;
+  const pendingEpochRef = useRef<number>(0);
+  const failedEpochRef = useRef<number>(0);
+
+  const [editing, setEditing] = useState<boolean>(false);
+  const [draftText, setDraftText] = useState<string>('');
+  const [scrubbing, setScrubbing] = useState<boolean>(false);
+  const [scrubValue, setScrubValue] = useState<number | null>(null);
+  const [pendingState, setPendingState] = useState<PendingPillState | null>(null);
+
+  useEffect(
+    () => () => {
+      cleanupDragRef.current?.();
+      isEditingRef.current = false;
+      ignoreNextBlurRef.current = false;
+      if (focusInteractionRef.current) {
+        focusInteractionRef.current = false;
+        onEndInteraction();
+      }
+    },
+    [onEndInteraction],
+  );
+
+  useEffect(() => {
+    pendingEpochRef.current += 1;
+    cleanupDragRef.current?.();
+    isEditingRef.current = false;
+    ignoreNextBlurRef.current = false;
+    draftTextRef.current = '';
+    setEditing(false);
+    setDraftText('');
+    setScrubbing(false);
+    setScrubValue(null);
+    setPendingState(null);
+    if (focusInteractionRef.current) {
+      focusInteractionRef.current = false;
+      onEndInteraction();
+    }
+  }, [scopeKey, onEndInteraction]);
+
+  useEffect(() => {
+    pendingEpochRef.current += 1;
+    setPendingState(null);
+  }, [resetToken]);
+
+  useEffect(() => {
+    if (editing && inputRef.current) {
+      inputRef.current.focus();
+      inputRef.current.select();
+    }
+  }, [editing]);
+
+  useEffect(() => {
+    if (!pendingState) return;
+    if (
+      hasError ||
+      pendingState.scopeKey !== scopeKey ||
+      pendingState.resetToken !== resetToken ||
+      pendingState.baseDisplay !== displayValue
+    ) {
+      setPendingState(null);
+      return;
+    }
+    const timer = window.setTimeout(() => setPendingState(null), 1500);
+    return () => window.clearTimeout(timer);
+  }, [pendingState, displayValue, scopeKey, resetToken, hasError]);
+
+  const resolvedDisplay = resolvePillDisplayState({
+    editing,
+    draftText,
+    scrubbing,
+    scrubValue,
+    pendingState,
+    numericValue,
+    displayValue,
+    scopeKey,
+    resetToken,
+    hasError,
+    formatRawEdit,
+  });
+
+  const formatSettledDisplay = (val: number): string => {
+    if (formatDisplay) return formatDisplay(val);
+    if (formatRawEdit) return formatRawEdit(val);
+    return String(val);
+  };
+
+  const dispatchPillChange = (nextVal: number, applyPendingOnDispatch: boolean): number => {
+    const epoch = ++pendingEpochRef.current;
+    if (applyPendingOnDispatch) {
+      const formatted = formatSettledDisplay(nextVal);
+      const currentBaseDisplay = displayValueRef.current;
+      if (formatted !== currentBaseDisplay) {
+        setPendingState({
+          value: nextVal,
+          formatted,
+          baseDisplay: currentBaseDisplay,
+          scopeKey,
+          resetToken,
+          epoch,
+        });
+      } else {
+        setPendingState(null);
+      }
+    }
+    void Promise.resolve(onChangeValue(nextVal))
+      .then(() => {
+        if (
+          pendingEpochRef.current === epoch &&
+          useAlbertStore.getState().errorMessage
+        ) {
+          failedEpochRef.current = epoch;
+          setPendingState((prev) => (prev && prev.epoch === epoch ? null : prev));
+        }
+      })
+      .catch(() => {
+        failedEpochRef.current = epoch;
+        if (pendingEpochRef.current === epoch) {
+          setPendingState((prev) => (prev && prev.epoch === epoch ? null : prev));
+        }
+      });
+    return epoch;
+  };
+
+  const clampVal = (v: number): number => {
+    let out = v;
+    if (typeof min === 'number' && Number.isFinite(min)) out = Math.max(min, out);
+    if (typeof max === 'number' && Number.isFinite(max)) out = Math.min(max, out);
+    return out;
+  };
+
+  const enterEditMode = () => {
+    if (disabled || isEditingRef.current) return;
+    const baseNum = resolvedDisplay.effectiveNumeric;
+    const raw = formatRawEdit ? formatRawEdit(baseNum) : String(Math.round(baseNum * 100) / 100);
+    isEditingRef.current = true;
+    ignoreNextBlurRef.current = false;
+    draftTextRef.current = raw;
+    setDraftText(raw);
+    setEditing(true);
+    if (!focusInteractionRef.current) {
+      focusInteractionRef.current = true;
+      onBeginInteraction();
+    }
+  };
+
+  const finishEdit = (action: 'commit' | 'cancel' | 'blur') => {
+    if (action === 'blur' && ignoreNextBlurRef.current) {
+      ignoreNextBlurRef.current = false;
+      return;
+    }
+
+    const decision = resolvePillEditOutcome({
+      action,
+      isEditing: isEditingRef.current,
+      ignoreBlur: ignoreNextBlurRef.current,
+      hasActiveInteraction: focusInteractionRef.current,
+      draftText: draftTextRef.current,
+      parseEdit,
+      min,
+      max,
+    });
+
+    if (!isEditingRef.current) return;
+
+    isEditingRef.current = decision.nextEditing;
+    if (decision.shouldCommitValue && decision.committedValue !== null) {
+      dispatchPillChange(decision.committedValue, true);
+    }
+    setEditing(false);
+    if (decision.shouldEndInteraction) {
+      focusInteractionRef.current = false;
+      onEndInteraction();
+    }
+
+    if (action !== 'blur') {
+      ignoreNextBlurRef.current = true;
+      inputRef.current?.blur();
+      ignoreNextBlurRef.current = false;
+    }
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLInputElement>) => {
+    if (disabled || isEditingRef.current || e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    cleanupDragRef.current?.();
+
+    const targetEl = e.currentTarget;
+    const pointerId = e.pointerId;
+    capturePointerSafe(targetEl, pointerId);
+
+    const startX = e.clientX;
+    const baseVal = resolvedDisplay.effectiveNumeric;
+    let didDrag = false;
+    let latestVal = baseVal;
+    let lastScrubEpoch = 0;
+
+    onBeginInteraction();
+
+    let finished = false;
+    const cleanup = () => {
+      if (finished) return;
+      finished = true;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      releasePointerSafe(targetEl, pointerId);
+      if (cleanupDragRef.current === cleanup) cleanupDragRef.current = null;
+      setScrubbing(false);
+      setScrubValue(null);
+      onEndInteraction();
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      if (!didDrag && Math.abs(dx) > 3) {
+        didDrag = true;
+        setScrubbing(true);
+      }
+      if (!didDrag) return;
+      const mult = ev.shiftKey ? 0.25 : 1;
+      const rawNext = baseVal + dx * stepPerPx * mult;
+      latestVal = clampVal(stepPerPx >= 1 ? Math.round(rawNext) : Math.round(rawNext * 10) / 10);
+      setScrubValue(latestVal);
+      lastScrubEpoch = dispatchPillChange(latestVal, false);
+    };
+
+    const onCancel = () => {
+      pendingEpochRef.current += 1;
+      setPendingState(null);
+      cleanup();
+    };
+
+    const onUp = () => {
+      if (didDrag && failedEpochRef.current !== lastScrubEpoch) {
+        const formatted = formatSettledDisplay(latestVal);
+        const currentBaseDisplay = displayValueRef.current;
+        if (formatted !== currentBaseDisplay) {
+          setPendingState({
+            value: latestVal,
+            formatted,
+            baseDisplay: currentBaseDisplay,
+            scopeKey,
+            resetToken,
+            epoch: lastScrubEpoch,
+          });
+        } else {
+          setPendingState(null);
+        }
+      }
+      cleanup();
+      if (!didDrag) {
+        enterEditMode();
+      }
+    };
+
+    cleanupDragRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  };
+
+  const shownValue = resolvedDisplay.shownValue;
+
+  return (
+    <input
+      ref={inputRef}
+      type="text"
+      inputMode="decimal"
+      readOnly={!editing}
+      disabled={disabled}
+      title={title}
+      aria-label={ariaLabel}
+      className={`curves-pill-input ${className ?? ''} ${editing ? 'editing' : ''} ${scrubbing ? 'scrubbing' : ''}`}
+      value={shownValue}
+      onPointerDown={handlePointerDown}
+      onFocus={() => {
+        if (!isEditingRef.current && !scrubbing && !cleanupDragRef.current) {
+          enterEditMode();
+        }
+      }}
+      onBlur={() => finishEdit('blur')}
+      onChange={(e) => {
+        if (isEditingRef.current) {
+          draftTextRef.current = e.target.value;
+          setDraftText(e.target.value);
+        }
+      }}
+      onKeyDown={(e) => {
+        if (!isEditingRef.current) return;
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          finishEdit('commit');
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          finishEdit('cancel');
+        }
+      }}
+      {...blockHtml5DragProps}
+    />
+  );
+};
+
+const CURVES_LAYOUT_PREFS_STORAGE_KEY = 'albert.curves.layoutPrefs.v1';
+
+function readCurvesLayoutPrefs(): CurvesLayoutPrefs {
+  if (typeof window === 'undefined') {
+    return normalizeCurvesLayoutPrefs(null);
+  }
+  try {
+    const raw = window.localStorage.getItem(CURVES_LAYOUT_PREFS_STORAGE_KEY);
+    if (!raw) return normalizeCurvesLayoutPrefs(null);
+    return normalizeCurvesLayoutPrefs(JSON.parse(raw));
+  } catch {
+    return normalizeCurvesLayoutPrefs(null);
+  }
+}
+
+function writeCurvesLayoutPrefs(prefs: CurvesLayoutPrefs): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(CURVES_LAYOUT_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage quota errors inside embedded CEP panels
+  }
+}
+
+interface KeyframeDragPreviewState {
+  controlId: TransformControlId;
+  oldTicks: string;
+  offsetRatio: number;
+}
+
+export const CurvesPanel: React.FC<CurvesPanelProps> = ({
+  initialMotionMenuOpen = false,
+  initialCoordsOpen = false,
+  initialAddingPreset = false,
+}) => {
+  const activeTab = useAlbertStore((s) => s.activeTab);
+  const clipEffectsState = useAlbertStore((s) => s.clipEffectsState);
+  const curvePresets = useAlbertStore((s) => s.curvePresets);
+  const curveMetaByClip = useAlbertStore((s) => s.curveMetaByClip);
+  const selectedTransformByClip = useAlbertStore((s) => s.selectedTransformByClip);
+  const previewingCurveSegment = useAlbertStore((s) => s.previewingCurveSegment);
   const curveStatusReadout = useAlbertStore((s) => s.curveStatusReadout);
+  const applyingEffects = useAlbertStore((s) => s.applyingEffects);
+  const errorMessage = useAlbertStore((s) => s.errorMessage);
+
+  const refreshClipEffects = useAlbertStore((s) => s.refreshClipEffects);
   const refreshAnimatedProperties = useAlbertStore((s) => s.refreshAnimatedProperties);
-  const applyCurveToProperties = useAlbertStore((s) => s.applyCurveToProperties);
-  const resetCurveProperties = useAlbertStore((s) => s.resetCurveProperties);
+  const selectTransformForClip = useAlbertStore((s) => s.selectTransformForClip);
+  const createAdditionalTransformForClip = useAlbertStore((s) => s.createAdditionalTransformForClip);
+  const setCurvesTransformParam = useAlbertStore((s) => s.setCurvesTransformParam);
+  const resetCurvesTransformEffect = useAlbertStore((s) => s.resetCurvesTransformEffect);
+  const moveCurvesTransformKeyframe = useAlbertStore((s) => s.moveCurvesTransformKeyframe);
+  const removeCurvesTransformKeyframe = useAlbertStore((s) => s.removeCurvesTransformKeyframe);
+  const applyCurveToTransformTargets = useAlbertStore((s) => s.applyCurveToTransformTargets);
+  const clearAppliedCurvesToEndpoints = useAlbertStore((s) => s.clearAppliedCurvesToEndpoints);
+  const saveCustomCurvePreset = useAlbertStore((s) => s.saveCustomCurvePreset);
+  const deleteCustomCurvePreset = useAlbertStore((s) => s.deleteCustomCurvePreset);
+  const previewSegmentOnPremiere = useAlbertStore((s) => s.previewSegmentOnPremiere);
+  const stopPreviewOnPremiere = useAlbertStore((s) => s.stopPreviewOnPremiere);
+  const scrubClipPlayhead = useAlbertStore((s) => s.scrubClipPlayhead);
+  const beginEffectsInteraction = useAlbertStore((s) => s.beginEffectsInteraction);
+  const endEffectsInteraction = useAlbertStore((s) => s.endEffectsInteraction);
   const undo = useAlbertStore((s) => s.undo);
+  const redo = useAlbertStore((s) => s.redo);
 
-  const [curve, setCurve] = useState<CurveTuple>(CURVE_PRESETS.easeInOut.curve);
-  const [samples, setSamples] = useState<number>(24);
-  const [selectedPropKeys, setSelectedPropKeys] = useState<string[]>([]);
-  const [segmentIndex, setSegmentIndex] = useState<number | null>(null);
+  const [selectedControlByClip, setSelectedControlByClip] = useState<
+    Record<string, TransformControlId>
+  >({});
+  const [selectedControlsByClip, setSelectedControlsByClip] = useState<
+    Record<string, TransformControlId[]>
+  >({});
+  const [selectedSegmentByKey, setSelectedSegmentByKey] = useState<Record<string, number | null>>(
+    {},
+  );
+  const [selectedAnchorTicks, setSelectedAnchorTicks] = useState<string | null>(null);
+  const [marqueeBox, setMarqueeBox] = useState<MarqueeSelectionRect | null>(null);
+  const [marqueeAnchorTicksByControl, setMarqueeAnchorTicksByControl] = useState<
+    Partial<Record<TransformControlId, string[]>>
+  >({});
+  const [layoutPrefs, setLayoutPrefs] = useState<CurvesLayoutPrefs>(() => readCurvesLayoutPrefs());
+  const [draggingPaneId, setDraggingPaneId] = useState<CurvesPaneId | null>(null);
+  const [dragOverPaneId, setDragOverPaneId] = useState<CurvesPaneId | null>(null);
+  const [activeSplitter, setActiveSplitter] = useState<'main' | 'inspector' | null>(null);
+  const [viewWindow, setViewWindow] = useState<TimelineViewportWindow>({ start: 0, end: 1 });
+  const [motionCollapsed, setMotionCollapsed] = useState<boolean>(false);
+  const [samples, setSamples] = useState<number>(0);
+  const [motionMenuOpen, setMotionMenuOpen] = useState<boolean>(initialMotionMenuOpen);
+  const [coordsOpen, setCoordsOpen] = useState<boolean>(initialCoordsOpen);
+  const [addingPreset, setAddingPreset] = useState<boolean>(initialAddingPreset);
+  const [newPresetName, setNewPresetName] = useState<string>('');
   const [applying, setApplying] = useState<boolean>(false);
-  const [showHelp, setShowHelp] = useState<boolean>(false);
+  const [kfDragPreview, setKfDragPreview] = useState<KeyframeDragPreviewState | null>(null);
+  const [rowResetTokens, setRowResetTokens] = useState<Partial<Record<TransformControlId, number>>>(
+    {},
+  );
 
-  const [side, setSide] = useState<number>(240);
+  const [curveEditorState, setCurveEditorState] = useState<{
+    scopeKey: string;
+    value: CurveTuple;
+  }>({
+    scopeKey: '',
+    value: DEFAULT_EASE_CURVE,
+  });
+
+  const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({
+    width: 260,
+    height: 224,
+  });
+  const canvasWidth = canvasSize.width;
+  const canvasHeight = canvasSize.height;
+  const [isWideLayout, setIsWideLayout] = useState<boolean>(
+    () => typeof window !== 'undefined' && window.innerWidth >= 640,
+  );
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const scrollBodyRef = useRef<HTMLDivElement | null>(null);
+  const motionPaneRef = useRef<HTMLElement | null>(null);
+  const editorPaneRef = useRef<HTMLElement | null>(null);
+  const timelineGridRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const previewDotRef = useRef<SVGCircleElement | null>(null);
-  const railDotRef = useRef<SVGCircleElement | null>(null);
+  const motionMenuRef = useRef<HTMLDivElement | null>(null);
+  const timelineScrollRef = useRef<HTMLDivElement | null>(null);
+  const timelineCanvasRef = useRef<HTMLDivElement | null>(null);
+  const trackLaneRefs = useRef<Partial<Record<TransformControlId, HTMLDivElement | null>>>({});
+  const panZoomTrackRef = useRef<HTMLDivElement | null>(null);
+  const presetInputRef = useRef<HTMLInputElement | null>(null);
+  const cleanupTimelineDragRef = useRef<(() => void) | null>(null);
+
+  const zoom = getTimelineWindowZoom(viewWindow);
+
+  const clipNodeId = clipEffectsState?.clipNodeId ?? null;
+  const hasVideoClip = Boolean(clipNodeId && clipEffectsState?.mediaType !== 'audio');
+  const isAudioClip = Boolean(clipNodeId && clipEffectsState?.mediaType === 'audio');
+  const durationSeconds = clipEffectsState?.durationSeconds ?? 0;
+  const playheadRatio = clamp01(clipEffectsState?.playheadRatio ?? 0);
+  const seqWidth = clipEffectsState?.sequenceWidth ?? 1920;
+  const seqHeight = clipEffectsState?.sequenceHeight ?? 1080;
+
+  const { component: activeTransform, transformComponents } = useMemo(
+    () => resolveTargetTransformComponent(clipEffectsState, selectedTransformByClip),
+    [clipEffectsState, selectedTransformByClip],
+  );
+  const pillScopeKey = `${clipNodeId ?? 'none'}:${activeTransform?.componentIndex ?? 'none'}`;
+  const hasHostError = Boolean(errorMessage);
+
+  const controlRows = useMemo(
+    () =>
+      buildTransformControlRows({
+        clipEffectsState,
+        activeTransform,
+        curveMetaByClip,
+      }),
+    [clipEffectsState, activeTransform, curveMetaByClip],
+  );
+
+  const activeControlId: TransformControlId = useMemo(() => {
+    if (clipNodeId && selectedControlByClip[clipNodeId]) {
+      return selectedControlByClip[clipNodeId];
+    }
+    return resolveDefaultControlId(controlRows);
+  }, [clipNodeId, selectedControlByClip, controlRows]);
+
+  const activeRow = useMemo(
+    () => controlRows.find((r) => r.spec.id === activeControlId) ?? controlRows[0],
+    [controlRows, activeControlId],
+  );
+
+  const segmentSelectionScopeKey = `${clipNodeId ?? 'none'}:${activeTransform?.componentIndex ?? 'default'}:${activeRow.spec.id}`;
+
+  const activeSegmentIndex: number | null = useMemo(() => {
+    if (activeRow.segments.length === 0) return null;
+    const explicit = selectedSegmentByKey[segmentSelectionScopeKey];
+    if (typeof explicit === 'number' && explicit >= 0 && explicit < activeRow.segments.length) {
+      return explicit;
+    }
+    return resolveDefaultSegmentIndex(activeRow, playheadRatio);
+  }, [activeRow, selectedSegmentByKey, segmentSelectionScopeKey, playheadRatio]);
+
+  const activeSegment = useMemo(() => {
+    if (activeSegmentIndex === null) return null;
+    return activeRow.segments[activeSegmentIndex] ?? null;
+  }, [activeRow, activeSegmentIndex]);
+
+  const ticksPerFrame = clipEffectsState?.ticksPerFrame;
+
+  const explicitSelectedControls = selectedControlsByClip[pillScopeKey];
+
+  const { animatedControlIds, selectedControlIds } = useMemo(
+    () => resolveSelectedTargetControls(controlRows, activeControlId, explicitSelectedControls),
+    [controlRows, activeControlId, explicitSelectedControls],
+  );
+
+  const selectedControlSet = useMemo(
+    () => new Set<TransformControlId>(selectedControlIds),
+    [selectedControlIds],
+  );
+
+  const selectedTargetEntries = useMemo(() => {
+    const entries: Array<{
+      row: ReconciledTransformControlRow;
+      segmentIndex: number | null;
+    }> = [];
+    for (const controlId of selectedControlIds) {
+      const row = controlRows.find((r) => r.spec.id === controlId);
+      if (!row || row.anchors.length < 2) continue;
+      let segIdx: number | null = null;
+      if (row.spec.id === activeRow.spec.id) {
+        segIdx = activeSegment ? activeSegment.index : resolveDefaultSegmentIndex(row, playheadRatio);
+      } else if (row.segments.length > 0) {
+        const key = `${clipNodeId ?? 'none'}:${activeTransform?.componentIndex ?? 'default'}:${row.spec.id}`;
+        const explicit = selectedSegmentByKey[key];
+        segIdx =
+          typeof explicit === 'number' && explicit >= 0 && explicit < row.segments.length
+            ? explicit
+            : resolveDefaultSegmentIndex(row, playheadRatio);
+      }
+      entries.push({ row, segmentIndex: segIdx });
+    }
+    return entries;
+  }, [
+    selectedControlIds,
+    controlRows,
+    activeRow.spec.id,
+    activeSegment,
+    clipNodeId,
+    activeTransform?.componentIndex,
+    selectedSegmentByKey,
+    playheadRatio,
+  ]);
+
+  const allAnimatedSelected =
+    animatedControlIds.length >= 2 && selectedControlIds.length === animatedControlIds.length;
+
+  const handleToggleTargetControl = (controlId: TransformControlId) => {
+    if (!animatedControlIds.includes(controlId)) return;
+    const isSelected = selectedControlSet.has(controlId);
+    if (isSelected) {
+      if (selectedControlIds.length <= 1) return;
+      const next = selectedControlIds.filter((id) => id !== controlId);
+      if (next.length === 1) {
+        if (clipNodeId) {
+          setSelectedControlByClip((prev) => ({ ...prev, [clipNodeId]: next[0] }));
+        }
+        setSelectedControlsByClip((prev) => {
+          const updated = { ...prev };
+          delete updated[pillScopeKey];
+          return updated;
+        });
+      } else {
+        setSelectedControlsByClip((prev) => ({
+          ...prev,
+          [pillScopeKey]: next,
+        }));
+        if (clipNodeId && activeControlId === controlId) {
+          setSelectedControlByClip((prev) => ({ ...prev, [clipNodeId]: next[0] }));
+        }
+      }
+      return;
+    }
+    const next = animatedControlIds.filter((id) => id === controlId || selectedControlSet.has(id));
+    setSelectedControlsByClip((prev) => ({
+      ...prev,
+      [pillScopeKey]: next,
+    }));
+  };
+
+  const handleToggleAllTargetControls = () => {
+    if (animatedControlIds.length < 2) return;
+    if (allAnimatedSelected) {
+      setSelectedControlsByClip((prev) => {
+        const updated = { ...prev };
+        delete updated[pillScopeKey];
+        return updated;
+      });
+      return;
+    }
+    setSelectedControlsByClip((prev) => ({
+      ...prev,
+      [pillScopeKey]: [...animatedControlIds],
+    }));
+  };
+
+  const currentCurveScopeKey = activeSegment
+    ? `${segmentSelectionScopeKey}:${activeSegment.startTicks}:${activeSegment.endTicks}`
+    : segmentSelectionScopeKey;
+
+  const curve: CurveTuple = useMemo(() => {
+    if (curveEditorState.scopeKey === currentCurveScopeKey) {
+      return curveEditorState.value;
+    }
+    if (activeSegment?.appliedCurve) {
+      return [...activeSegment.appliedCurve] as CurveTuple;
+    }
+    return curveEditorState.value;
+  }, [curveEditorState, currentCurveScopeKey, activeSegment]);
+
+  const setCurve = (updater: CurveTuple | ((prev: CurveTuple) => CurveTuple)) => {
+    setCurveEditorState((prevState) => {
+      const base =
+        prevState.scopeKey === currentCurveScopeKey
+          ? prevState.value
+          : activeSegment?.appliedCurve
+            ? ([...activeSegment.appliedCurve] as CurveTuple)
+            : prevState.value;
+      const next = typeof updater === 'function' ? updater(base) : updater;
+      return {
+        scopeKey: currentCurveScopeKey,
+        value: next,
+      };
+    });
+  };
+
   const curveRef = useRef<CurveTuple>(curve);
   curveRef.current = curve;
+  const setCurveRef = useRef(setCurve);
+  setCurveRef.current = setCurve;
+
   const curveEvaluator = useMemo(
     () => createCurveEvaluator(curve[0], curve[1], curve[2], curve[3]),
     [curve],
   );
-  const evaluatorRef = useRef(curveEvaluator);
-  evaluatorRef.current = curveEvaluator;
 
-  const properties = animatedPropsState?.properties ?? [];
-
-  // Keep the curve plot strictly square (1:1 aspect ratio) and proportional to available viewport
+  // Poll clip effects state when Curves tab is active in CEP
   useEffect(() => {
-    const el = stageRef.current;
-    if (!el) return;
-    const updateSize = () => {
-      const rect = el.getBoundingClientRect();
-      if (rect.width <= 0) return;
-      const maxHByViewport =
-        typeof window !== 'undefined' && window.innerHeight > 0
-          ? Math.round(window.innerHeight * 0.44)
-          : 300;
-      const next = Math.max(168, Math.min(340, Math.floor(rect.width - 8), maxHByViewport));
-      setSide((prev) => (prev === next ? prev : next));
+    if (activeTab !== 'curves' || !isRunningInCep()) return;
+    void refreshClipEffects();
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      const st = useAlbertStore.getState();
+      if (st.effectsInteractionDepth > 0 || st.applyingEffects || st.previewingCurveSegment) {
+        return;
+      }
+      void st.refreshClipEffects({ fromPoll: true });
+    }, 600);
+    return () => window.clearInterval(timer);
+  }, [activeTab, refreshClipEffects]);
+
+  // Cleanup active timeline pointer drag on unmount
+  useEffect(() => () => cleanupTimelineDragRef.current?.(), []);
+
+  // Reset transient anchor selection when switching clip or Transform instance
+  useEffect(() => {
+    setSelectedAnchorTicks(null);
+    setMarqueeAnchorTicksByControl({});
+    setMarqueeBox(null);
+  }, [clipNodeId, activeTransform?.componentIndex]);
+
+  // Persist user pane order, split widths, and layout mode
+  useEffect(() => {
+    writeCurvesLayoutPrefs(layoutPrefs);
+  }, [layoutPrefs]);
+
+  // Reset transient popover and timeline viewport when switching clip
+  useEffect(() => {
+    setMotionMenuOpen(false);
+    setViewWindow({ start: 0, end: 1 });
+  }, [clipNodeId]);
+
+  // Close Motion popover on outside pointerdown or Escape
+  useEffect(() => {
+    if (!motionMenuOpen) return;
+    const onDocPointerDown = (e: PointerEvent) => {
+      if (motionMenuRef.current && !motionMenuRef.current.contains(e.target as Node)) {
+        setMotionMenuOpen(false);
+      }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMotionMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onDocPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onDocPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [motionMenuOpen]);
+
+  useEffect(() => {
+    if (addingPreset && presetInputRef.current) {
+      presetInputRef.current.focus();
+    }
+  }, [addingPreset]);
+
+  // Track container width cleanly across Chromium 88 (CEP 11) and modern containers
+  useEffect(() => {
+    const rootEl = rootRef.current;
+    if (!rootEl) return;
+    const syncWide = () => {
+      const w = rootEl.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 0);
+      const nextWide = w >= 640;
+      setIsWideLayout((prev) => (prev === nextWide ? prev : nextWide));
+    };
+    syncWide();
+    const obs = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncWide) : null;
+    obs?.observe(rootEl);
+    window.addEventListener('resize', syncWide);
+    return () => {
+      obs?.disconnect();
+      window.removeEventListener('resize', syncWide);
+    };
+  }, []);
+
+  // Responsive canvas sizing (edge-to-edge width + independent height in split layout)
+  useEffect(() => {
+    const stageEl = stageRef.current;
+    if (!stageEl) return;
+    const editorEl = editorPaneRef.current;
+    const bodyEl = scrollBodyRef.current;
+    const rootEl = rootRef.current;
+
+    const updateSize = () => {
+      const stageRect = stageEl.getBoundingClientRect();
+      const paneHeaderEl = editorEl?.querySelector('.curves-pane-header') as HTMLElement | null;
+      const segBarEl = editorEl?.querySelector('.curves-segment-bar-header') as HTMLElement | null;
+      const targetPillsEl = editorEl?.querySelector('.curves-target-pills') as HTMLElement | null;
+      const presetsEl = editorEl?.querySelector('.curves-presets-section') as HTMLElement | null;
+      const footerEl = editorEl?.querySelector('.curves-footer') as HTMLElement | null;
+      const measuredContainerW =
+        rootEl?.clientWidth ||
+        bodyEl?.clientWidth ||
+        (typeof window !== 'undefined' ? window.innerWidth : 0);
+      const nextSize = computeAdaptiveCanvasSize({
+        containerWidth: measuredContainerW,
+        stageWidth: stageRect.width,
+        editorPaneHeight: editorEl?.clientHeight ?? 0,
+        paneHeaderHeight: paneHeaderEl?.offsetHeight,
+        headerHeight: segBarEl?.offsetHeight,
+        targetPillsHeight: targetPillsEl?.offsetHeight,
+        presetsHeight: presetsEl?.offsetHeight,
+        footerHeight: footerEl?.offsetHeight,
+        presetCount: curvePresets.length,
+        addingPreset,
+        coordsOpen,
+        layoutMode: layoutPrefs.layoutMode,
+      });
+      setIsWideLayout((prev) => (prev === nextSize.isWide ? prev : nextSize.isWide));
+      setCanvasSize((prev) =>
+        prev.width === nextSize.width && prev.height === nextSize.height
+          ? prev
+          : { width: nextSize.width, height: nextSize.height },
+      );
+    };
+
     updateSize();
     const obs = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateSize) : null;
-    if (obs) obs.observe(el);
+    if (obs) {
+      obs.observe(stageEl);
+      if (editorEl) obs.observe(editorEl);
+      if (bodyEl) obs.observe(bodyEl);
+      if (rootEl) obs.observe(rootEl);
+    }
     window.addEventListener('resize', updateSize);
     return () => {
       obs?.disconnect();
       window.removeEventListener('resize', updateSize);
     };
-  }, []);
+  }, [
+    hasVideoClip,
+    addingPreset,
+    curvePresets.length,
+    coordsOpen,
+    isWideLayout,
+    animatedControlIds.length,
+    layoutPrefs.layoutMode,
+    layoutPrefs.paneOrder[0],
+  ]);
 
-  useEffect(() => {
-    if (properties.length === 0) {
-      setSelectedPropKeys([]);
-      setSegmentIndex(null);
-      return;
-    }
-    const validSet = new Set(properties.map((p) => `${p.componentIndex}:${p.paramIndex}`));
-    setSelectedPropKeys((prev) => {
-      const kept = prev.filter((k) => validSet.has(k));
-      if (kept.length > 0) return kept;
-      const first = properties[0];
-      return [`${first.componentIndex}:${first.paramIndex}`];
-    });
-  }, [properties]);
-
-  const selectedProps = useMemo(() => {
-    const keySet = new Set(selectedPropKeys);
-    const list = properties.filter((p) => keySet.has(`${p.componentIndex}:${p.paramIndex}`));
-    return list;
-  }, [properties, selectedPropKeys]);
-
-  const activeProp = selectedProps[0] ?? null;
-
-  useEffect(() => {
-    if (!activeProp) {
-      setSegmentIndex(null);
-      return;
-    }
-    if (segmentIndex !== null && segmentIndex >= activeProp.segments.length) {
-      setSegmentIndex(null);
-    }
-  }, [activeProp, segmentIndex]);
-
-  // Dynamic Y domain: tight [-0.1, 1.1] normally so unit box fills the square; expands for overshoot!
+  // Generous vertical headroom so Overshoot (y > 1) & anticipation (y < 0) stay well inside the dark card
   const yDomain = useMemo<[number, number]>(() => {
     const minY = Math.min(0, curve[1], curve[3]);
     const maxY = Math.max(1, curve[1], curve[3]);
-    const lo = minY < -0.02 ? Math.max(-0.85, minY - 0.14) : -0.12;
-    const hi = maxY > 1.02 ? Math.min(1.85, maxY + 0.14) : 1.12;
+    const lo = Math.max(-1.5, Math.min(-0.28, minY - 0.16));
+    const hi = Math.min(2.2, Math.max(1.28, maxY + 0.16));
     return [lo, hi];
   }, [curve]);
 
   const pad = useMemo(() => {
-    const small = side < 210;
+    const small = canvasWidth < 220;
     return {
-      top: small ? 14 : 18,
-      right: small ? 22 : 26,
-      bottom: small ? 14 : 18,
-      left: small ? 14 : 16,
+      top: small ? 18 : 22,
+      right: small ? 16 : 20,
+      bottom: small ? 18 : 22,
+      left: small ? 16 : 20,
     };
-  }, [side]);
+  }, [canvasWidth]);
 
   const scales = useMemo(() => {
     const xScale = d3
       .scaleLinear()
       .domain([0, 1])
-      .range([pad.left, side - pad.right]);
+      .range([pad.left, canvasWidth - pad.right]);
     const yScale = d3
       .scaleLinear()
       .domain(yDomain)
-      .range([side - pad.bottom, pad.top]);
+      .range([canvasHeight - pad.bottom, pad.top]);
     return { xScale, yScale };
-  }, [side, pad, yDomain]);
+  }, [canvasWidth, canvasHeight, pad, yDomain]);
+
+  const scalesRef = useRef(scales);
+  scalesRef.current = scales;
 
   const curvePathD = useMemo(() => {
     const pts: Array<[number, number]> = [];
@@ -157,9 +1154,10 @@ export const CurvesPanel: React.FC = () => {
     return d3.line<[number, number]>()(pts) ?? '';
   }, [curveEvaluator, scales]);
 
+  // Wire emerald tangent handles via d3.drag(); reads scalesRef/curveRef so overshoot never tears down mid-drag
   useEffect(() => {
     const svgEl = svgRef.current;
-    if (!svgEl) return;
+    if (!svgEl || !hasVideoClip) return;
     const svg = d3.select(svgEl);
 
     const makeDrag = (handleIndex: 1 | 2) =>
@@ -167,16 +1165,18 @@ export const CurvesPanel: React.FC = () => {
         .drag<SVGCircleElement, unknown>()
         .subject(() => {
           const cur = curveRef.current;
+          const sc = scalesRef.current;
           return {
-            x: scales.xScale(handleIndex === 1 ? cur[0] : cur[2]),
-            y: scales.yScale(handleIndex === 1 ? cur[1] : cur[3]),
+            x: sc.xScale(handleIndex === 1 ? cur[0] : cur[2]),
+            y: sc.yScale(handleIndex === 1 ? cur[1] : cur[3]),
           };
         })
         .on('drag', (event) => {
           const [px, py] = d3.pointer(event, svgEl);
-          const nx = Number(clampX(scales.xScale.invert(px)).toFixed(3));
-          const ny = Number(clampY(scales.yScale.invert(py)).toFixed(3));
-          setCurve((prev) =>
+          const sc = scalesRef.current;
+          const nx = Number(clampX(sc.xScale.invert(px)).toFixed(3));
+          const ny = Number(clampBezierY(sc.yScale.invert(py)).toFixed(3));
+          setCurveRef.current((prev) =>
             handleIndex === 1 ? [nx, ny, prev[2], prev[3]] : [prev[0], prev[1], nx, ny],
           );
         });
@@ -190,70 +1190,835 @@ export const CurvesPanel: React.FC = () => {
       h1.on('.drag', null);
       h2.on('.drag', null);
     };
-  }, [scales]);
+  }, [hasVideoClip, layoutPrefs.paneOrder[0], layoutPrefs.layoutMode]);
 
-  useEffect(() => {
-    let rafId = 0;
-    const loopMs = 1100;
-    const pauseMs = 240;
-    const totalMs = loopMs + pauseMs;
-    const start = performance.now();
+  const rulerTicks = useMemo(
+    () => generateRulerTicks({ durationSeconds, zoom }),
+    [durationSeconds, zoom],
+  );
 
-    const tick = (now: number) => {
-      const elapsed = (now - start) % totalMs;
-      const p = Math.min(1, elapsed / loopMs);
-      const e = evaluatorRef.current(p);
-      const cy = String(scales.yScale(e));
+  const selectControlRow = (controlId: TransformControlId) => {
+    if (clipNodeId) {
+      setSelectedControlByClip((prev) => ({ ...prev, [clipNodeId]: controlId }));
+    }
+    setSelectedAnchorTicks(null);
+    setMarqueeAnchorTicksByControl({});
+  };
 
-      if (previewDotRef.current) {
-        previewDotRef.current.setAttribute('cx', String(scales.xScale(p)));
-        previewDotRef.current.setAttribute('cy', cy);
+  const handleControlRowClick = (
+    e: React.MouseEvent<HTMLDivElement>,
+    row: ReconciledTransformControlRow,
+  ) => {
+    const isToggle = e.ctrlKey || e.metaKey;
+    const isRange = e.shiftKey;
+    if ((isToggle || isRange) && row.anchors.length >= 2) {
+      setMarqueeAnchorTicksByControl({});
+      if (isToggle) {
+        handleToggleTargetControl(row.spec.id);
+      } else {
+        const aIdx = animatedControlIds.indexOf(activeControlId);
+        const bIdx = animatedControlIds.indexOf(row.spec.id);
+        if (aIdx >= 0 && bIdx >= 0) {
+          const lo = Math.min(aIdx, bIdx);
+          const hi = Math.max(aIdx, bIdx);
+          const rangeIds = animatedControlIds.slice(lo, hi + 1);
+          setSelectedControlsByClip((prev) => ({
+            ...prev,
+            [pillScopeKey]: rangeIds,
+          }));
+        }
       }
-      if (railDotRef.current) {
-        railDotRef.current.setAttribute('cy', cy);
+      if (clipNodeId) {
+        setSelectedControlByClip((prev) => ({ ...prev, [clipNodeId]: row.spec.id }));
       }
-      rafId = requestAnimationFrame(tick);
+      setSelectedAnchorTicks(null);
+      return;
+    }
+    selectControlRow(row.spec.id);
+  };
+
+  const handleSwapPanes = () => {
+    setLayoutPrefs((prev) => ({
+      ...prev,
+      paneOrder: [prev.paneOrder[1], prev.paneOrder[0]],
+    }));
+  };
+
+  const handleToggleLayoutMode = () => {
+    setLayoutPrefs((prev) => ({
+      ...prev,
+      layoutMode: prev.layoutMode === 'split' ? 'stacked' : 'split',
+    }));
+  };
+
+  const startPaneReorderDrag = (
+    e: React.PointerEvent<HTMLDivElement>,
+    paneId: CurvesPaneId,
+  ) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    cleanupTimelineDragRef.current?.();
+
+    const targetEl = e.currentTarget;
+    const pointerId = e.pointerId;
+    capturePointerSafe(targetEl, pointerId);
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const otherPaneId: CurvesPaneId = paneId === 'inspector' ? 'editor' : 'inspector';
+    const otherEl = otherPaneId === 'inspector' ? motionPaneRef.current : editorPaneRef.current;
+    let didDrag = false;
+    let hoveredOther: CurvesPaneId | null = null;
+
+    let finished = false;
+    const cleanup = () => {
+      if (finished) return;
+      finished = true;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', cleanup);
+      releasePointerSafe(targetEl, pointerId);
+      setDraggingPaneId(null);
+      setDragOverPaneId(null);
+      if (cleanupTimelineDragRef.current === cleanup) cleanupTimelineDragRef.current = null;
     };
 
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, [scales]);
+    const evaluateHover = (ev: PointerEvent): CurvesPaneId | null => {
+      if (!otherEl) return null;
+      const rect = otherEl.getBoundingClientRect();
+      if (
+        ev.clientX >= rect.left &&
+        ev.clientX <= rect.right &&
+        ev.clientY >= rect.top &&
+        ev.clientY <= rect.bottom
+      ) {
+        return otherPaneId;
+      }
+      return null;
+    };
 
-  const selectedBackupTargets = useMemo(() => {
-    if (!animatedPropsState?.clipNodeId) return [];
-    return selectedProps.filter(
-      (p) => Boolean(curveBackups[`${animatedPropsState.clipNodeId}:${p.componentIndex}:${p.paramIndex}`]),
-    );
-  }, [animatedPropsState?.clipNodeId, selectedProps, curveBackups]);
-  const hasBackup = selectedBackupTargets.length > 0;
+    const onMove = (ev: PointerEvent) => {
+      if (!didDrag && Math.hypot(ev.clientX - startX, ev.clientY - startY) > 8) {
+        didDrag = true;
+        setDraggingPaneId(paneId);
+      }
+      if (!didDrag) return;
+      hoveredOther = evaluateHover(ev);
+      setDragOverPaneId(hoveredOther);
+    };
 
-  const activePresetId = useMemo(() => {
-    for (const preset of Object.values(CURVE_PRESETS)) {
-      if (tuplesMatch(curve, preset.curve)) return preset.id;
+    const onUp = (ev: PointerEvent) => {
+      const dropTarget = didDrag ? evaluateHover(ev) ?? hoveredOther : null;
+      cleanup();
+      if (dropTarget === otherPaneId) {
+        handleSwapPanes();
+      }
+    };
+
+    cleanupTimelineDragRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', cleanup);
+  };
+
+  const startMainSplitterDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || !isWideLayout || layoutPrefs.layoutMode !== 'split') return;
+    e.preventDefault();
+    e.stopPropagation();
+    cleanupTimelineDragRef.current?.();
+
+    const bodyEl = scrollBodyRef.current;
+    if (!bodyEl) return;
+    const targetEl = e.currentTarget;
+    const pointerId = e.pointerId;
+    capturePointerSafe(targetEl, pointerId);
+    setActiveSplitter('main');
+
+    const updateSplit = (clientX: number) => {
+      const rect = bodyEl.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const ratio = clampSplitRatio((clientX - rect.left) / rect.width);
+      setLayoutPrefs((prev) =>
+        prev.splitRatio === ratio ? prev : { ...prev, splitRatio: ratio },
+      );
+    };
+
+    let finished = false;
+    const cleanup = () => {
+      if (finished) return;
+      finished = true;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', cleanup);
+      releasePointerSafe(targetEl, pointerId);
+      setActiveSplitter(null);
+      if (cleanupTimelineDragRef.current === cleanup) cleanupTimelineDragRef.current = null;
+    };
+
+    const onMove = (ev: PointerEvent) => updateSplit(ev.clientX);
+    const onUp = (ev: PointerEvent) => {
+      updateSplit(ev.clientX);
+      cleanup();
+    };
+
+    cleanupTimelineDragRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', cleanup);
+  };
+
+  const startInspectorSplitterDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    cleanupTimelineDragRef.current?.();
+
+    const gridEl = timelineGridRef.current;
+    if (!gridEl) return;
+    const targetEl = e.currentTarget;
+    const pointerId = e.pointerId;
+    capturePointerSafe(targetEl, pointerId);
+    setActiveSplitter('inspector');
+
+    const updateRatio = (clientX: number) => {
+      const rect = gridEl.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const ratio = clampInspectorRatio((clientX - rect.left) / rect.width);
+      setLayoutPrefs((prev) =>
+        prev.inspectorRatio === ratio ? prev : { ...prev, inspectorRatio: ratio },
+      );
+    };
+
+    let finished = false;
+    const cleanup = () => {
+      if (finished) return;
+      finished = true;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', cleanup);
+      releasePointerSafe(targetEl, pointerId);
+      setActiveSplitter(null);
+      if (cleanupTimelineDragRef.current === cleanup) cleanupTimelineDragRef.current = null;
+    };
+
+    const onMove = (ev: PointerEvent) => updateRatio(ev.clientX);
+    const onUp = (ev: PointerEvent) => {
+      updateRatio(ev.clientX);
+      cleanup();
+    };
+
+    cleanupTimelineDragRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', cleanup);
+  };
+
+  const selectControlSegment = (controlId: TransformControlId, segIdx: number) => {
+    const scopeKey = `${clipNodeId ?? 'none'}:${activeTransform?.componentIndex ?? 'default'}:${controlId}`;
+    if (clipNodeId) {
+      setSelectedControlByClip((prev) => ({ ...prev, [clipNodeId]: controlId }));
     }
-    return 'custom';
-  }, [curve]);
+    setSelectedSegmentByKey((prev) => ({ ...prev, [scopeKey]: segIdx }));
+    setSelectedAnchorTicks(null);
+    setMarqueeAnchorTicksByControl({});
+  };
 
-  const updateCoord = (idx: 0 | 1 | 2 | 3, raw: string) => {
-    const val = parseFloat(raw);
-    if (!Number.isFinite(val)) return;
-    setCurve((prev) => {
-      const next: CurveTuple = [...prev] as CurveTuple;
-      next[idx] = idx === 0 || idx === 2 ? clampX(val) : clampY(val);
-      return next;
+  const handleTimelineLaneOrBackdropPointerDown = (
+    e: React.PointerEvent<HTMLElement>,
+    optionalControlId?: TransformControlId,
+  ) => {
+    if (e.button !== 0 || !hasVideoClip) return;
+    e.preventDefault();
+    e.stopPropagation();
+    cleanupTimelineDragRef.current?.();
+
+    const canvasEl = timelineCanvasRef.current;
+    if (!canvasEl) return;
+    const targetEl = e.currentTarget;
+    const pointerId = e.pointerId;
+    capturePointerSafe(targetEl, pointerId);
+
+    const startClientX = e.clientX;
+    const startClientY = e.clientY;
+    const initCanvasRect = canvasEl.getBoundingClientRect();
+    const startLocalX = startClientX - initCanvasRect.left;
+    const startLocalY = startClientY - initCanvasRect.top;
+
+    let didMarquee = false;
+    let latestMarqueeResult = computeMarqueeSelectedAnchors({
+      rect: { startX: startLocalX, startY: startLocalY, currentX: startLocalX, currentY: startLocalY },
+      timelineWidth: initCanvasRect.width,
+      lanes: [],
+    });
+
+    const calcRatio = (clientX: number) => {
+      const rect = canvasEl.getBoundingClientRect();
+      if (rect.width <= 0) return 0;
+      return clamp01((clientX - rect.left) / rect.width);
+    };
+
+    const measureLanesGeometry = (canvasRect: DOMRect): MarqueeLaneGeometry[] => {
+      const geometries: MarqueeLaneGeometry[] = [];
+      for (const row of controlRows) {
+        const laneEl = trackLaneRefs.current[row.spec.id];
+        if (!laneEl) continue;
+        const laneRect = laneEl.getBoundingClientRect();
+        geometries.push({
+          controlId: row.spec.id,
+          top: laneRect.top - canvasRect.top,
+          bottom: laneRect.bottom - canvasRect.top,
+          anchors: row.anchors,
+        });
+      }
+      return geometries;
+    };
+
+    const applyMarqueeSelectionToState = (res: typeof latestMarqueeResult) => {
+      if (res.controlIds.length === 0) {
+        setMarqueeAnchorTicksByControl({});
+        return;
+      }
+      setMarqueeAnchorTicksByControl(res.anchorTicksByControl);
+      const animMatched = res.controlIds.filter((id) => animatedControlIds.includes(id));
+      if (animMatched.length >= 2) {
+        setSelectedControlsByClip((prev) => ({
+          ...prev,
+          [pillScopeKey]: animMatched,
+        }));
+      } else if (animMatched.length === 1) {
+        setSelectedControlsByClip((prev) => {
+          if (!(pillScopeKey in prev)) return prev;
+          const updated = { ...prev };
+          delete updated[pillScopeKey];
+          return updated;
+        });
+      }
+      const focusId = animMatched[0] ?? res.primaryControlId;
+      if (clipNodeId && focusId) {
+        setSelectedControlByClip((prev) => ({ ...prev, [clipNodeId]: focusId }));
+      }
+      setSelectedAnchorTicks(res.primaryAnchorTicks);
+    };
+
+    beginEffectsInteraction();
+
+    let finished = false;
+    const cleanup = () => {
+      if (finished) return;
+      finished = true;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', cleanup);
+      releasePointerSafe(targetEl, pointerId);
+      setMarqueeBox(null);
+      if (cleanupTimelineDragRef.current === cleanup) cleanupTimelineDragRef.current = null;
+      endEffectsInteraction();
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      const dist = Math.hypot(ev.clientX - startClientX, ev.clientY - startClientY);
+      if (!didMarquee && dist > 4) {
+        didMarquee = true;
+      }
+      if (!didMarquee) return;
+      const rect = canvasEl.getBoundingClientRect();
+      const curX = Math.max(0, Math.min(rect.width, ev.clientX - rect.left));
+      const curY = Math.max(0, Math.min(rect.height, ev.clientY - rect.top));
+      const nextBox: MarqueeSelectionRect = {
+        startX: startLocalX,
+        startY: startLocalY,
+        currentX: curX,
+        currentY: curY,
+      };
+      setMarqueeBox(nextBox);
+      latestMarqueeResult = computeMarqueeSelectedAnchors({
+        rect: nextBox,
+        timelineWidth: rect.width,
+        lanes: measureLanesGeometry(rect),
+      });
+      setMarqueeAnchorTicksByControl(latestMarqueeResult.anchorTicksByControl);
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      cleanup();
+      if (didMarquee) {
+        applyMarqueeSelectionToState(latestMarqueeResult);
+        return;
+      }
+      if (optionalControlId) {
+        selectControlRow(optionalControlId);
+      } else {
+        setMarqueeAnchorTicksByControl({});
+      }
+      void scrubClipPlayhead(calcRatio(ev.clientX));
+    };
+
+    cleanupTimelineDragRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', cleanup);
+  };
+
+  const startPlayheadScrub = (
+    e: React.PointerEvent<HTMLElement>,
+    optionalControlId?: TransformControlId,
+  ) => {
+    if (e.button !== 0 || !hasVideoClip) return;
+    e.preventDefault();
+    e.stopPropagation();
+    cleanupTimelineDragRef.current?.();
+
+    const canvasEl = timelineCanvasRef.current;
+    if (!canvasEl) return;
+    const targetEl = e.currentTarget;
+    const pointerId = e.pointerId;
+    capturePointerSafe(targetEl, pointerId);
+
+    const calcRatio = (clientX: number) => {
+      const rect = canvasEl.getBoundingClientRect();
+      if (rect.width <= 0) return 0;
+      return clamp01((clientX - rect.left) / rect.width);
+    };
+
+    if (optionalControlId) {
+      selectControlRow(optionalControlId);
+    } else {
+      setMarqueeAnchorTicksByControl({});
+    }
+
+    beginEffectsInteraction();
+    void scrubClipPlayhead(calcRatio(e.clientX));
+
+    let finished = false;
+    const cleanup = () => {
+      if (finished) return;
+      finished = true;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', cleanup);
+      releasePointerSafe(targetEl, pointerId);
+      if (cleanupTimelineDragRef.current === cleanup) cleanupTimelineDragRef.current = null;
+      endEffectsInteraction();
+    };
+    const onMove = (ev: PointerEvent) => {
+      void scrubClipPlayhead(calcRatio(ev.clientX));
+    };
+    const onUp = (ev: PointerEvent) => {
+      void scrubClipPlayhead(calcRatio(ev.clientX));
+      cleanup();
+    };
+    cleanupTimelineDragRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', cleanup);
+  };
+
+  const handleSegmentBarPointerDown = (
+    e: React.PointerEvent<HTMLDivElement>,
+    controlId: TransformControlId,
+    segIdx: number,
+  ) => {
+    if (e.button !== 0 || !hasVideoClip) return;
+    e.preventDefault();
+    e.stopPropagation();
+    cleanupTimelineDragRef.current?.();
+
+    const canvasEl = timelineCanvasRef.current;
+    if (!canvasEl) return;
+    const targetEl = e.currentTarget;
+    const pointerId = e.pointerId;
+    capturePointerSafe(targetEl, pointerId);
+
+    const calcRatio = (clientX: number) => {
+      const rect = canvasEl.getBoundingClientRect();
+      if (rect.width <= 0) return 0;
+      return clamp01((clientX - rect.left) / rect.width);
+    };
+
+    const startX = e.clientX;
+    let didDrag = false;
+    beginEffectsInteraction();
+
+    let finished = false;
+    const cleanup = () => {
+      if (finished) return;
+      finished = true;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', cleanup);
+      releasePointerSafe(targetEl, pointerId);
+      if (cleanupTimelineDragRef.current === cleanup) cleanupTimelineDragRef.current = null;
+      endEffectsInteraction();
+    };
+    const onMove = (ev: PointerEvent) => {
+      if (!didDrag && Math.abs(ev.clientX - startX) > 3) {
+        didDrag = true;
+      }
+      if (didDrag) {
+        void scrubClipPlayhead(calcRatio(ev.clientX));
+      }
+    };
+    const onUp = (ev: PointerEvent) => {
+      cleanup();
+      if (didDrag) {
+        void scrubClipPlayhead(calcRatio(ev.clientX));
+      } else {
+        selectControlSegment(controlId, segIdx);
+      }
+    };
+
+    cleanupTimelineDragRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', cleanup);
+  };
+
+  const handleDiamondPointerDown = (
+    e: React.PointerEvent<HTMLButtonElement>,
+    row: ReconciledTransformControlRow,
+    anchor: ReconciledTransformKeyPoint,
+  ) => {
+    if (e.button !== 0 || !hasVideoClip || row.componentIndex === null || !anchor.ticks) return;
+    e.preventDefault();
+    e.stopPropagation();
+    cleanupTimelineDragRef.current?.();
+
+    const canvasEl = timelineCanvasRef.current;
+    if (!canvasEl) return;
+    const targetEl = e.currentTarget;
+    const pointerId = e.pointerId;
+    capturePointerSafe(targetEl, pointerId);
+
+    const calcRatio = (clientX: number) => {
+      const rect = canvasEl.getBoundingClientRect();
+      if (rect.width <= 0) return anchor.clampedRatio;
+      return clamp01((clientX - rect.left) / rect.width);
+    };
+
+    const startX = e.clientX;
+    const oldTicks = anchor.ticks;
+    const compIndex = row.componentIndex;
+    let didMove = false;
+    let latestRatio = calcRatio(e.clientX);
+
+    beginEffectsInteraction();
+
+    let finished = false;
+    const cleanup = () => {
+      if (finished) return;
+      finished = true;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      releasePointerSafe(targetEl, pointerId);
+      if (cleanupTimelineDragRef.current === cleanup) cleanupTimelineDragRef.current = null;
+      endEffectsInteraction();
+    };
+    const onMove = (ev: PointerEvent) => {
+      if (!didMove && Math.abs(ev.clientX - startX) > 2) {
+        didMove = true;
+      }
+      if (!didMove) return;
+      latestRatio = calcRatio(ev.clientX);
+      setKfDragPreview({
+        controlId: row.spec.id,
+        oldTicks,
+        offsetRatio: latestRatio,
+      });
+    };
+    const onCancel = () => {
+      cleanup();
+      setKfDragPreview(null);
+    };
+    const onUp = (ev: PointerEvent) => {
+      if (!didMove && Math.abs(ev.clientX - startX) > 2) {
+        didMove = true;
+      }
+      latestRatio = calcRatio(ev.clientX);
+      cleanup();
+      if (didMove && Math.abs(latestRatio - anchor.clampedRatio) > 0.0005) {
+        setMarqueeAnchorTicksByControl({});
+        void moveCurvesTransformKeyframe({
+          clipNodeId: clipNodeId ?? undefined,
+          componentIndex: compIndex,
+          paramIndex: row.spec.paramIndex,
+          kind: row.spec.kind,
+          oldTicks,
+          newOffsetRatio: latestRatio,
+        }).finally(() => {
+          setKfDragPreview(null);
+        });
+      } else {
+        setKfDragPreview(null);
+        setMarqueeAnchorTicksByControl({});
+        if (clipNodeId) {
+          setSelectedControlByClip((prev) => ({ ...prev, [clipNodeId]: row.spec.id }));
+        }
+        setSelectedAnchorTicks(oldTicks);
+        void scrubClipPlayhead(anchor.clampedRatio);
+      }
+    };
+
+    cleanupTimelineDragRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  };
+
+  const jumpToAnchorKeyframe = (
+    controlId: TransformControlId,
+    anchor: ReconciledTransformKeyPoint,
+  ) => {
+    selectControlRow(controlId);
+    setSelectedAnchorTicks(anchor.ticks);
+    setViewWindow((prev) => revealRatioInTimelineWindow(prev, anchor.clampedRatio));
+    void scrubClipPlayhead(anchor.clampedRatio);
+  };
+
+  const startPanZoomDrag = (
+    e: React.PointerEvent<HTMLElement>,
+    mode: 'pan' | 'start' | 'end',
+    overrideInitialWindow?: TimelineViewportWindow,
+  ) => {
+    if (e.button !== 0 || !hasVideoClip) return;
+    e.preventDefault();
+    e.stopPropagation();
+    cleanupTimelineDragRef.current?.();
+
+    const trackEl = panZoomTrackRef.current;
+    if (!trackEl) return;
+    const trackRect = trackEl.getBoundingClientRect();
+    if (trackRect.width <= 0) return;
+
+    const targetEl = e.currentTarget;
+    const pointerId = e.pointerId;
+    capturePointerSafe(targetEl, pointerId);
+
+    const startX = e.clientX;
+    const trackWidth = trackRect.width;
+    const initial = overrideInitialWindow ?? viewWindow;
+
+    const applyDelta = (clientX: number) => {
+      const deltaRatio = (clientX - startX) / trackWidth;
+      if (mode === 'pan') {
+        setViewWindow(panTimelineWindow(initial, deltaRatio));
+      } else if (mode === 'start') {
+        setViewWindow(resizeTimelineWindowStart(initial, deltaRatio));
+      } else {
+        setViewWindow(resizeTimelineWindowEnd(initial, deltaRatio));
+      }
+    };
+
+    let finished = false;
+    const cleanup = () => {
+      if (finished) return;
+      finished = true;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      releasePointerSafe(targetEl, pointerId);
+      if (cleanupTimelineDragRef.current === cleanup) cleanupTimelineDragRef.current = null;
+    };
+    const onMove = (ev: PointerEvent) => {
+      applyDelta(ev.clientX);
+    };
+    const onCancel = () => {
+      setViewWindow(initial);
+      cleanup();
+    };
+    const onUp = (ev: PointerEvent) => {
+      applyDelta(ev.clientX);
+      cleanup();
+    };
+
+    cleanupTimelineDragRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  };
+
+  const handlePanZoomTrackPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || !hasVideoClip) return;
+    const trackEl = panZoomTrackRef.current;
+    if (!trackEl) return;
+    const rect = trackEl.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const clickRatio = clamp01((e.clientX - rect.left) / rect.width);
+    const jumped = panTimelineWindowToCenter(viewWindow, clickRatio);
+    setViewWindow(jumped);
+    startPanZoomDrag(e, 'pan', jumped);
+  };
+
+  const canResetAllTransform = Boolean(
+    hasVideoClip && activeTransform && !applying && !applyingEffects,
+  );
+
+  const handleResetAllTransform = async () => {
+    if (!canResetAllTransform || !activeTransform) return;
+    setRowResetTokens((prev) => ({
+      position: (prev.position ?? 0) + 1,
+      scale: (prev.scale ?? 0) + 1,
+      rotation: (prev.rotation ?? 0) + 1,
+      opacity: (prev.opacity ?? 0) + 1,
+    }));
+    setSelectedAnchorTicks(null);
+    setApplying(true);
+    try {
+      await resetCurvesTransformEffect({
+        clipNodeId: clipNodeId ?? undefined,
+        componentIndex: activeTransform.componentIndex,
+      });
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  // Determine active target for [◁x] Delete button
+  const selectedAnchorMatch = useMemo(() => {
+    if (!selectedAnchorTicks) return null;
+    const idx = activeRow.anchors.findIndex((a) => a.ticks === selectedAnchorTicks);
+    return idx >= 0 ? { anchor: activeRow.anchors[idx], index: idx } : null;
+  }, [activeRow, selectedAnchorTicks]);
+
+  const eraseTargetRows = useMemo(
+    () =>
+      selectedTargetEntries
+        .map((e) => e.row)
+        .filter((row) => canEraseControlCurve(row, playheadRatio, ticksPerFrame)),
+    [selectedTargetEntries, playheadRatio, ticksPerFrame],
+  );
+
+  const canEraseAppliedCurve = Boolean(
+    hasVideoClip && eraseTargetRows.length > 0 && !applying && !applyingEffects,
+  );
+
+  const handleEraseAppliedCurve = async () => {
+    if (!canEraseAppliedCurve || activeTransform == null) return;
+    const targets = selectedTargetEntries
+      .filter((entry) => canEraseControlCurve(entry.row, playheadRatio, ticksPerFrame))
+      .map((entry) => ({
+        controlId: entry.row.spec.id,
+        paramIndex: entry.row.spec.paramIndex,
+        segmentIndex: entry.segmentIndex,
+      }));
+    if (targets.length === 0) return;
+
+    setApplying(true);
+    try {
+      await clearAppliedCurvesToEndpoints({
+        clipNodeId: clipNodeId ?? undefined,
+        componentIndex: activeTransform.componentIndex,
+        targets,
+      });
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const singleFallbackEntry =
+    selectedTargetEntries.length === 1 && activeRow.anchors.length < 2
+      ? selectedTargetEntries[0]
+      : null;
+
+  const displayTargetRow = singleFallbackEntry ? singleFallbackEntry.row : activeRow;
+  const displayTargetSegment = singleFallbackEntry
+    ? singleFallbackEntry.segmentIndex !== null
+      ? (singleFallbackEntry.row.segments[singleFallbackEntry.segmentIndex] ?? null)
+      : null
+    : activeSegment;
+
+  // Segment contextual status label
+  const segmentBarLabel = useMemo(() => {
+    if (!activeRow) return 'Curves';
+    if (selectedTargetEntries.length > 1) {
+      const names = selectedTargetEntries.map((e) => e.row.spec.label).join(' + ');
+      return `${names} · ${selectedTargetEntries.length} propriedades`;
+    }
+    if (singleFallbackEntry) {
+      if (displayTargetSegment) {
+        return `${displayTargetRow.spec.label} · keyframes ${displayTargetSegment.index + 1} → ${displayTargetSegment.index + 2}`;
+      }
+      return `${displayTargetRow.spec.label} · ${displayTargetRow.anchors.length} keyframes`;
+    }
+    if (selectedAnchorMatch) {
+      return `${activeRow.spec.label} · keyframe ${selectedAnchorMatch.index + 1}`;
+    }
+    if (activeSegment) {
+      return `${activeRow.spec.label} · keyframes ${activeSegment.index + 1} → ${activeSegment.index + 2}`;
+    }
+    if (activeRow.anchors.length === 1) {
+      return `${activeRow.spec.label} · 1 keyframe`;
+    }
+    if (activeRow.anchors.length >= 2) {
+      return `${activeRow.spec.label} · ${activeRow.anchors.length} keyframes`;
+    }
+    return `${activeRow.spec.label} · sem keyframes`;
+  }, [
+    activeRow,
+    activeSegment,
+    selectedAnchorMatch,
+    selectedTargetEntries,
+    singleFallbackEntry,
+    displayTargetRow,
+    displayTargetSegment,
+  ]);
+
+  // Preview span on Premiere timeline
+  const previewSpan = useMemo(() => {
+    if (activeSegment) {
+      return {
+        startRatio: activeSegment.clampedStartRatio,
+        endRatio: activeSegment.clampedEndRatio,
+      };
+    }
+    if (activeRow.segments.length > 0) {
+      return {
+        startRatio: activeRow.segments[0].clampedStartRatio,
+        endRatio: activeRow.segments[activeRow.segments.length - 1].clampedEndRatio,
+      };
+    }
+    return null;
+  }, [activeSegment, activeRow]);
+
+  const canPreviewPremiere =
+    previewingCurveSegment ||
+    Boolean(
+      hasVideoClip &&
+        activeRow.anchors.length >= 2 &&
+        previewSpan &&
+        previewSpan.endRatio > previewSpan.startRatio + 1e-4,
+    );
+
+  const canApplyCurve = Boolean(
+    hasVideoClip && selectedTargetEntries.length > 0 && !applying && !applyingEffects,
+  );
+
+  const handleTogglePreviewPremiere = async () => {
+    if (previewingCurveSegment) {
+      await stopPreviewOnPremiere();
+      return;
+    }
+    if (!previewSpan || previewSpan.endRatio <= previewSpan.startRatio) return;
+    await previewSegmentOnPremiere({
+      clipNodeId: clipNodeId ?? undefined,
+      startRatio: previewSpan.startRatio,
+      endRatio: previewSpan.endRatio,
     });
   };
 
-  const handleApply = async () => {
-    if (selectedProps.length === 0 || applying) return;
+  const handleApplyCurve = async () => {
+    if (!canApplyCurve || selectedTargetEntries.length === 0) return;
     setApplying(true);
     try {
-      await applyCurveToProperties({
-        targets: selectedProps.map((p) => ({
-          componentIndex: p.componentIndex,
-          paramIndex: p.paramIndex,
+      await applyCurveToTransformTargets({
+        clipNodeId: clipNodeId ?? undefined,
+        ...(activeTransform ? { componentIndex: activeTransform.componentIndex } : {}),
+        targets: selectedTargetEntries.map((entry) => ({
+          controlId: entry.row.spec.id,
+          paramIndex: entry.row.spec.paramIndex,
+          kind: entry.row.spec.kind,
+          segmentIndex: entry.segmentIndex,
         })),
-        segmentIndex,
         curve,
         samples,
       });
@@ -262,20 +2027,41 @@ export const CurvesPanel: React.FC = () => {
     }
   };
 
-  const handleReset = async () => {
-    if (selectedBackupTargets.length === 0 || applying) return;
-    setApplying(true);
-    try {
-      await resetCurveProperties(
-        selectedBackupTargets.map((p) => ({
-          componentIndex: p.componentIndex,
-          paramIndex: p.paramIndex,
-        })),
-      );
-    } finally {
-      setApplying(false);
+  const handleSavePresetSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newPresetName.trim()) return;
+    const saved = saveCustomCurvePreset(newPresetName, curve);
+    if (saved) {
+      setNewPresetName('');
+      setAddingPreset(false);
     }
   };
+
+  const setCoordValue = (idx: 0 | 1 | 2 | 3, val: number) => {
+    setCurve((prev) => {
+      const next: CurveTuple = [...prev] as CurveTuple;
+      next[idx] = idx === 0 || idx === 2 ? clampX(val) : clampBezierY(val);
+      return next;
+    });
+  };
+
+  const handleRefresh = () => {
+    void refreshClipEffects();
+    void refreshAnimatedProperties();
+  };
+
+  const activeTransformNumber = useMemo(() => {
+    if (!activeTransform) return 1;
+    const idx = transformComponents.findIndex(
+      (c) => c.componentIndex === activeTransform.componentIndex,
+    );
+    return idx >= 0 ? idx + 1 : 1;
+  }, [activeTransform, transformComponents]);
+
+  const headerTitleText = clipEffectsState?.clipNodeId
+    ? `Clip: ${clipEffectsState.clipName ?? 'Clip'}${clipEffectsState.trackLabel ? ` · ${clipEffectsState.trackLabel}` : ''}`
+    : 'Nenhum clipe selecionado';
+  const headerTimecode = resolveHeaderTimecode(clipEffectsState);
 
   const p0 = { x: scales.xScale(0), y: scales.yScale(0) };
   const p1 = { x: scales.xScale(1), y: scales.yScale(1) };
@@ -286,356 +2072,1216 @@ export const CurvesPanel: React.FC = () => {
   const unitBottom = scales.yScale(0);
   const unitLeft = scales.xScale(0);
   const unitRight = scales.xScale(1);
-  const railX = side - Math.max(9, Math.round(pad.right * 0.42));
+
+  const scrollBodyStyle =
+    isWideLayout && layoutPrefs.layoutMode === 'split'
+      ? ({
+          '--curves-col-a': `${layoutPrefs.splitRatio}fr`,
+          '--curves-col-b': `${Number((1 - layoutPrefs.splitRatio).toFixed(4))}fr`,
+        } as React.CSSProperties)
+      : undefined;
+
+  const timelineGridStyle = {
+    '--curves-inspector-fr': `${layoutPrefs.inspectorRatio}fr`,
+    '--curves-timeline-fr': `${Number((1 - layoutPrefs.inspectorRatio).toFixed(4))}fr`,
+  } as React.CSSProperties;
+
+  const rootClassName = [
+    'curves-root',
+    isWideLayout ? 'curves-wide' : 'curves-narrow',
+    layoutPrefs.layoutMode === 'stacked' ? 'curves-stacked' : 'curves-split',
+  ].join(' ');
+
+  const inspectorPane = (
+    <section
+      key="inspector"
+      ref={motionPaneRef}
+      className="curves-pane curves-pane-motion"
+      data-drag-source={draggingPaneId === 'inspector' ? 'true' : undefined}
+      data-drop-target={dragOverPaneId === 'inspector' ? 'true' : undefined}
+    >
+      <div className="curves-pane-header">
+        <div
+          className="curves-pane-drag-handle"
+          title="Arraste para trocar a ordem dos painéis"
+          onPointerDown={(e) => startPaneReorderDrag(e, 'inspector')}
+          {...blockHtml5DragProps}
+        >
+          <GripVertical size={11} className="curves-pane-grip-icon" />
+          <span className="curves-pane-header-title">Effect Controls</span>
+        </div>
+        <div className="curves-pane-header-actions">
+          <button
+            type="button"
+            className="icon-btn curves-pane-action-btn"
+            title="Inverter posição dos painéis (Effect Controls ⇄ Curvas)"
+            aria-label="Inverter posição dos painéis"
+            onClick={handleSwapPanes}
+          >
+            <ArrowLeftRight size={11} />
+          </button>
+          <button
+            type="button"
+            className={`icon-btn curves-pane-action-btn ${layoutPrefs.layoutMode === 'stacked' ? 'active' : ''}`}
+            title={
+              layoutPrefs.layoutMode === 'split'
+                ? 'Empilhar painéis verticalmente'
+                : 'Exibir painéis lado a lado'
+            }
+            aria-label={
+              layoutPrefs.layoutMode === 'split'
+                ? 'Empilhar painéis verticalmente'
+                : 'Exibir painéis lado a lado'
+            }
+            onClick={handleToggleLayoutMode}
+          >
+            {layoutPrefs.layoutMode === 'split' ? <Rows2 size={11} /> : <Columns2 size={11} />}
+          </button>
+        </div>
+      </div>
+
+      {/* 2. Premiere Effect Controls Table: Left Inspector + Resizable Splitter + Right Keyframes */}
+      <div
+        ref={timelineGridRef}
+        className={`curves-timeline-grid ${motionCollapsed ? 'is-collapsed' : ''}`}
+        style={timelineGridStyle}
+      >
+                {/* Left Column: Header + 4 Aligned Table Rows + Footer Spacer */}
+                <div className="curves-controls-col">
+                  <div className="curves-inspector-header">
+                    <button
+                      type="button"
+                      className="curves-collapse-btn"
+                      aria-expanded={!motionCollapsed}
+                      title={
+                        motionCollapsed
+                          ? 'Expandir parâmetros Transform'
+                          : 'Recolher parâmetros Transform'
+                      }
+                      onClick={() => setMotionCollapsed((v) => !v)}
+                    >
+                      {motionCollapsed ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
+                    </button>
+
+                    <div className="curves-motion-menu-wrap" ref={motionMenuRef}>
+                      <button
+                        type="button"
+                        className={`curves-fx-selector-btn ${motionMenuOpen ? 'active' : ''}`}
+                        title="Selecionar ou criar instância de Transform"
+                        onClick={() => setMotionMenuOpen((v) => !v)}
+                      >
+                        <span className="ec-fx-badge" aria-hidden="true">
+                          fx
+                        </span>
+                        <span className="curves-fx-title">
+                          {activeTransform ? `Transform #${activeTransformNumber}` : 'Transform'}
+                        </span>
+                        {transformComponents.length > 1 && (
+                          <span className="curves-motion-badge">{transformComponents.length}</span>
+                        )}
+                        <ChevronDown size={10} className="curves-fx-caret" />
+                      </button>
+
+                      {motionMenuOpen && (
+                        <div className="curves-motion-popover" role="menu">
+                          {transformComponents.length === 0 ? (
+                            <div className="curves-motion-empty">
+                              Nenhum Transform no clipe (criado automaticamente ao editar)
+                            </div>
+                          ) : (
+                            transformComponents.map((comp, idx) => {
+                              const isSelected =
+                                activeTransform?.componentIndex === comp.componentIndex;
+                              return (
+                                <button
+                                  key={comp.componentIndex}
+                                  type="button"
+                                  role="menuitemradio"
+                                  aria-checked={isSelected}
+                                  className={`curves-motion-item ${isSelected ? 'active' : ''}`}
+                                  onClick={() => {
+                                    if (clipNodeId) {
+                                      selectTransformForClip(clipNodeId, comp.componentIndex);
+                                    }
+                                    setMotionMenuOpen(false);
+                                  }}
+                                >
+                                  <span>Transform #{idx + 1}</span>
+                                  {isSelected && <span className="curves-motion-dot" />}
+                                </button>
+                              );
+                            })
+                          )}
+                          <div className="curves-motion-divider" />
+                          <button
+                            type="button"
+                            className="curves-motion-add-btn"
+                            onClick={() => {
+                              setMotionMenuOpen(false);
+                              void createAdditionalTransformForClip(clipNodeId ?? undefined);
+                            }}
+                          >
+                            <Plus size={11} />
+                            <span>+ Novo Transform</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      className="curves-global-reset-btn"
+                      disabled={!canResetAllTransform}
+                      title={
+                        activeTransform
+                          ? 'Resetar todos os parâmetros e keyframes do Transform'
+                          : 'Nenhum Transform aplicado no clipe ainda'
+                      }
+                      aria-label="Resetar efeito Transform"
+                      onClick={() => void handleResetAllTransform()}
+                    >
+                      <RotateCcw size={10} />
+                    </button>
+                  </div>
+
+                  {!motionCollapsed &&
+                    controlRows.map((row) => {
+                      const isRowActive = activeRow.spec.id === row.spec.id;
+                      const isTargetRow =
+                        row.anchors.length >= 2 && selectedControlSet.has(row.spec.id);
+                      const [posX, posY] =
+                        row.spec.id === 'position'
+                          ? formatPositionPixels(row.value, seqWidth, seqHeight)
+                          : [0, 0];
+                      const posPixels =
+                        row.spec.id === 'position'
+                          ? normalizedPointToPixels(row.value, seqWidth, seqHeight)
+                          : [0, 0];
+                      const nav = resolveRowKeyframeNavigation({
+                        anchors: row.anchors,
+                        keyAtPlayhead: row.keyAtPlayhead,
+                        playheadRatio,
+                      });
+
+                      return (
+                        <div
+                          key={row.spec.id}
+                          className={`curves-control-row ${isRowActive ? 'active' : ''} ${isTargetRow ? 'is-target' : ''}`}
+                          onClick={(e) => handleControlRowClick(e, row)}
+                        >
+                          <button
+                            type="button"
+                            className={`curves-stopwatch-btn ${row.isTimeVarying ? 'active' : ''}`}
+                            title={
+                              row.isTimeVarying
+                                ? `Desativar keyframes de ${row.spec.label}`
+                                : `Ativar keyframes de ${row.spec.label} no playhead`
+                            }
+                            aria-label={`Alternar animação de ${row.spec.label}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              selectControlRow(row.spec.id);
+                              void setCurvesTransformParam({
+                                clipNodeId: clipNodeId ?? undefined,
+                                controlId: row.spec.id,
+                                ...(row.isTimeVarying
+                                  ? { setTimeVarying: false }
+                                  : { toggleKeyframeAtPlayhead: true }),
+                              });
+                            }}
+                          >
+                            <Timer size={12} />
+                          </button>
+
+                          <span className="curves-control-label" title={row.spec.label}>
+                            {row.spec.label}
+                          </span>
+
+                          <div
+                            className="curves-values-cell"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              selectControlRow(row.spec.id);
+                            }}
+                          >
+                            {row.spec.id === 'position' ? (
+                              <>
+                                <ScrubbablePillInput
+                                  className="curves-pill-coord"
+                                  numericValue={Math.round(posPixels[0])}
+                                  displayValue={String(posX)}
+                                  scopeKey={pillScopeKey}
+                                  resetToken={rowResetTokens.position ?? 0}
+                                  hasError={hasHostError}
+                                  ariaLabel="Position X"
+                                  title="Posição X (px) — arraste ou clique para digitar"
+                                  stepPerPx={1}
+                                  formatRawEdit={(v) => String(Math.round(v))}
+                                  parseEdit={parsePositionAxisInput}
+                                  onChangeValue={(nextX) => {
+                                    const nextNorm = buildNormalizedPositionFromAxisEdit(
+                                      row.value,
+                                      'x',
+                                      nextX,
+                                      seqWidth,
+                                      seqHeight,
+                                    );
+                                    return setCurvesTransformParam({
+                                      clipNodeId: clipNodeId ?? undefined,
+                                      controlId: 'position',
+                                      value: nextNorm,
+                                    });
+                                  }}
+                                  onBeginInteraction={beginEffectsInteraction}
+                                  onEndInteraction={endEffectsInteraction}
+                                />
+                                <ScrubbablePillInput
+                                  className="curves-pill-coord"
+                                  numericValue={Math.round(posPixels[1])}
+                                  displayValue={String(posY)}
+                                  scopeKey={pillScopeKey}
+                                  resetToken={rowResetTokens.position ?? 0}
+                                  hasError={hasHostError}
+                                  ariaLabel="Position Y"
+                                  title="Posição Y (px) — arraste ou clique para digitar"
+                                  stepPerPx={1}
+                                  formatRawEdit={(v) => String(Math.round(v))}
+                                  parseEdit={parsePositionAxisInput}
+                                  onChangeValue={(nextY) => {
+                                    const nextNorm = buildNormalizedPositionFromAxisEdit(
+                                      row.value,
+                                      'y',
+                                      nextY,
+                                      seqWidth,
+                                      seqHeight,
+                                    );
+                                    return setCurvesTransformParam({
+                                      clipNodeId: clipNodeId ?? undefined,
+                                      controlId: 'position',
+                                      value: nextNorm,
+                                    });
+                                  }}
+                                  onBeginInteraction={beginEffectsInteraction}
+                                  onEndInteraction={endEffectsInteraction}
+                                />
+                              </>
+                            ) : row.spec.id === 'scale' ? (
+                              <ScrubbablePillInput
+                                numericValue={Number(row.value)}
+                                displayValue={formatScaleDisplay(row.value)}
+                                scopeKey={pillScopeKey}
+                                resetToken={rowResetTokens.scale ?? 0}
+                                hasError={hasHostError}
+                                ariaLabel="Scale"
+                                title="Scale (%) — arraste ou clique para digitar"
+                                min={0}
+                                max={10000}
+                                stepPerPx={0.5}
+                                formatRawEdit={(v) => formatScaleDisplay(v)}
+                                parseEdit={parseScaleInput}
+                                onChangeValue={(nextVal) =>
+                                  setCurvesTransformParam({
+                                    clipNodeId: clipNodeId ?? undefined,
+                                    controlId: 'scale',
+                                    value: nextVal,
+                                  })
+                                }
+                                onBeginInteraction={beginEffectsInteraction}
+                                onEndInteraction={endEffectsInteraction}
+                              />
+                            ) : row.spec.id === 'rotation' ? (
+                              <ScrubbablePillInput
+                                numericValue={Number(row.value)}
+                                displayValue={formatRotationDisplay(row.value)}
+                                scopeKey={pillScopeKey}
+                                resetToken={rowResetTokens.rotation ?? 0}
+                                hasError={hasHostError}
+                                ariaLabel="Rotation"
+                                title="Rotation (°) — arraste ou clique para digitar"
+                                stepPerPx={0.5}
+                                formatRawEdit={(v) =>
+                                  Number(v.toFixed(1)).toString().replace('.', ',')
+                                }
+                                formatDisplay={formatRotationDisplay}
+                                parseEdit={parseRotationInput}
+                                onChangeValue={(nextVal) =>
+                                  setCurvesTransformParam({
+                                    clipNodeId: clipNodeId ?? undefined,
+                                    controlId: 'rotation',
+                                    value: nextVal,
+                                  })
+                                }
+                                onBeginInteraction={beginEffectsInteraction}
+                                onEndInteraction={endEffectsInteraction}
+                              />
+                            ) : (
+                              <ScrubbablePillInput
+                                numericValue={Number(row.value)}
+                                displayValue={formatOpacityDisplay(row.value)}
+                                scopeKey={pillScopeKey}
+                                resetToken={rowResetTokens.opacity ?? 0}
+                                hasError={hasHostError}
+                                ariaLabel="Opacity"
+                                title="Opacity (%) — arraste ou clique para digitar"
+                                min={0}
+                                max={100}
+                                stepPerPx={0.5}
+                                formatRawEdit={(v) => formatOpacityDisplay(v).replace('%', '')}
+                                formatDisplay={formatOpacityDisplay}
+                                parseEdit={parseOpacityInput}
+                                onChangeValue={(nextVal) =>
+                                  setCurvesTransformParam({
+                                    clipNodeId: clipNodeId ?? undefined,
+                                    controlId: 'opacity',
+                                    value: nextVal,
+                                  })
+                                }
+                                onBeginInteraction={beginEffectsInteraction}
+                                onEndInteraction={endEffectsInteraction}
+                              />
+                            )}
+                          </div>
+
+                          <div
+                            className="curves-kf-nav-group"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              className="curves-kf-nav-btn curves-kf-prev-btn"
+                              disabled={!hasVideoClip || !nav.prevAnchor}
+                              title={
+                                nav.prevAnchor
+                                  ? `Ir para keyframe anterior de ${row.spec.label} (${nav.prevAnchor.relSeconds.toFixed(2)}s)`
+                                  : `Sem keyframe anterior em ${row.spec.label}`
+                              }
+                              aria-label={`Keyframe anterior de ${row.spec.label}`}
+                              onClick={() => {
+                                if (!nav.prevAnchor) return;
+                                jumpToAnchorKeyframe(row.spec.id, nav.prevAnchor);
+                              }}
+                            >
+                              <svg width="6" height="8" viewBox="0 0 6 8" aria-hidden="true">
+                                <polygon points="5,1 1,4 5,7" fill="currentColor" />
+                              </svg>
+                            </button>
+
+                            <button
+                              type="button"
+                              className={`curves-kf-toggle-btn ${row.keyAtPlayhead ? 'active' : ''}`}
+                              disabled={!hasVideoClip}
+                              title={
+                                row.keyAtPlayhead
+                                  ? `Remover keyframe de ${row.spec.label} no playhead`
+                                  : row.isTimeVarying
+                                    ? `Adicionar keyframe de ${row.spec.label} no playhead`
+                                    : `Ativar animação e adicionar keyframe de ${row.spec.label} no playhead`
+                              }
+                              aria-label={`Alternar keyframe de ${row.spec.label} no playhead`}
+                              onClick={() => {
+                                selectControlRow(row.spec.id);
+                                if (row.keyAtPlayhead && row.componentIndex !== null) {
+                                  if (selectedAnchorTicks === row.keyAtPlayhead.ticks) {
+                                    setSelectedAnchorTicks(null);
+                                  }
+                                  void removeCurvesTransformKeyframe({
+                                    clipNodeId: clipNodeId ?? undefined,
+                                    componentIndex: row.componentIndex,
+                                    paramIndex: row.spec.paramIndex,
+                                    ticks: row.keyAtPlayhead.ticks,
+                                  });
+                                  return;
+                                }
+                                void setCurvesTransformParam({
+                                  clipNodeId: clipNodeId ?? undefined,
+                                  controlId: row.spec.id,
+                                  toggleKeyframeAtPlayhead: true,
+                                });
+                              }}
+                            >
+                              <span className="curves-kf-toggle-diamond" />
+                            </button>
+
+                            <button
+                              type="button"
+                              className="curves-kf-nav-btn curves-kf-next-btn"
+                              disabled={!hasVideoClip || !nav.nextAnchor}
+                              title={
+                                nav.nextAnchor
+                                  ? `Ir para próximo keyframe de ${row.spec.label} (${nav.nextAnchor.relSeconds.toFixed(2)}s)`
+                                  : `Sem próximo keyframe em ${row.spec.label}`
+                              }
+                              aria-label={`Próximo keyframe de ${row.spec.label}`}
+                              onClick={() => {
+                                if (!nav.nextAnchor) return;
+                                jumpToAnchorKeyframe(row.spec.id, nav.nextAnchor);
+                              }}
+                            >
+                              <svg width="6" height="8" viewBox="0 0 6 8" aria-hidden="true">
+                                <polygon points="1,1 5,4 1,7" fill="currentColor" />
+                              </svg>
+                            </button>
+                          </div>
+
+                          <button
+                            type="button"
+                            className="curves-row-reset-btn"
+                            title={`Resetar ${row.spec.label} para padrão`}
+                            aria-label={`Resetar ${row.spec.label}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              selectControlRow(row.spec.id);
+                              setRowResetTokens((prev) => ({
+                                ...prev,
+                                [row.spec.id]: (prev[row.spec.id] ?? 0) + 1,
+                              }));
+                              if (!activeTransform && valuesMatch(row.value, row.spec.defaultValue)) {
+                                return;
+                              }
+                              void setCurvesTransformParam({
+                                clipNodeId: clipNodeId ?? undefined,
+                                controlId: row.spec.id,
+                                value: row.spec.defaultValue,
+                              });
+                            }}
+                          >
+                            <RotateCcw size={10} />
+                          </button>
+                        </div>
+                      );
+                    })}
+
+                  {!motionCollapsed && (
+                    <div className="curves-controls-footer-spacer" aria-hidden="true" />
+                  )}
+                </div>
+
+                {/* Resizable Inspector | Timeline Column Divider */}
+                <div
+                  className="curves-inspector-splitter"
+                  data-dragging={activeSplitter === 'inspector' ? 'true' : undefined}
+                  title="Arraste para redimensionar as colunas (duplo clique para restaurar)"
+                  onPointerDown={startInspectorSplitterDrag}
+                  onDoubleClick={() =>
+                    setLayoutPrefs((prev) => ({
+                      ...prev,
+                      inspectorRatio: DEFAULT_CURVES_LAYOUT_PREFS.inspectorRatio,
+                    }))
+                  }
+                  {...blockHtml5DragProps}
+                />
+
+                {/* Right Column: Synchronized Ruler + 4 Lanes + Unified Pan/Zoom Bar */}
+                <div className="curves-timeline-col">
+                  <div
+                    ref={timelineScrollRef}
+                    className="curves-lanes-viewport"
+                    onWheel={(e) => {
+                      if (
+                        zoom > 1.01 &&
+                        Math.abs(e.deltaX) > Math.abs(e.deltaY) &&
+                        Math.abs(e.deltaX) > 0
+                      ) {
+                        const width = Math.max(120, e.currentTarget.clientWidth);
+                        const span = viewWindow.end - viewWindow.start;
+                        const deltaRatio = (e.deltaX / width) * span;
+                        setViewWindow((prev) => panTimelineWindow(prev, deltaRatio));
+                      }
+                    }}
+                  >
+                    <div
+                      ref={timelineCanvasRef}
+                      className="curves-timeline-canvas"
+                      style={{
+                        width: `${zoom * 100}%`,
+                        transform: `translateX(-${viewWindow.start * 100}%)`,
+                      }}
+                      {...blockHtml5DragProps}
+                    >
+                      {/* Continuous blue vertical playhead across ruler, tracks & backdrop */}
+                      <div
+                        className="curves-playhead-line"
+                        style={{ left: `${playheadRatio * 100}%` }}
+                        aria-hidden="true"
+                      >
+                        <span className="curves-playhead-cap" />
+                      </div>
+
+                      {/* Top Ruler */}
+                      <div
+                        className="curves-ruler"
+                        title="Clique ou arraste para mover o playhead no clipe"
+                        onPointerDown={(e) => startPlayheadScrub(e)}
+                        {...blockHtml5DragProps}
+                      >
+                        {rulerTicks.map((tick, idx) => (
+                          <div
+                            key={`${tick.ratio}-${idx}`}
+                            className={`curves-ruler-tick ${tick.isMajor ? 'major' : 'minor'} ${tick.ratio > 0.96 ? 'edge-right' : ''}`}
+                            style={{ left: `${tick.ratio * 100}%` }}
+                          >
+                            <span className="curves-ruler-mark" />
+                            {tick.isMajor && tick.label && (
+                              <span className="curves-ruler-label">{tick.label}</span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+
+                      {/* 4 Keyframe Lanes */}
+                      {!motionCollapsed &&
+                        controlRows.map((row) => {
+                          const isRowActive = activeRow.spec.id === row.spec.id;
+                          const isTargetRow =
+                            row.anchors.length >= 2 && selectedControlSet.has(row.spec.id);
+                          const marqueeTicks = marqueeAnchorTicksByControl[row.spec.id];
+                          return (
+                            <div
+                              key={row.spec.id}
+                              ref={(el) => {
+                                trackLaneRefs.current[row.spec.id] = el;
+                              }}
+                              className={`curves-track-lane ${isRowActive ? 'active' : ''} ${isTargetRow ? 'is-target' : ''}`}
+                              title="Clique para mover o playhead ou arraste em caixa para selecionar múltiplos keyframes/propriedades"
+                              onPointerDown={(e) =>
+                                handleTimelineLaneOrBackdropPointerDown(e, row.spec.id)
+                              }
+                              {...blockHtml5DragProps}
+                            >
+                              <div className="curves-track-line" />
+
+                              {row.segments.map((seg) => {
+                                const isSelectedSeg =
+                                  isRowActive && activeSegment?.index === seg.index;
+                                const spanWidthPct = Math.max(
+                                  0,
+                                  (seg.clampedEndRatio - seg.clampedStartRatio) * 100,
+                                );
+                                return (
+                                  <div
+                                    key={`${seg.startTicks}:${seg.endTicks}:${seg.index}`}
+                                    className={`curves-segment-bar ${isSelectedSeg ? 'active' : ''} ${seg.isBaked ? 'baked' : ''}`}
+                                    style={{
+                                      left: `${seg.clampedStartRatio * 100}%`,
+                                      width: `${spanWidthPct}%`,
+                                    }}
+                                    title={`${row.spec.label} · keyframes ${seg.index + 1} → ${seg.index + 2} (${seg.startTimecode} → ${seg.endTimecode})`}
+                                    onPointerDown={(e) =>
+                                      handleSegmentBarPointerDown(e, row.spec.id, seg.index)
+                                    }
+                                    {...blockHtml5DragProps}
+                                  />
+                                );
+                              })}
+
+                              {row.anchors.map((anchor, idx) => {
+                                const isDragging =
+                                  kfDragPreview !== null &&
+                                  kfDragPreview.controlId === row.spec.id &&
+                                  kfDragPreview.oldTicks === anchor.ticks;
+                                const ratio = isDragging
+                                  ? kfDragPreview.offsetRatio
+                                  : anchor.clampedRatio;
+                                const isSelectedAnchor =
+                                  (isRowActive && selectedAnchorTicks === anchor.ticks) ||
+                                  Boolean(marqueeTicks?.includes(anchor.ticks));
+                                const hasTouchingBaked = row.segments.some(
+                                  (seg) =>
+                                    seg.isBaked &&
+                                    (seg.startTicks === anchor.ticks ||
+                                      seg.endTicks === anchor.ticks),
+                                );
+                                return (
+                                  <button
+                                    key={anchor.ticks || `kf-${idx}`}
+                                    type="button"
+                                    aria-label={`${row.spec.label} keyframe ${idx + 1}`}
+                                    className={`curves-kf-diamond ${isSelectedAnchor ? 'selected' : ''} ${hasTouchingBaked ? 'baked' : ''} ${anchor.outOfTrim ? 'out-of-trim' : ''} ${isDragging ? 'dragging' : ''}`}
+                                    style={{ left: `${ratio * 100}%` }}
+                                    title={`${row.spec.label} KF #${idx + 1} (${anchor.relSeconds.toFixed(2)}s)${anchor.outOfTrim ? ' · fora do corte' : ''} — clique para selecionar ou arraste`}
+                                    onPointerDown={(e) => handleDiamondPointerDown(e, row, anchor)}
+                                    {...blockHtml5DragProps}
+                                  />
+                                );
+                              })}
+                            </div>
+                          );
+                        })}
+
+                      {!motionCollapsed && (
+                        <div
+                          className="curves-lanes-backdrop"
+                          onPointerDown={(e) => handleTimelineLaneOrBackdropPointerDown(e)}
+                          {...blockHtml5DragProps}
+                        />
+                      )}
+
+                      {marqueeBox && (
+                        <div
+                          className="curves-marquee-box"
+                          aria-hidden="true"
+                          style={{
+                            left: `${Math.min(marqueeBox.startX, marqueeBox.currentX)}px`,
+                            top: `${Math.min(marqueeBox.startY, marqueeBox.currentY)}px`,
+                            width: `${Math.abs(marqueeBox.currentX - marqueeBox.startX)}px`,
+                            height: `${Math.abs(marqueeBox.currentY - marqueeBox.startY)}px`,
+                          }}
+                        />
+                      )}
+                    </div>
+                  </div>
+
+                  {!motionCollapsed && (
+                    <div
+                      className={`curves-panzoom-bar ${zoom > 1.01 ? 'is-zoomed' : ''}`}
+                      title={`Janela da timeline (${zoom.toFixed(1)}x) — arraste o centro para mover, as alças circulares para zoom ou clique duplo para 1x`}
+                      onDoubleClick={() => setViewWindow({ start: 0, end: 1 })}
+                      {...blockHtml5DragProps}
+                    >
+                      <div
+                        ref={panZoomTrackRef}
+                        className="curves-panzoom-track"
+                        onPointerDown={handlePanZoomTrackPointerDown}
+                        {...blockHtml5DragProps}
+                      >
+                        <div
+                          className="curves-panzoom-thumb"
+                          style={{
+                            left: `${viewWindow.start * 100}%`,
+                            width: `${(viewWindow.end - viewWindow.start) * 100}%`,
+                          }}
+                          title="Arraste para deslocar a janela visível da timeline"
+                          aria-label="Mover janela visível da timeline"
+                          onPointerDown={(e) => startPanZoomDrag(e, 'pan')}
+                          {...blockHtml5DragProps}
+                        />
+                        <button
+                          type="button"
+                          className="curves-panzoom-handle curves-panzoom-handle-left"
+                          style={{ left: `${viewWindow.start * 100}%` }}
+                          title="Arraste para ajustar início e zoom da timeline"
+                          aria-label="Alça esquerda de zoom da timeline"
+                          onPointerDown={(e) => startPanZoomDrag(e, 'start')}
+                          {...blockHtml5DragProps}
+                        />
+                        <button
+                          type="button"
+                          className="curves-panzoom-handle curves-panzoom-handle-right"
+                          style={{ left: `${viewWindow.end * 100}%` }}
+                          title="Arraste para ajustar fim e zoom da timeline"
+                          aria-label="Alça direita de zoom da timeline"
+                          onPointerDown={(e) => startPanZoomDrag(e, 'end')}
+                          {...blockHtml5DragProps}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </section>
+  );
+
+  const editorPane = (
+            <section
+              key="editor"
+              ref={editorPaneRef}
+              className="curves-pane curves-pane-editor"
+              data-drag-source={draggingPaneId === 'editor' ? 'true' : undefined}
+              data-drop-target={dragOverPaneId === 'editor' ? 'true' : undefined}
+            >
+              <div className="curves-pane-header">
+                <div
+                  className="curves-pane-drag-handle"
+                  title="Arraste para trocar a ordem dos painéis"
+                  onPointerDown={(e) => startPaneReorderDrag(e, 'editor')}
+                  {...blockHtml5DragProps}
+                >
+                  <GripVertical size={11} className="curves-pane-grip-icon" />
+                  <span className="curves-pane-header-title">Curvas · Smoothify</span>
+                </div>
+                <div className="curves-pane-header-actions">
+                  {selectedTargetEntries.length > 0 && (
+                    <span className="curves-pane-target-badge">
+                      {selectedTargetEntries.length > 1
+                        ? `${selectedTargetEntries.length} alvos`
+                        : displayTargetRow.spec.label}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className="icon-btn curves-pane-action-btn"
+                    title="Inverter posição dos painéis (Effect Controls ⇄ Curvas)"
+                    aria-label="Inverter posição dos painéis"
+                    onClick={handleSwapPanes}
+                  >
+                    <ArrowLeftRight size={11} />
+                  </button>
+                </div>
+              </div>
+
+              {/* 4. Middle Contextual Segment Bar */}
+            <div className="curves-segment-bar-header">
+              <div className="curves-segment-meta">
+                <span className="curves-segment-label">{segmentBarLabel}</span>
+                {selectedTargetEntries.some((e) => e.row.segments.some((s) => s.isBaked)) && (
+                  <span className="curves-segment-baked-badge">Curva</span>
+                )}
+              </div>
+              <div className="curves-segment-actions">
+                <button
+                  type="button"
+                  className="icon-btn curves-seg-icon-btn curves-erase-btn"
+                  disabled={!canEraseAppliedCurve}
+                  title={
+                    canEraseAppliedCurve
+                      ? `Apagar curva aplicada em ${eraseTargetRows.map((r) => r.spec.label).join(' + ')} (mantém os 2 keyframes originais)`
+                      : 'Nenhuma curva aplicada para apagar (mantendo os 2 keyframes originais)'
+                  }
+                  aria-label="Apagar curva aplicada e manter keyframes originais"
+                  onClick={() => void handleEraseAppliedCurve()}
+                >
+                  <Trash2 size={12} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn curves-seg-icon-btn"
+                  title="Desfazer no Premiere (Ctrl/Cmd+Z)"
+                  aria-label="Desfazer"
+                  onClick={() => void undo()}
+                >
+                  <Undo2 size={12} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn curves-seg-icon-btn"
+                  title="Refazer no Premiere (Ctrl/Cmd+Shift+Z)"
+                  aria-label="Refazer"
+                  onClick={() => void redo()}
+                >
+                  <Redo2 size={12} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn curves-seg-icon-btn"
+                  title="Restaurar curva do editor para Ease padrão"
+                  aria-label="Resetar curva do editor"
+                  onClick={() => setCurve(DEFAULT_EASE_CURVE)}
+                >
+                  <RotateCcw size={12} />
+                </button>
+              </div>
+            </div>
+
+            {animatedControlIds.length >= 2 && (
+              <div
+                className="curves-target-pills"
+                role="group"
+                aria-label="Propriedades para aplicar ou apagar curva"
+              >
+                <span className="curves-target-pills-label">Aplicar em:</span>
+                {animatedControlIds.map((id) => {
+                  const ctrlRow = controlRows.find((r) => r.spec.id === id);
+                  if (!ctrlRow) return null;
+                  const active = selectedControlSet.has(id);
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      className={`curves-target-pill ${active ? 'active' : ''}`}
+                      aria-pressed={active}
+                      title={
+                        active
+                          ? `Remover ${ctrlRow.spec.label} da seleção simultânea`
+                          : `Incluir ${ctrlRow.spec.label} para aplicar/apagar simultaneamente`
+                      }
+                      onClick={() => handleToggleTargetControl(id)}
+                    >
+                      {ctrlRow.spec.label}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  className={`curves-target-pill curves-target-pill-all ${allAnimatedSelected ? 'active' : ''}`}
+                  aria-pressed={allAnimatedSelected}
+                  title={
+                    allAnimatedSelected
+                      ? 'Voltar para apenas o controle ativo'
+                      : 'Selecionar todas as propriedades animadas simultaneamente'
+                  }
+                  onClick={handleToggleAllTargetControls}
+                >
+                  Todas
+                </button>
+              </div>
+            )}
+
+            {/* 5. Dark Bezier Curve Canvas */}
+            <div ref={stageRef} className="curves-canvas-card" {...blockHtml5DragProps}>
+              <button
+                type="button"
+                className={`curves-coords-toggle-btn ${coordsOpen ? 'active' : ''}`}
+                title="Coordenadas numéricas e resolução de samples"
+                aria-label="Abrir coordenadas numéricas e samples"
+                onClick={() => setCoordsOpen((v) => !v)}
+              >
+                <SlidersHorizontal size={11} />
+              </button>
+
+              {coordsOpen && (
+                <div className="curves-coords-popover">
+                  <div className="curves-coords-grid">
+                    {(
+                      [
+                        ['x1', 0, 0, 1],
+                        ['y1', 1, -1.5, 2.2],
+                        ['x2', 2, 0, 1],
+                        ['y2', 3, -1.5, 2.2],
+                      ] as const
+                    ).map(([label, idx, min, max]) => (
+                      <BufferedCoordInput
+                        key={label}
+                        label={label}
+                        value={curve[idx]}
+                        min={min}
+                        max={max}
+                        onCommit={(val) => setCoordValue(idx, val)}
+                      />
+                    ))}
+                  </div>
+                  <div className="curves-samples-section">
+                    <div className="curves-samples-header">
+                      <span className="prop-label">
+                        {samples === 0 ? 'Amostras: Frame a frame (Auto)' : `Amostras: ${samples}`}
+                      </span>
+                      <button
+                        type="button"
+                        className={`curves-samples-auto-btn ${samples === 0 ? 'active' : ''}`}
+                        aria-pressed={samples === 0}
+                        title="Alternar entre frame a frame automático e amostragem manual"
+                        onClick={() => setSamples((prev) => (prev === 0 ? 24 : 0))}
+                      >
+                        Auto
+                      </button>
+                    </div>
+                    <div className={`curves-samples-row ${samples === 0 ? 'is-auto' : ''}`}>
+                      <input
+                        type="range"
+                        min={8}
+                        max={120}
+                        step={1}
+                        aria-label="Amostras manuais"
+                        value={samples > 0 ? samples : 24}
+                        onChange={(e) => setSamples(Number(e.target.value))}
+                        {...blockHtml5DragProps}
+                      />
+                      <span className="curves-badge">{samples === 0 ? 'Auto' : samples}</span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <svg
+                ref={svgRef}
+                width={canvasWidth}
+                height={canvasHeight}
+                viewBox={`0 0 ${canvasWidth} ${canvasHeight}`}
+                className="curves-svg"
+                {...blockHtml5DragProps}
+              >
+                {/* 0..1 reference box */}
+                <rect
+                  x={unitLeft}
+                  y={unitTop}
+                  width={Math.max(1, unitRight - unitLeft)}
+                  height={Math.max(1, unitBottom - unitTop)}
+                  fill="rgba(255,255,255,0.015)"
+                  stroke="rgba(255,255,255,0.12)"
+                  strokeWidth={1}
+                />
+
+                {/* Subtle inner grid */}
+                {[0.25, 0.5, 0.75].map((tick) => (
+                  <g key={tick}>
+                    <line
+                      x1={scales.xScale(tick)}
+                      y1={unitTop}
+                      x2={scales.xScale(tick)}
+                      y2={unitBottom}
+                      stroke="rgba(255,255,255,0.045)"
+                    />
+                    <line
+                      x1={unitLeft}
+                      y1={scales.yScale(tick)}
+                      x2={unitRight}
+                      y2={scales.yScale(tick)}
+                      stroke="rgba(255,255,255,0.045)"
+                    />
+                  </g>
+                ))}
+
+                {/* Linear reference diagonal */}
+                <line
+                  x1={p0.x}
+                  y1={p0.y}
+                  x2={p1.x}
+                  y2={p1.y}
+                  stroke="rgba(255,255,255,0.1)"
+                  strokeDasharray="3 3"
+                />
+
+                {/* Emerald / teal tangent arms */}
+                <line
+                  x1={p0.x}
+                  y1={p0.y}
+                  x2={c1.x}
+                  y2={c1.y}
+                  stroke="rgba(45, 212, 191, 0.8)"
+                  strokeWidth={1.5}
+                />
+                <line
+                  x1={p1.x}
+                  y1={p1.y}
+                  x2={c2.x}
+                  y2={c2.y}
+                  stroke="rgba(45, 212, 191, 0.8)"
+                  strokeWidth={1.5}
+                />
+
+                {/* Smooth Bezier curve */}
+                <path
+                  d={curvePathD}
+                  fill="none"
+                  stroke="#3d8bff"
+                  strokeWidth={2.4}
+                  strokeLinecap="round"
+                />
+
+                {/* Anchor endpoints */}
+                <circle cx={p0.x} cy={p0.y} r={3.2} fill="#cfd2dc" />
+                <circle cx={p1.x} cy={p1.y} r={3.2} fill="#cfd2dc" />
+
+                {/* Both draggable handles in emerald / teal */}
+                <circle
+                  className="curve-handle-1 curve-handle"
+                  cx={c1.x}
+                  cy={c1.y}
+                  r={5.8}
+                  fill="#34d399"
+                  stroke="#0e1116"
+                  strokeWidth={1.6}
+                />
+                <circle
+                  className="curve-handle-2 curve-handle"
+                  cx={c2.x}
+                  cy={c2.y}
+                  r={5.8}
+                  fill="#2dd4bf"
+                  stroke="#0e1116"
+                  strokeWidth={1.6}
+                />
+              </svg>
+            </div>
+
+            {/* 6. Presets 6-column Grid + Inline Save */}
+            <div className="curves-presets-section">
+              <div className="curves-presets-grid">
+                {CURVE_BUILTIN_PRESETS.map((preset) => (
+                  <PresetCurveCard
+                    key={preset.id}
+                    label={preset.label}
+                    curve={preset.curve}
+                    active={curvesMatch(curve, preset.curve)}
+                    onSelect={() => setCurve([...preset.curve] as CurveTuple)}
+                  />
+                ))}
+
+                {curvePresets.map((preset) => (
+                  <PresetCurveCard
+                    key={preset.id}
+                    label={preset.name}
+                    curve={preset.curve}
+                    active={curvesMatch(curve, preset.curve)}
+                    onSelect={() => setCurve([...preset.curve] as CurveTuple)}
+                    onDelete={() => deleteCustomCurvePreset(preset.id)}
+                  />
+                ))}
+
+                <button
+                  type="button"
+                  className={`curves-preset-card curves-preset-add-card ${addingPreset ? 'active' : ''}`}
+                  title="Salvar curva atual como preset customizado"
+                  aria-label="Salvar novo preset de curva"
+                  onClick={() => setAddingPreset((v) => !v)}
+                >
+                  <Plus size={15} />
+                </button>
+              </div>
+
+              {addingPreset && (
+                <form className="curves-preset-inline-form" onSubmit={handleSavePresetSubmit}>
+                  <input
+                    ref={presetInputRef}
+                    type="text"
+                    className="prop-input curves-preset-inline-input"
+                    value={newPresetName}
+                    placeholder="Nome..."
+                    onChange={(e) => setNewPresetName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        setAddingPreset(false);
+                        setNewPresetName('');
+                      }
+                    }}
+                    {...blockHtml5DragProps}
+                  />
+                  <button
+                    type="submit"
+                    className="btn-primary curves-preset-save-btn"
+                    disabled={!newPresetName.trim()}
+                  >
+                    Salvar
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary curves-preset-cancel-btn"
+                    onClick={() => {
+                      setAddingPreset(false);
+                      setNewPresetName('');
+                    }}
+                  >
+                    Cancelar
+                  </button>
+                </form>
+              )}
+            </div>
+
+          {/* 7. Action Footer anchored directly inside Curves / Smoothify pane */}
+          <div className="curves-footer">
+            <div className="curves-footer-actions">
+              <button
+                type="button"
+                className={`btn-secondary curves-preview-btn ${previewingCurveSegment ? 'active' : ''}`}
+                disabled={!canPreviewPremiere}
+                title={
+                  previewingCurveSegment
+                    ? 'Parar pré-visualização e restaurar playhead'
+                    : canPreviewPremiere
+                      ? 'Fazer scrub contínuo deste segmento na timeline do Premiere'
+                      : 'Adicione 2+ keyframes separados para pré-visualizar na timeline'
+                }
+                onClick={() => void handleTogglePreviewPremiere()}
+              >
+                {previewingCurveSegment ? 'Parar' : 'Pré-visualizar'}
+              </button>
+
+              <button
+                type="button"
+                className="curves-apply-btn curves-footer-apply-btn"
+                disabled={!canApplyCurve}
+                title={
+                  canApplyCurve
+                    ? selectedTargetEntries.length > 1
+                      ? `Aplicar curva simultaneamente em ${selectedTargetEntries.map((e) => e.row.spec.label).join(' + ')}`
+                      : displayTargetSegment
+                        ? `Aplicar curva em ${displayTargetRow.spec.label} (keyframes ${displayTargetSegment.index + 1} → ${displayTargetSegment.index + 2})`
+                        : `Aplicar curva em ${displayTargetRow.spec.label}`
+                    : `Adicione pelo menos 2 keyframes em ${activeRow.spec.label} para aplicar a curva`
+                }
+                onClick={() => void handleApplyCurve()}
+              >
+                <span>
+                  {applying
+                    ? 'Aplicando...'
+                    : selectedTargetEntries.length > 1
+                      ? `Aplicar curva (${selectedTargetEntries.length})`
+                      : 'Aplicar curva'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </section>
+  );
 
   return (
-    <div className="curves-min-root">
-      {/* Compact minimal header */}
-      <div className="curves-min-header">
-        <div className="curves-min-title-group">
-          {animatedPropsState?.clipName ? (
-            <span className="curves-pill" title={animatedPropsState.clipName}>
-              {animatedPropsState.clipName}
-            </span>
-          ) : (
-            <span className="curves-min-muted">Curves</span>
-          )}
+    <div
+      ref={rootRef}
+      className={rootClassName}
+      {...blockHtml5DragProps}
+    >
+      {/* 1. Header Strip */}
+      <div className="curves-header">
+        <div className="curves-header-left">
+          <span className="curves-clip-title" title={headerTitleText}>
+            {headerTitleText}
+          </span>
           {curveStatusReadout && (
             <span className="curves-readout" data-testid="curve-readout">
               {curveStatusReadout}
             </span>
           )}
         </div>
-        <div className="curves-min-header-actions">
+        <div className="curves-header-right">
+          <span className="curves-timecode" title="Timecode atual na sequência">
+            {headerTimecode}
+          </span>
           <button
             type="button"
-            className={`icon-btn ${showHelp ? 'active' : ''}`}
-            title="Sobre seleção de keyframes no Premiere"
-            onClick={() => setShowHelp((v) => !v)}
+            className="icon-btn curves-refresh-btn"
+            title="Atualizar dados do clipe selecionado"
+            onClick={handleRefresh}
           >
-            <HelpCircle size={12} />
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            title="Desfazer (Ctrl/Cmd+Z)"
-            onClick={() => void undo()}
-          >
-            <RotateCcw size={12} />
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            title="Atualizar propriedades animadas"
-            onClick={() => void refreshAnimatedProperties()}
-          >
-            <RefreshCw size={12} />
+            <RefreshCw size={11} />
           </button>
         </div>
       </div>
 
-      {showHelp && (
-        <div className="curves-note">
-          O ExtendScript do Premiere não identifica keyframes destacados diretamente. Selecione o{' '}
-          <strong>clipe</strong> na timeline e escolha a propriedade e o segmento abaixo.
+      {!clipNodeId ? (
+        <div className="empty-state curves-empty-state">
+          <Sparkles size={26} color="#6e6e78" />
+          <div className="curves-empty-title">Nenhum clipe selecionado na Timeline</div>
+          <div className="curves-empty-sub">
+            Selecione um clipe de vídeo na sequência ativa para ajustar Position, Scale, Rotation,
+            Opacity e aplicar curvas de animação.
+          </div>
+          <button type="button" className="btn-secondary" onClick={handleRefresh}>
+            <RefreshCw size={11} />
+            <span>Atualizar</span>
+          </button>
+        </div>
+      ) : isAudioClip ? (
+        <div className="empty-state curves-empty-state">
+          <Sparkles size={26} color="#6e6e78" />
+          <div className="curves-empty-title">Clipe de áudio selecionado</div>
+          <div className="curves-empty-sub">
+            O editor de curvas de movimento atua sobre o efeito <strong>Transform</strong> em clipes
+            de vídeo. Selecione um clipe de vídeo na timeline.
+          </div>
+          <button type="button" className="btn-secondary" onClick={handleRefresh}>
+            <RefreshCw size={11} />
+            <span>Atualizar</span>
+          </button>
+        </div>
+      ) : (
+        <div className="curves-scroll-body" ref={scrollBodyRef} style={scrollBodyStyle}>
+          {layoutPrefs.paneOrder[0] === 'inspector' ? inspectorPane : editorPane}
+          <div
+            key="divider"
+            className="curves-pane-divider"
+            data-dragging={activeSplitter === 'main' ? 'true' : undefined}
+            title="Arraste para redimensionar os painéis (duplo clique para restaurar)"
+            onPointerDown={startMainSplitterDrag}
+            onDoubleClick={() =>
+              setLayoutPrefs((prev) => ({
+                ...prev,
+                splitRatio: DEFAULT_CURVES_LAYOUT_PREFS.splitRatio,
+              }))
+            }
+            {...blockHtml5DragProps}
+          />
+          {layoutPrefs.paneOrder[0] === 'inspector' ? editorPane : inspectorPane}
         </div>
       )}
-
-      <div className="curves-min-scroll">
-        {/* Centered 1:1 square minimalist curve canvas */}
-        <div ref={stageRef} className="curves-min-stage">
-          <svg
-            ref={svgRef}
-            width={side}
-            height={side}
-            viewBox={`0 0 ${side} ${side}`}
-            className="curves-svg"
-          >
-            {/* 0..1 square reference box */}
-            <rect
-              x={unitLeft}
-              y={unitTop}
-              width={Math.max(1, unitRight - unitLeft)}
-              height={Math.max(1, unitBottom - unitTop)}
-              fill="rgba(255,255,255,0.02)"
-              stroke="rgba(255,255,255,0.1)"
-              strokeWidth={1}
-            />
-
-            {/* Subtle 0.25/0.5/0.75 grid */}
-            {[0.25, 0.5, 0.75].map((tick) => (
-              <g key={tick}>
-                <line
-                  x1={scales.xScale(tick)}
-                  y1={unitTop}
-                  x2={scales.xScale(tick)}
-                  y2={unitBottom}
-                  stroke="rgba(255,255,255,0.045)"
-                />
-                <line
-                  x1={unitLeft}
-                  y1={scales.yScale(tick)}
-                  x2={unitRight}
-                  y2={scales.yScale(tick)}
-                  stroke="rgba(255,255,255,0.045)"
-                />
-              </g>
-            ))}
-
-            {/* Linear reference */}
-            <line
-              x1={p0.x}
-              y1={p0.y}
-              x2={p1.x}
-              y2={p1.y}
-              stroke="rgba(255,255,255,0.08)"
-              strokeDasharray="2 3"
-            />
-
-            {/* Tangent arms */}
-            <line
-              x1={p0.x}
-              y1={p0.y}
-              x2={c1.x}
-              y2={c1.y}
-              stroke="rgba(245, 185, 66, 0.75)"
-              strokeWidth={1.3}
-            />
-            <line
-              x1={p1.x}
-              y1={p1.y}
-              x2={c2.x}
-              y2={c2.y}
-              stroke="rgba(76, 201, 176, 0.75)"
-              strokeWidth={1.3}
-            />
-
-            {/* Smooth bezier curve */}
-            <path
-              d={curvePathD}
-              fill="none"
-              stroke="#3d8bff"
-              strokeWidth={2.3}
-              strokeLinecap="round"
-            />
-
-            {/* Anchor endpoints */}
-            <circle cx={p0.x} cy={p0.y} r={3} fill="#b8b8c2" />
-            <circle cx={p1.x} cy={p1.y} r={3} fill="#b8b8c2" />
-
-            {/* Moving live preview dot */}
-            <circle
-              ref={previewDotRef}
-              cx={p0.x}
-              cy={p0.y}
-              r={3.8}
-              fill="#ffffff"
-              stroke="#3d8bff"
-              strokeWidth={1.6}
-            />
-
-            {/* Minimalist integrated motion rail */}
-            <line
-              x1={railX}
-              y1={unitTop}
-              x2={railX}
-              y2={unitBottom}
-              stroke="rgba(255,255,255,0.14)"
-              strokeWidth={2}
-              strokeLinecap="round"
-            />
-            <circle ref={railDotRef} cx={railX} cy={p0.y} r={3.5} fill="#3d8bff" />
-
-            {/* Draggable bezier handles */}
-            <circle
-              className="curve-handle-1 curve-handle"
-              cx={c1.x}
-              cy={c1.y}
-              r={5.5}
-              fill="#f5b942"
-              stroke="#141416"
-              strokeWidth={1.5}
-            />
-            <circle
-              className="curve-handle-2 curve-handle"
-              cx={c2.x}
-              cy={c2.y}
-              r={5.5}
-              fill="#4cc9b0"
-              stroke="#141416"
-              strokeWidth={1.5}
-            />
-          </svg>
-        </div>
-
-        {/* Presets */}
-        <div className="curves-min-presets">
-          {Object.values(CURVE_PRESETS).map((preset) => (
-            <button
-              key={preset.id}
-              type="button"
-              className={`chip-btn ${activePresetId === preset.id ? 'active' : ''}`}
-              onClick={() => setCurve([...preset.curve] as CurveTuple)}
-            >
-              {preset.label}
-            </button>
-          ))}
-        </div>
-
-        {/* Compact numeric bezier inputs */}
-        <div className="curves-min-coords">
-          {(
-            [
-              ['x1', 0, '#f5b942', 0, 1],
-              ['y1', 1, '#f5b942', -1.5, 2.2],
-              ['x2', 2, '#4cc9b0', 0, 1],
-              ['y2', 3, '#4cc9b0', -1.5, 2.2],
-            ] as const
-          ).map(([label, idx, color, min, max]) => (
-            <label key={label} className="curves-min-coord">
-              <span style={{ color, fontWeight: 700, fontSize: 10 }}>{label}</span>
-              <input
-                type="number"
-                step={0.01}
-                min={min}
-                max={max}
-                className="curves-min-num"
-                value={formatNum(curve[idx])}
-                onChange={(e) => updateCoord(idx, e.target.value)}
-              />
-            </label>
-          ))}
-        </div>
-
-        {/* Samples slider */}
-        <div className="curves-min-samples">
-          <span className="prop-label">Samples</span>
-          <input
-            type="range"
-            min={8}
-            max={60}
-            step={1}
-            value={samples}
-            onChange={(e) => setSamples(Number(e.target.value))}
-          />
-          <span className="curves-badge">{samples}</span>
-        </div>
-
-        {/* Target animated property pills + segment scope + Apply/Reset */}
-        {properties.length === 0 ? (
-          <div className="curves-min-empty">
-            <span>Selecione um clipe com 2+ keyframes na timeline</span>
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{ padding: '2px 8px', fontSize: 10 }}
-              onClick={() => void refreshAnimatedProperties()}
-            >
-              Atualizar
-            </button>
-          </div>
-        ) : (
-          <div className="curves-min-controls">
-            {/* Multi-select property chips (Position, Scale, Opacity...) */}
-            <div className="curves-min-presets">
-              {properties.map((p) => {
-                const key = `${p.componentIndex}:${p.paramIndex}`;
-                const active = selectedPropKeys.includes(key);
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    className={`chip-btn ${active ? 'active' : ''}`}
-                    title={`${p.componentName} > ${p.displayName} (${p.keyCount} keys) — clique para marcar/desmarcar`}
-                    onClick={() => {
-                      setSelectedPropKeys((prev) =>
-                        prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
-                      );
-                      setSegmentIndex(null);
-                    }}
-                  >
-                    {p.displayName} ({p.keyCount})
-                  </button>
-                );
-              })}
-              {properties.length >= 2 && (
-                <button
-                  type="button"
-                  className={`chip-btn ${selectedProps.length === properties.length ? 'active' : ''}`}
-                  title="Selecionar todas as propriedades animadas"
-                  onClick={() => {
-                    const allKeys = properties.map((p) => `${p.componentIndex}:${p.paramIndex}`);
-                    setSelectedPropKeys(
-                      selectedProps.length === properties.length ? [allKeys[0]] : allKeys,
-                    );
-                    setSegmentIndex(null);
-                  }}
-                >
-                  Todas
-                </button>
-              )}
-            </div>
-
-            <select
-              className="prop-select"
-              value={segmentIndex === null ? 'all' : String(segmentIndex)}
-              onChange={(e) =>
-                setSegmentIndex(e.target.value === 'all' ? null : Number(e.target.value))
-              }
-            >
-              <option value="all">
-                All segments ({activeProp?.segments.length ?? 0})
-              </option>
-              {(activeProp?.segments ?? []).map((seg) => (
-                <option key={seg.index} value={String(seg.index)}>
-                  #{seg.index + 1}: {seg.startTimecode} &rarr; {seg.endTimecode}
-                </option>
-              ))}
-            </select>
-
-            <div className="curves-actions">
-              <button
-                type="button"
-                className="curves-apply-btn"
-                disabled={selectedProps.length === 0 || applying}
-                onClick={() => void handleApply()}
-              >
-                <Sparkles size={13} />
-                <span>
-                  {applying
-                    ? 'Baking...'
-                    : selectedProps.length > 1
-                      ? `Apply (${selectedProps.length})`
-                      : 'Apply'}
-                </span>
-              </button>
-              <button
-                type="button"
-                className="icon-btn"
-                disabled={selectedProps.length === 0 || applying}
-                title="Desmarcar todas as propriedades selecionadas"
-                onClick={() => {
-                  setSelectedPropKeys([]);
-                  setSegmentIndex(null);
-                }}
-              >
-                <X size={12} />
-                <span>Desmarcar</span>
-              </button>
-              <button
-                type="button"
-                className="icon-btn"
-                disabled={!hasBackup || applying}
-                title="Restaurar keyframes originais das propriedades selecionadas"
-                onClick={() => void handleReset()}
-              >
-                <RotateCcw size={12} />
-                <span>Reset segment</span>
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
     </div>
   );
 };

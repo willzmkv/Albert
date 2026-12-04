@@ -102,14 +102,36 @@ function parseKeyframeEntry(rawkf: string): string[] {
   return rawkf.split(',').map((s) => s.trim());
 }
 
+function parseOptFiniteNumber(raw: string | undefined): number | undefined {
+  if (raw === undefined || raw === '') return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function resolveParamDisplayName(
+  body: string,
+  paramIndex: number,
+  compMatchName?: string,
+): string {
+  const explicit = extractTagText(body, 'Name');
+  if (explicit) return explicit;
+  if (compMatchName === 'AE.ADBE Geometry2') {
+    const paramId = extractTagText(body, 'ParameterID');
+    if (paramId === '11' || paramIndex === 2) return 'Uniform Scale';
+    if (paramId === '9' || paramIndex === 9) return "Use Composition's Shutter Angle";
+  }
+  return `Param ${paramIndex + 1}`;
+}
+
 function parseParamBlock(
   obj: XmlObjectEntry,
   paramIndex: number,
   anchorInTicks: number,
   anchorOutTicks: number,
+  compMatchName?: string,
 ): EffectPresetParamSnapshot | null {
   if (obj.tag === 'ArbVideoComponentParam') {
-    const name = extractTagText(obj.body, 'Name') || `Param ${paramIndex + 1}`;
+    const name = resolveParamDisplayName(obj.body, paramIndex, compMatchName);
     return {
       paramIndex,
       displayName: name,
@@ -119,7 +141,7 @@ function parseParamBlock(
     };
   }
 
-  const name = extractTagText(obj.body, 'Name') || `Param ${paramIndex + 1}`;
+  const name = resolveParamDisplayName(obj.body, paramIndex, compMatchName);
   const pct = Number(extractTagText(obj.body, 'ParameterControlType') ?? '0');
   const isTimeVarying = extractTagText(obj.body, 'IsTimeVarying') === 'true';
   const startKf = extractTagText(obj.body, 'StartKeyframe');
@@ -138,31 +160,60 @@ function parseParamBlock(
 
   let keyframes: ClipEffectKeyframeSpec[] | undefined;
   const span = anchorOutTicks - anchorInTicks;
+  const presetSpanSeconds = span / TICKS_PER_SECOND;
   if (isTimeVarying && keyframesRaw.length > 0) {
     const chunks = keyframesRaw
       .split(';')
       .map((s) => s.trim())
       .filter(Boolean);
-    const list: ClipEffectKeyframeSpec[] = [];
+    const list: Array<{ ticksNum: number; spec: ClipEffectKeyframeSpec }> = [];
     for (const chunk of chunks) {
       const cols = parseKeyframeEntry(chunk);
       if (cols.length < 2) continue;
       const ticks = Number(cols[0]);
       if (!Number.isFinite(ticks)) continue;
       const valDecoded = parseParamValueByType(cols[1], obj.tag, pct);
-      const interp = Number(cols[2] ?? '5');
-      const offsetRatio =
-        span > 0 ? Math.max(0, Math.min(1, (ticks - anchorInTicks) / span)) : 0;
+      const interp = parseOptFiniteNumber(cols[2]) ?? 5;
+      const offsetRatio = span > 0 ? (ticks - anchorInTicks) / span : 0;
       const relSeconds = (ticks - anchorInTicks) / TICKS_PER_SECOND;
-      list.push({
+      const outOffsetSeconds = (anchorOutTicks - ticks) / TICKS_PER_SECOND;
+      const spec: ClipEffectKeyframeSpec = {
         offsetRatio,
         relSeconds,
+        outOffsetSeconds,
+        presetSpanSeconds,
         value: valDecoded.kind === 'color' ? valDecoded.colorValue : valDecoded.value,
-        interp: Number.isFinite(interp) ? interp : 5,
-      });
+        interp,
+      };
+      const temporalFlags = parseOptFiniteNumber(cols[3]);
+      const inVelocity = parseOptFiniteNumber(cols[4]);
+      const inInfluence = parseOptFiniteNumber(cols[5]);
+      const outVelocity = parseOptFiniteNumber(cols[6]);
+      const outInfluence = parseOptFiniteNumber(cols[7]);
+      const spatialInterp = parseOptFiniteNumber(cols[8]);
+      const spatialFlags = parseOptFiniteNumber(cols[9]);
+      const inTanX = parseOptFiniteNumber(cols[10]);
+      const inTanY = parseOptFiniteNumber(cols[11]);
+      const outTanX = parseOptFiniteNumber(cols[12]);
+      const outTanY = parseOptFiniteNumber(cols[13]);
+
+      if (temporalFlags !== undefined) spec.temporalFlags = temporalFlags;
+      if (inVelocity !== undefined) spec.inVelocity = inVelocity;
+      if (inInfluence !== undefined) spec.inInfluence = inInfluence;
+      if (outVelocity !== undefined) spec.outVelocity = outVelocity;
+      if (outInfluence !== undefined) spec.outInfluence = outInfluence;
+      if (spatialInterp !== undefined) spec.spatialInterp = spatialInterp;
+      if (spatialFlags !== undefined) spec.spatialFlags = spatialFlags;
+      if (inTanX !== undefined) spec.inTanX = inTanX;
+      if (inTanY !== undefined) spec.inTanY = inTanY;
+      if (outTanX !== undefined) spec.outTanX = outTanX;
+      if (outTanY !== undefined) spec.outTanY = outTanY;
+
+      list.push({ ticksNum: ticks, spec });
     }
     if (list.length > 0) {
-      keyframes = list;
+      list.sort((a, b) => a.ticksNum - b.ticksNum);
+      keyframes = list.map((item) => item.spec);
     }
   }
 
@@ -198,6 +249,42 @@ export function parsePrfpsetXml(
   }
   if (!rootBinId) return results;
 
+  function inferTransitionEdge(presetName: string): 'start' | 'end' | 'auto' {
+    if (/\b(out|sa[íi]da|fim|end)\b/i.test(presetName)) {
+      return 'end';
+    }
+    if (/\b(in|entrada|in[íi]cio|start)\b/i.test(presetName)) {
+      return 'start';
+    }
+    return 'auto';
+  }
+
+  function pushPreset(
+    presetName: string,
+    folderPath: string,
+    itemId: string,
+    components: EffectPresetComponentSnapshot[],
+  ): void {
+    if (components.length === 0) return;
+
+    const crypto = getNodeModule('crypto');
+    const idHash = crypto
+      .createHash('sha1')
+      .update(`${sourceFile}:${folderPath}:${presetName}:${itemId}`)
+      .digest('hex')
+      .slice(0, 14);
+
+    results.push({
+      id: `prfpset-${idHash}`,
+      name: presetName,
+      folderPath: folderPath || 'Premiere Presets',
+      source: 'prfpset',
+      sourceFile,
+      createdAt: '',
+      components,
+    });
+  }
+
   function convertFilterPresetItem(
     presetName: string,
     folderPath: string,
@@ -215,7 +302,10 @@ export function parsePrfpsetXml(
       const matchName = extractTagText(fpObj.body, 'FilterMatchName') || '';
       const anchorIn = Number(extractTagText(fpObj.body, 'AnchorInPoint') ?? '0');
       const anchorOut = Number(extractTagText(fpObj.body, 'AnchorOutPoint') ?? '0');
-      const anchorType = Number(extractTagText(fpObj.body, 'Type') ?? '1');
+      const rawAnchorType = extractTagText(fpObj.body, 'Type');
+      const parsedAnchorType =
+        rawAnchorType !== null && rawAnchorType !== '' ? Number(rawAnchorType) : NaN;
+      const anchorType = Number.isFinite(parsedAnchorType) ? parsedAnchorType : 1;
       const transitionDuration = Number(extractTagText(fpObj.body, 'TransitionDuration') ?? '0');
 
       const compRef = extractObjectRef(fpObj.body, 'Component');
@@ -240,16 +330,7 @@ export function parsePrfpsetXml(
           ? 'audioTransition'
           : 'videoTransition'
         : undefined;
-      let transitionEdge: 'start' | 'end' | 'auto' | undefined;
-      if (isTransition) {
-        if (/\b(out|sa[íi]da|fim|end)\b/i.test(presetName)) {
-          transitionEdge = 'end';
-        } else if (/\b(in|entrada|in[íi]cio|start)\b/i.test(presetName)) {
-          transitionEdge = 'start';
-        } else {
-          transitionEdge = 'auto';
-        }
-      }
+      const transitionEdge = isTransition ? inferTransitionEdge(presetName) : undefined;
 
       const paramRefs = extractIndexedRefs(compObj.body, 'Params', 'Param');
       const params: EffectPresetParamSnapshot[] = [];
@@ -261,7 +342,7 @@ export function parsePrfpsetXml(
         if (pObj.tag === 'ArbVideoComponentParam') {
           hasArbitraryData = true;
         }
-        const parsed = parseParamBlock(pObj, idx, anchorIn, anchorOut);
+        const parsed = parseParamBlock(pObj, idx, anchorIn, anchorOut, compMatchName);
         if (parsed) params.push(parsed);
       });
 
@@ -282,24 +363,41 @@ export function parsePrfpsetXml(
       });
     }
 
-    if (components.length === 0) return;
+    pushPreset(presetName, folderPath, presetItemId, components);
+  }
 
-    const crypto = getNodeModule('crypto');
-    const idHash = crypto
-      .createHash('sha1')
-      .update(`${sourceFile}:${folderPath}:${presetName}:${presetItemId}`)
-      .digest('hex')
-      .slice(0, 14);
+  function convertTransitionItem(
+    presetName: string,
+    folderPath: string,
+    itemId: string,
+    itemObj: XmlObjectEntry,
+  ): void {
+    const matchName = extractTagText(itemObj.body, 'MatchName') || '';
+    if (!matchName) return;
 
-    results.push({
-      id: `prfpset-${idHash}`,
-      name: presetName,
-      folderPath: folderPath || 'Premiere Presets',
-      source: 'prfpset',
-      sourceFile,
-      createdAt: '',
-      components,
-    });
+    const rawMediaType = (extractTagText(itemObj.body, 'MediaType') || '').toLowerCase();
+    const mediaType: 'video' | 'audio' =
+      rawMediaType === 'audio' || rawMediaType === '80b8e3d5-6dca-4195-aefb-cb5f407ab009'
+        ? 'audio'
+        : 'video';
+    const rawDisplayName = extractTagText(itemObj.body, 'DisplayName') || presetName || matchName;
+    const displayName = rawDisplayName.trim() || rawDisplayName;
+    const transitionDuration = Number(extractTagText(itemObj.body, 'TransitionDuration') ?? '0');
+
+    pushPreset(presetName, folderPath, itemId, [
+      {
+        displayName,
+        matchName,
+        mediaType,
+        effectKind: mediaType === 'audio' ? 'audioTransition' : 'videoTransition',
+        transitionDurationTicks:
+          Number.isFinite(transitionDuration) && transitionDuration > 0
+            ? transitionDuration
+            : undefined,
+        transitionEdge: inferTransitionEdge(presetName),
+        params: [],
+      },
+    ]);
   }
 
   function walkBin(objectId: string, pathSegments: string[]): void {
@@ -327,12 +425,16 @@ export function parsePrfpsetXml(
     }
 
     if (obj.tag === 'TreeItem') {
-      const presetName = extractTagText(obj.body, 'Name') || 'Unnamed Preset';
+      const rawPresetName = extractTagText(obj.body, 'Name') || 'Unnamed Preset';
+      const presetName = rawPresetName.trim() || rawPresetName;
       const dataRef = extractObjectRef(obj.body, 'Data');
       if (!dataRef) return;
       const dataObj = objects.get(dataRef);
-      if (dataObj && dataObj.tag === 'FilterPresetItem') {
+      if (!dataObj) return;
+      if (dataObj.tag === 'FilterPresetItem') {
         convertFilterPresetItem(presetName, pathSegments.join(' / '), dataRef, dataObj);
+      } else if (dataObj.tag === 'TransitionItem') {
+        convertTransitionItem(presetName, pathSegments.join(' / '), dataRef, dataObj);
       }
     }
   }

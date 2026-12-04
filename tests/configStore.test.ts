@@ -3,7 +3,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ConfigStore } from '../src/node/configStore';
-import type { MogrtDefinition, PaletteRecord, PresetRecord } from '../src/shared/types';
+import type {
+  CurveSegmentMetaRecord,
+  MogrtDefinition,
+  PaletteRecord,
+  PresetRecord,
+  SavedCurvePreset,
+} from '../src/shared/types';
 import { MogrtControlType } from '../src/shared/types';
 
 describe('ConfigStore', () => {
@@ -143,5 +149,197 @@ describe('ConfigStore', () => {
       'lib-1::MOGRT': false,
       'lib-1::MOGRT/Titles': true,
     });
+  });
+
+  it('persists custom curve presets and curve segment metadata safely without touching effect-presets.json', () => {
+    const dataDir = path.join(tmpDir, 'data');
+    const store = new ConfigStore({
+      dataDir,
+      defaultLibraryCandidates: [],
+    });
+
+    const sentinelEffectPresets = [
+      {
+        id: 'fx-keep',
+        name: 'Do Not Touch',
+        folderPath: '',
+        source: 'albert' as const,
+        createdAt: '2026-12-01T00:00:00.000Z',
+        components: [],
+      },
+    ];
+    const effectPresetsFile = path.join(dataDir, 'effect-presets.json');
+    fs.writeFileSync(effectPresetsFile, JSON.stringify(sentinelEffectPresets), 'utf8');
+    const beforeEffectPresetsRaw = fs.readFileSync(effectPresetsFile, 'utf8');
+
+    const curvePresetA: SavedCurvePreset = {
+      id: 'cp-a',
+      name: 'Whip Out',
+      curve: [0.16, 1, 0.3, 1],
+      createdAt: '2026-12-04T00:00:00.000Z',
+    };
+    const curvePresetB: SavedCurvePreset = {
+      id: 'cp-b',
+      name: 'Soft Bounce',
+      curve: [0.34, 1.4, 0.64, 1],
+      createdAt: '2026-12-04T00:01:00.000Z',
+    };
+
+    expect(store.getCurvePresets()).toEqual([]);
+    store.saveCurvePreset(curvePresetA);
+    store.saveCurvePreset(curvePresetB);
+    // Upsert existing id
+    store.saveCurvePreset({ ...curvePresetA, name: 'Whip Out v2' });
+    expect(store.getCurvePresets()).toHaveLength(2);
+    expect(store.getCurvePresets().find((p) => p.id === 'cp-a')?.name).toBe('Whip Out v2');
+
+    store.deleteCurvePreset('cp-b');
+    expect(store.getCurvePresets()).toHaveLength(1);
+    expect(store.getCurvePresets()[0].id).toBe('cp-a');
+
+    const metaRecord: CurveSegmentMetaRecord = {
+      key: 'clip-1:1:3',
+      clipNodeId: 'clip-1',
+      componentIndex: 1,
+      paramIndex: 3,
+      anchors: [
+        { ticks: '0', value: 100, interp: 0 },
+        { ticks: '254016000000', value: 140, interp: 0 },
+      ],
+      segments: {
+        '0:254016000000': {
+          startTicks: '0',
+          endTicks: '254016000000',
+          curve: [0.22, 1, 0.36, 1],
+          samples: 24,
+          startValue: 100,
+          endValue: 140,
+        },
+      },
+      updatedAt: '2026-12-04T00:02:00.000Z',
+    };
+
+    expect(store.getCurveSegmentMetaMap()).toEqual({});
+    store.upsertCurveSegmentMeta(metaRecord);
+    expect(store.getCurveSegmentMetaMap()[metaRecord.key]).toEqual(metaRecord);
+
+    const reloaded = new ConfigStore({
+      dataDir,
+      defaultLibraryCandidates: [],
+    });
+    expect(reloaded.getCurveSegmentMetaMap()[metaRecord.key]).toEqual(metaRecord);
+
+    reloaded.deleteCurveSegmentMeta(metaRecord.key);
+    expect(reloaded.getCurveSegmentMetaMap()).toEqual({});
+
+    reloaded.saveCurveSegmentMetaMap({ [metaRecord.key]: metaRecord });
+    expect(reloaded.getCurveSegmentMetaMap()).toEqual({ [metaRecord.key]: metaRecord });
+
+    // Validate malformed JSON guards on curve-presets.json & curve-meta.json
+    fs.writeFileSync(path.join(dataDir, 'curve-presets.json'), '{"not":"an array"}', 'utf8');
+    expect(reloaded.getCurvePresets()).toEqual([]);
+
+    fs.writeFileSync(path.join(dataDir, 'curve-meta.json'), '["not","an","object"]', 'utf8');
+    expect(reloaded.getCurveSegmentMetaMap()).toEqual({});
+
+    fs.writeFileSync(path.join(dataDir, 'curve-meta.json'), '{broken json', 'utf8');
+    expect(reloaded.getCurveSegmentMetaMap()).toEqual({});
+
+    // Partially corrupted arrays/maps filter out invalid items while keeping valid ones
+    fs.writeFileSync(
+      path.join(dataDir, 'curve-presets.json'),
+      JSON.stringify([curvePresetA, { id: '', name: 'Bad', curve: [1, 2] }, null]),
+      'utf8',
+    );
+    expect(reloaded.getCurvePresets()).toEqual([curvePresetA]);
+
+    fs.writeFileSync(
+      path.join(dataDir, 'curve-meta.json'),
+      JSON.stringify({
+        [metaRecord.key]: metaRecord,
+        broken: { key: 'broken', anchors: 'not-array', segments: {} },
+      }),
+      'utf8',
+    );
+    expect(reloaded.getCurveSegmentMetaMap()).toEqual({ [metaRecord.key]: metaRecord });
+
+    // effect-presets.json remains byte-for-byte untouched
+    expect(fs.readFileSync(effectPresetsFile, 'utf8')).toBe(beforeEffectPresetsRaw);
+  });
+
+  it('rejects invalid curve presets, prototype-pollution keys, and invalid meta records on write', () => {
+    const dataDir = path.join(tmpDir, 'data');
+    const store = new ConfigStore({
+      dataDir,
+      defaultLibraryCandidates: [],
+    });
+
+    const validPreset: SavedCurvePreset = {
+      id: 'cp-valid',
+      name: 'Valid Ease',
+      curve: [0.42, 0, 0.58, 1],
+      createdAt: '2026-12-04T00:00:00.000Z',
+    };
+    expect(store.saveCurvePreset(validPreset)).toEqual([validPreset]);
+
+    // Blank name and non-finite/malformed curve tuples must not overwrite or persist
+    const badPresets: unknown[] = [
+      { ...validPreset, id: 'cp-blank', name: '   ' },
+      { ...validPreset, id: 'cp-nan', curve: [Number.NaN, 0, 1, 1] },
+      { ...validPreset, id: 'cp-inf', curve: [Number.POSITIVE_INFINITY, 0, 1, 1] },
+      { ...validPreset, id: 'cp-null', curve: [null, 0, 1, 1] },
+      { ...validPreset, id: '__proto__' },
+    ];
+    for (const bad of badPresets) {
+      expect(store.saveCurvePreset(bad as SavedCurvePreset)).toEqual([validPreset]);
+    }
+    expect(store.getCurvePresets()).toEqual([validPreset]);
+
+    const validRecord: CurveSegmentMetaRecord = {
+      key: 'clip-1:1:3',
+      clipNodeId: 'clip-1',
+      componentIndex: 1,
+      paramIndex: 3,
+      anchors: [{ ticks: '0', value: 100, interp: 0 }],
+      segments: {
+        '0:8467200000': {
+          startTicks: '0',
+          endTicks: '8467200000',
+          curve: [0.42, 0, 0.58, 1],
+          samples: 12,
+          startValue: 100,
+          endValue: 120,
+        },
+      },
+      updatedAt: '2026-12-04T00:00:00.000Z',
+    };
+
+    const persistedMap = store.saveCurveSegmentMetaMap({
+      [validRecord.key]: validRecord,
+      invalidEntry: { key: '', anchors: [], segments: {} } as unknown as CurveSegmentMetaRecord,
+    });
+    expect(persistedMap).toEqual({ [validRecord.key]: validRecord });
+    expect(store.getCurveSegmentMetaMap()).toEqual({ [validRecord.key]: validRecord });
+
+    // Reject invalid upsertCurveSegmentMeta and prototype-pollution keys
+    const protoBypass = JSON.parse(`{"__proto__": ${JSON.stringify({ ...validRecord, key: '__proto__' })}}`) as Record<string, CurveSegmentMetaRecord>;
+    const afterBadMap = store.saveCurveSegmentMetaMap({
+      ...protoBypass,
+      [validRecord.key]: validRecord,
+    });
+    expect(Object.prototype.hasOwnProperty.call(afterBadMap, '__proto__')).toBe(false);
+    expect(afterBadMap).toEqual({ [validRecord.key]: validRecord });
+
+    expect(
+      store.upsertCurveSegmentMeta({ ...validRecord, key: '__proto__' }),
+    ).toEqual({ [validRecord.key]: validRecord });
+    expect(
+      store.upsertCurveSegmentMeta({
+        ...validRecord,
+        key: 'clip-bad',
+        paramIndex: Number.NaN,
+      }),
+    ).toEqual({ [validRecord.key]: validRecord });
+    expect(store.getCurveSegmentMetaMap()).toEqual({ [validRecord.key]: validRecord });
   });
 });
