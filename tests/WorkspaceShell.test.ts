@@ -65,13 +65,98 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
       expect(html).toContain('class="effects-container"');
       expect(html).toContain('class="curves-root');
       expect(html).toContain('Clip: SceneA.mp4 · V1');
+      // Effects panel shows Presets + Efeitos subtabs without inline Effect Controls subtab
+      expect(html).toContain('Presets (');
+      expect(html).toContain('Efeitos (');
+      expect(html).not.toContain('Effect Controls (0)');
+      // Standalone Effect Controls + Curves preset renders EffectControlsPanel alongside CurvesPanel
+      useAlbertStore.getState().applyBuiltinWorkspacePreset('controls-curves');
+      const ctrlCurvesHtml = renderToStaticMarkup(React.createElement(App));
+      expect(ctrlCurvesHtml).toContain('effect-controls-panel');
+      expect(ctrlCurvesHtml).toContain('class="curves-root');
+      expect(ctrlCurvesHtml).toContain('Effect Controls');
+      expect(ctrlCurvesHtml).toContain('Salvar efeitos aplicados em 1 Stack');
+      // Populated clip components exercise EffectComponentCard, drag reorder grip, parameters, and keyframe diamonds
+      useAlbertStore.setState({
+        clipEffectsState: {
+          hasSequence: true,
+          clipNodeId: 'clip-ws-2',
+          clipName: 'SceneB.mp4',
+          trackLabel: 'V1',
+          mediaType: 'video',
+          durationSeconds: 4,
+          fps: 24,
+          playheadRatio: 0.5,
+          sequenceWidth: 1920,
+          sequenceHeight: 1080,
+          components: [
+            {
+              componentIndex: 0,
+              matchName: 'AE.ADBE Motion',
+              displayName: 'Motion',
+              mediaType: 'video',
+              isIntrinsic: true,
+              properties: [
+                {
+                  paramIndex: 1,
+                  displayName: 'Position',
+                  kind: 'point2d',
+                  value: [0.5, 0.5],
+                  isTimeVarying: true,
+                  keyCount: 2,
+                  keyframes: [
+                    { ticks: '0', relSeconds: 0, offsetRatio: 0, value: [0.5, 0.5], interp: 0 },
+                    { ticks: '254016000000', relSeconds: 1, offsetRatio: 0.25, value: [0.6, 0.5], interp: 5 },
+                  ],
+                },
+              ],
+            },
+            {
+              componentIndex: 2,
+              matchName: 'AE.ADBE Lumetri',
+              displayName: 'Lumetri Color',
+              mediaType: 'video',
+              isIntrinsic: false,
+              properties: [
+                {
+                  paramIndex: 0,
+                  displayName: 'Exposure',
+                  kind: 'number',
+                  value: 1.25,
+                  minValue: -4,
+                  maxValue: 4,
+                  isTimeVarying: false,
+                  keyCount: 2,
+                  keyframes: [
+                    { ticks: '0', relSeconds: 0, offsetRatio: 0, value: 0.5, interp: 0 },
+                    { ticks: '254016000000', relSeconds: 1, offsetRatio: 0.25, value: 1.25, interp: 5 },
+                  ],
+                },
+              ],
+            },
+            {
+              componentIndex: 3,
+              matchName: 'AE.ADBE Gaussian Blur 2',
+              displayName: 'Gaussian Blur',
+              mediaType: 'video',
+              isIntrinsic: false,
+              properties: [],
+            },
+          ],
+        },
+      });
+      const populatedCtrlHtml = renderToStaticMarkup(React.createElement(App));
+      expect(populatedCtrlHtml).toContain('Lumetri Color');
+      expect(populatedCtrlHtml).toContain('ec-drag-grip');
+      expect(populatedCtrlHtml).toContain('ec-param-row');
+      expect(populatedCtrlHtml).toContain('ec-kf-diamond');
       // TopBar tracks both focused active tab and open companion tab in workspace
-      expect(html).toContain('tab-btn active');
-      expect(html).toContain('tab-btn in-pane');
-      expect(html).toContain('2×');
-      expect(html).toContain('aria-label="Abrir Command Bar"');
-      // Pure PointerEvents: no HTML5 draggable anywhere
-      expect(html).not.toContain('draggable="true"');
+      expect(ctrlCurvesHtml).toContain('tab-btn active');
+      expect(ctrlCurvesHtml).toContain('tab-btn in-pane');
+      expect(ctrlCurvesHtml).toContain('2×');
+      expect(ctrlCurvesHtml).toContain('aria-label="Abrir Command Bar"');
+      // Pure PointerEvents: no HTML5 draggable anywhere on empty Effect Controls + Curves shell
+      expect(ctrlCurvesHtml).not.toContain('draggable="true"');
     } finally {
       useAlbertStore.setState({
         workspace: prevWs,
@@ -166,6 +251,12 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
     expect(css).toContain('.curves-root:not(.curves-stacked):not(.curves-narrow) .curves-scroll-body');
     expect(css).toContain('.curves-root.curves-compact-360 .curves-timeline-grid');
     expect(css).toContain('.ws-group.ws-pane-compact .ws-add-popover');
+    expect(css).toContain('.ws-group.ws-pane-compact .ec-timeline-header');
+    expect(css).toContain('.tab-label {');
+    expect(css).toContain('@media (max-width: 470px)');
+    const media300Idx = css.indexOf('@media (max-width: 300px)');
+    expect(media300Idx).toBeGreaterThan(-1);
+    expect(css.slice(media300Idx)).toContain('.ec-param-row');
 
     // WorkspaceRenderer .ws-root must NOT cancel child Bricks dragstart events
     const rendererSrc = fs.readFileSync(

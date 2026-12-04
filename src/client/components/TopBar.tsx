@@ -9,6 +9,7 @@ import {
   Search,
   Settings,
   Sliders,
+  SlidersHorizontal,
   Star,
   Terminal,
   Wand2,
@@ -123,6 +124,25 @@ export const TopBar: React.FC = () => {
         </button>
         <button
           type="button"
+          title="Effects (Plug-ins e Presets) — clique para focar ou Alt+Clique para dividir à direita"
+          className={`tab-btn ${activeTab === 'effects' ? 'active' : openModules.has('effects') ? 'in-pane' : ''}`}
+          onClick={(e) => handleModuleClick(e, 'effects')}
+        >
+          <Wand2 size={13} />
+          <span className="tab-label">Effects</span>
+        </button>
+        <button
+          type="button"
+          title="Effect Controls (Parâmetros, keyframes e sliders do clipe) — clique para focar ou Alt+Clique para dividir à direita"
+          className={`tab-btn ${activeTab === 'controls' ? 'active' : openModules.has('controls') ? 'in-pane' : ''}`}
+          onClick={(e) => handleModuleClick(e, 'controls')}
+        >
+          <SlidersHorizontal size={13} />
+          <span className="tab-label">Effect Controls</span>
+          {effectsCompCount > 0 && <span className="tab-badge">{effectsCompCount}</span>}
+        </button>
+        <button
+          type="button"
           title="Curves (Easing de keyframes) — clique para focar ou Alt+Clique para dividir à direita"
           className={`tab-btn ${activeTab === 'curves' ? 'active' : openModules.has('curves') ? 'in-pane' : ''}`}
           onClick={(e) => handleModuleClick(e, 'curves')}
@@ -130,16 +150,6 @@ export const TopBar: React.FC = () => {
           <Activity size={13} />
           <span className="tab-label">Curves</span>
           {animatedCount > 0 && <span className="tab-badge">{animatedCount}</span>}
-        </button>
-        <button
-          type="button"
-          title="Effects (Plug-ins, Presets e Effect Controls) — clique para focar ou Alt+Clique para dividir à direita"
-          className={`tab-btn ${activeTab === 'effects' ? 'active' : openModules.has('effects') ? 'in-pane' : ''}`}
-          onClick={(e) => handleModuleClick(e, 'effects')}
-        >
-          <Wand2 size={13} />
-          <span className="tab-label">Effects</span>
-          {effectsCompCount > 0 && <span className="tab-badge">{effectsCompCount}</span>}
         </button>
       </div>
 
@@ -172,6 +182,28 @@ export const TopBar: React.FC = () => {
           {layoutsOpen && (
             <div className="ws-layout-popover" role="menu">
               <div className="ws-layout-pop-head">Layouts Prontos</div>
+              <button
+                type="button"
+                className="ws-layout-item"
+                onClick={() => {
+                  applyBuiltinWorkspacePreset('controls-curves');
+                  setLayoutsOpen(false);
+                }}
+              >
+                <span>Effect Controls + Curves</span>
+                <span className="ws-layout-hint">Smoothify</span>
+              </button>
+              <button
+                type="button"
+                className="ws-layout-item"
+                onClick={() => {
+                  applyBuiltinWorkspacePreset('effects-controls');
+                  setLayoutsOpen(false);
+                }}
+              >
+                <span>Effects + Effect Controls</span>
+                <span className="ws-layout-hint">FX + EC</span>
+              </button>
               <button
                 type="button"
                 className="ws-layout-item"

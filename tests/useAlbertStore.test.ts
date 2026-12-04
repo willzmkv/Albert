@@ -3557,6 +3557,21 @@ describe('useAlbertStore Etapa 3 Transform, Curve Meta, Presets & Preview', () =
         'curves',
       ]);
 
+      useAlbertStore.getState().applyBuiltinWorkspacePreset('controls-curves');
+      expect(useAlbertStore.getState().activeTab).toBe('curves');
+      useAlbertStore.getState().setActiveTab('controls');
+      expect(useAlbertStore.getState().activeTab).toBe('controls');
+      // Default split from effects opens controls side-by-side
+      useAlbertStore.getState().setWorkspace(createSinglePaneWorkspace('effects'));
+      expect(
+        useAlbertStore.getState().executeWorkspaceCommand({
+          type: 'split',
+          direction: 'horizontal',
+          placement: 'after',
+        }),
+      ).toBe(true);
+      expect(useAlbertStore.getState().activeTab).toBe('controls');
+
       expect(useAlbertStore.getState().saveCustomWorkspacePreset('Meu FX+Curves')).toBe(true);
       expect(useAlbertStore.getState().workspacePresets[0].name).toBe('Meu FX+Curves');
     } finally {

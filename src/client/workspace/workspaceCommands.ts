@@ -57,6 +57,18 @@ export const BUILTIN_WORKSPACE_COMMANDS: readonly CommandPaletteSuggestion[] = [
     hint: 'Alt+O',
   },
   {
+    id: 'cmd-split-r-controls',
+    label: 'Split Direito → Effect Controls',
+    commandText: 'split r controls',
+    hint: 'vs controls',
+  },
+  {
+    id: 'cmd-split-d-controls',
+    label: 'Split Abaixo ↓ Effect Controls',
+    commandText: 'split d controls',
+    hint: 'hs controls',
+  },
+  {
     id: 'cmd-split-r-curves',
     label: 'Split Direito → Curves',
     commandText: 'split r curves',
@@ -91,6 +103,18 @@ export const BUILTIN_WORKSPACE_COMMANDS: readonly CommandPaletteSuggestion[] = [
     label: 'Split Direito → Edit',
     commandText: 'split r edit',
     hint: 'vs edit',
+  },
+  {
+    id: 'cmd-preset-controls-curves',
+    label: 'Layout: Effect Controls + Curves',
+    commandText: 'preset controls+curves',
+    hint: 'EC + Curves',
+  },
+  {
+    id: 'cmd-preset-fx-controls',
+    label: 'Layout: Effects + Effect Controls',
+    commandText: 'preset effects+controls',
+    hint: 'FX + EC',
   },
   {
     id: 'cmd-preset-fx-curves',
@@ -154,6 +178,17 @@ function parseModuleToken(raw?: string): {
     mod = 'browse';
   } else if (modPart === 'edit' || modPart === 'e') {
     mod = 'edit';
+  } else if (
+    modPart === 'controls' ||
+    modPart === 'control' ||
+    modPart === 'ec' ||
+    modPart === 'ctrl' ||
+    modPart === 'effectcontrols' ||
+    modPart === 'effect-controls' ||
+    modPart === 'fxcontrols' ||
+    modPart === 'controles'
+  ) {
+    mod = 'controls';
   } else if (modPart === 'curves' || modPart === 'curve' || modPart === 'c' || modPart === 'curvas') {
     mod = 'curves';
   } else if (modPart === 'effects' || modPart === 'fx' || modPart === 'effect' || modPart === 'efeitos') {
@@ -161,7 +196,10 @@ function parseModuleToken(raw?: string): {
   }
   if (!mod) return null;
 
-  if (mod === 'effects' && (subPart === 'presets' || subPart === 'catalog' || subPart === 'controls')) {
+  if (mod === 'effects' && subPart === 'controls') {
+    return { module: 'controls' };
+  }
+  if (mod === 'effects' && (subPart === 'presets' || subPart === 'catalog')) {
     return { module: mod, effectsSubView: subPart };
   }
   return { module: mod };
@@ -171,6 +209,23 @@ function parsePresetToken(raw: string): WorkspacePresetId | null {
   const normalized = raw.trim().toLowerCase().replace(/\s+/g, '');
   if (normalized === 'single' || normalized === '1' || normalized === 'browse') {
     return 'single';
+  }
+  if (
+    normalized === 'controls+curves' ||
+    normalized === 'controls-curves' ||
+    normalized === 'ec+curves' ||
+    normalized === 'effectcontrols+curves' ||
+    normalized === 'smoothify'
+  ) {
+    return 'controls-curves';
+  }
+  if (
+    normalized === 'effects+controls' ||
+    normalized === 'effects-controls' ||
+    normalized === 'fx+controls' ||
+    normalized === 'fx+ec'
+  ) {
+    return 'effects-controls';
   }
   if (
     normalized === 'effects+curves' ||

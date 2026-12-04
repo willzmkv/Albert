@@ -121,6 +121,7 @@ textarea {
   border: 1px solid var(--border-subtle);
   min-width: 0;
   max-width: 100%;
+  overflow: hidden;
 }
 
 .tab-btn {
@@ -137,6 +138,13 @@ textarea {
   white-space: nowrap;
   flex-shrink: 1;
   min-width: 0;
+  overflow: hidden;
+}
+
+.tab-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .tab-btn.active {
@@ -2179,7 +2187,7 @@ textarea {
 
 .effects-subtabs {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 4px;
   padding: 6px 10px;
   background: var(--bg-base);
@@ -2767,14 +2775,15 @@ textarea {
 }
 
 .ws-add-row {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 4px;
 }
 
 .ws-add-chip {
+  flex: 1 1 auto;
   height: 22px;
-  padding: 0 4px;
+  padding: 0 7px;
   border: 1px solid var(--border-subtle);
   border-radius: 3px;
   background: var(--bg-panel);
@@ -2800,13 +2809,26 @@ textarea {
 }
 
 .ws-group.ws-pane-narrow .effects-subtabs {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   padding: 5px 6px;
 }
 
 .ws-group.ws-pane-narrow .effects-subtab-btn {
   padding: 4px;
   font-size: 10px;
+}
+
+.ws-group.ws-pane-compact .ec-toolbar-btn-label {
+  display: none;
+}
+
+.ws-group.ws-pane-compact .ec-timeline-header,
+.ws-group.ws-pane-compact .ec-param-row {
+  grid-template-columns: 1fr;
+}
+
+.ws-group.ws-pane-compact .ec-param-timeline {
+  height: 20px;
 }
 
 .ws-group.ws-pane-compact .effects-row-card {
@@ -3322,12 +3344,18 @@ textarea {
 }
 
 @container albert-shell (max-width: 470px) {
-  .brand-name {
+  .brand-name,
+  .tab-label {
     display: none;
   }
 
   .brand-pill {
     padding-right: 0;
+  }
+
+  .tab-btn {
+    padding: 4px 7px;
+    gap: 3px;
   }
 
   .browse-panel {
@@ -3361,7 +3389,7 @@ textarea {
   }
 
   .effects-subtabs {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     padding: 5px 6px;
   }
 
@@ -4162,6 +4190,61 @@ textarea {
   }
 }
 
+@media (max-width: 560px) {
+  .search-box {
+    order: 10;
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+}
+
+@media (max-width: 470px) {
+  .brand-name,
+  .tab-label {
+    display: none;
+  }
+
+  .brand-pill {
+    padding-right: 0;
+  }
+
+  .tab-btn {
+    padding: 4px 7px;
+    gap: 3px;
+  }
+
+  .browse-panel {
+    flex-direction: column;
+  }
+
+  .browse-panel .sidebar {
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+    max-height: 118px;
+    border-right: none;
+    border-bottom: 1px solid var(--border-subtle);
+    flex-shrink: 0;
+  }
+}
+
+@media (max-width: 390px) {
+  .icon-btn {
+    height: 24px;
+    padding: 0 6px;
+  }
+
+  .effects-subtabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 5px 6px;
+  }
+
+  .effects-subtab-btn {
+    padding: 4px 4px;
+    font-size: 10px;
+  }
+}
+
 @media (max-width: 360px) {
   .curves-timeline-grid {
     grid-template-columns: minmax(194px, 1.45fr) minmax(88px, 1fr);
@@ -4200,6 +4283,15 @@ textarea {
 }
 
 @media (max-width: 300px) {
+  .ec-timeline-header,
+  .ec-param-row {
+    grid-template-columns: 1fr;
+  }
+
+  .ec-param-timeline {
+    height: 20px;
+  }
+
   .curves-header {
     padding: 5px 6px;
     gap: 4px;

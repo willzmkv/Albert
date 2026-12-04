@@ -10,6 +10,7 @@ import {
   RotateCw,
   Rows2,
   Sliders,
+  SlidersHorizontal,
   Wand2,
   X,
 } from 'lucide-react';
@@ -31,6 +32,7 @@ import {
 } from '../workspace/workspaceTree';
 import { BrowsePanel } from './BrowsePanel';
 import { EditPanel } from './EditPanel';
+import { EffectControlsPanel } from './EffectControlsPanel';
 import { CurvesPanel } from './CurvesPanel';
 import { EffectsPanel } from './EffectsPanel';
 
@@ -45,6 +47,7 @@ const blockHtml5DragProps = {
 function ModuleIcon({ module }: { module: WorkspaceModuleId }) {
   if (module === 'browse') return <LayoutGrid size={11} />;
   if (module === 'edit') return <Sliders size={11} />;
+  if (module === 'controls') return <SlidersHorizontal size={11} />;
   if (module === 'curves') return <Activity size={11} />;
   return <Wand2 size={11} />;
 }
@@ -80,8 +83,9 @@ export interface WorkspaceGroupPaneProps {
 const MODULE_CHOICES: ReadonlyArray<{ id: WorkspaceModuleId; label: string }> = [
   { id: 'browse', label: 'Browse' },
   { id: 'edit', label: 'Edit' },
-  { id: 'curves', label: 'Curves' },
   { id: 'effects', label: 'Effects' },
+  { id: 'controls', label: 'Controls' },
+  { id: 'curves', label: 'Curves' },
 ];
 
 export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
@@ -152,8 +156,9 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
 
   const resolveCompanionModule = (): WorkspaceModuleId => {
     const cur = activeSpec?.module ?? 'browse';
-    if (cur === 'effects') return 'curves';
-    if (cur === 'curves') return 'effects';
+    if (cur === 'effects') return 'controls';
+    if (cur === 'controls') return 'curves';
+    if (cur === 'curves') return 'controls';
     if (cur === 'edit') return 'curves';
     return 'effects';
   };
@@ -209,14 +214,14 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
     );
   };
 
-  const handleOpenCurvesFromEffects = () => {
+  const handleOpenOrSplitModule = (targetMod: WorkspaceModuleId) => {
     const ws = useAlbertStore.getState().workspace;
     const groups = getGroupOrder(ws.root);
-    const hasAnyCurves = groups.some((g) =>
-      g.tabIds.some((tid) => ws.tabsById[tid]?.module === 'curves'),
+    const hasAnyTarget = groups.some((g) =>
+      g.tabIds.some((tid) => ws.tabsById[tid]?.module === targetMod),
     );
-    if (hasAnyCurves) {
-      useAlbertStore.getState().focusOrOpenModuleInWorkspace('curves');
+    if (hasAnyTarget) {
+      useAlbertStore.getState().focusOrOpenModuleInWorkspace(targetMod);
       return;
     }
     setWorkspace((prev) =>
@@ -224,7 +229,7 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
         prev,
         group.id,
         'horizontal',
-        createWorkspaceTabForState(prev, 'curves'),
+        createWorkspaceTabForState(prev, targetMod),
         'after',
       ),
     );
@@ -472,6 +477,14 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
           />
         )}
         {activeSpec?.module === 'edit' && <EditPanel key={activeSpec.id} />}
+        {activeSpec?.module === 'controls' && (
+          <EffectControlsPanel
+            key={activeSpec.id}
+            isVisibleInWorkspace={isVisible}
+            onOpenCurves={() => handleOpenOrSplitModule('curves')}
+            onOpenEffects={() => handleOpenOrSplitModule('effects')}
+          />
+        )}
         {activeSpec?.module === 'curves' && (
           <CurvesPanel key={activeSpec.id} isVisibleInWorkspace={isVisible} />
         )}
@@ -479,8 +492,7 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
           <EffectsPanel
             key={activeSpec.id}
             initialSubView={activeSpec.initialEffectsSubView}
-            isVisibleInWorkspace={isVisible}
-            onOpenCurves={handleOpenCurvesFromEffects}
+            onOpenControls={() => handleOpenOrSplitModule('controls')}
           />
         )}
 

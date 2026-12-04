@@ -52,6 +52,20 @@ describe('workspaceTree', () => {
     });
     expect(fxCurves.tabsById[fxGroups[1].activeTabId].module).toBe('curves');
 
+    const ctrlCurves = createWorkspacePreset('controls-curves');
+    const ctrlGroups = getGroupOrder(ctrlCurves.root);
+    expect(ctrlGroups.map((g) => ctrlCurves.tabsById[g.activeTabId].module)).toEqual([
+      'controls',
+      'curves',
+    ]);
+
+    const fxCtrl = createWorkspacePreset('effects-controls');
+    const fxCtrlGroups = getGroupOrder(fxCtrl.root);
+    expect(fxCtrlGroups.map((g) => fxCtrl.tabsById[g.activeTabId].module)).toEqual([
+      'effects',
+      'controls',
+    ]);
+
     const studio = createWorkspacePreset('studio');
     const studioGroups = getGroupOrder(studio.root);
     expect(studioGroups).toHaveLength(3);
@@ -81,12 +95,12 @@ describe('workspaceTree', () => {
     expect(state.tabsById[afterVert[1].activeTabId].module).toBe('curves');
     expect(state.focusedGroupId).toBe(afterVert[1].id);
 
-    // Stack Effects as another tab inside group 0
-    const fxTab = createTabSpec('effects', { initialEffectsSubView: 'controls' });
-    state = addTabToGroup(state, afterVert[0].id, fxTab);
+    // Stack Effect Controls as another tab inside group 0
+    const ctrlTab = createTabSpec('controls');
+    state = addTabToGroup(state, afterVert[0].id, ctrlTab);
     const updatedG0 = findGroup(state.root, afterVert[0].id)!;
     expect(updatedG0.tabIds).toHaveLength(2);
-    expect(updatedG0.activeTabId).toBe(fxTab.id);
+    expect(updatedG0.activeTabId).toBe(ctrlTab.id);
     expect(state.focusedGroupId).toBe(afterVert[0].id);
   });
 
@@ -258,8 +272,21 @@ describe('workspaceTree', () => {
       type: 'split',
       direction: 'horizontal',
       placement: 'after',
-      module: 'effects',
-      effectsSubView: 'controls',
+      module: 'controls',
+    });
+    expect(parseWorkspaceCommand('split r controls')).toEqual({
+      type: 'split',
+      direction: 'horizontal',
+      placement: 'after',
+      module: 'controls',
+    });
+    expect(parseWorkspaceCommand('preset controls+curves')).toEqual({
+      type: 'apply-preset',
+      presetId: 'controls-curves',
+    });
+    expect(parseWorkspaceCommand('preset effects+controls')).toEqual({
+      type: 'apply-preset',
+      presetId: 'effects-controls',
     });
     expect(parseWorkspaceCommand('hs browse')).toEqual({
       type: 'split',
@@ -395,22 +422,36 @@ describe('workspaceTree', () => {
     });
     expect(findGroup(stacked.root, 'g-stack')!.tabIds).toEqual([tabB.id, tabA.id, tabC.id]);
 
-    // 4. normalizeWorkspaceState rejects Object.prototype key spoofing like "toString" or "constructor"
+    // 4. normalizeWorkspaceState rejects Object.prototype key spoofing and migrates legacy effects:controls
     const normalized = normalizeWorkspaceState({
       tabsById: {
         'tab-safe': { id: 'wrong-id', module: 'curves', isolated: true },
+        'tab-legacy': { id: 'tab-legacy', module: 'effects', initialEffectsSubView: 'controls' },
       },
       root: {
-        kind: 'group',
-        id: 'g-1',
-        tabIds: ['toString', 'constructor', 'tab-safe'],
-        activeTabId: 'toString',
+        kind: 'split',
+        id: 'split-1',
+        direction: 'horizontal',
+        ratio: 0.5,
+        first: {
+          kind: 'group',
+          id: 'g-1',
+          tabIds: ['toString', 'constructor', 'tab-safe'],
+          activeTabId: 'toString',
+        },
+        second: {
+          kind: 'group',
+          id: 'g-2',
+          tabIds: ['tab-legacy'],
+          activeTabId: 'tab-legacy',
+        },
       },
       focusedGroupId: 'g-1',
     });
-    expect(Object.keys(normalized.tabsById)).toEqual(['tab-safe']);
+    expect(Object.keys(normalized.tabsById)).toEqual(['tab-safe', 'tab-legacy']);
     expect(normalized.tabsById['tab-safe'].id).toBe('tab-safe');
     expect(normalized.tabsById['tab-safe'].isolated).toBe(true);
+    expect(normalized.tabsById['tab-legacy']).toEqual({ id: 'tab-legacy', module: 'controls' });
     expect(findGroup(normalized.root, 'g-1')!.tabIds).toEqual(['tab-safe']);
   });
 });

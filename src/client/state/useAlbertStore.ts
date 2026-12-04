@@ -89,7 +89,7 @@ import {
 } from '../workspace/workspaceTree';
 import type { WorkspaceCommand } from '../workspace/workspaceCommands';
 
-export type ActiveTab = 'browse' | 'edit' | 'curves' | 'effects';
+export type ActiveTab = WorkspaceModuleId;
 
 export interface SavedWorkspacePreset {
   id: string;
@@ -1741,7 +1741,13 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     if (cmd.type === 'split' || cmd.type === 'split-auto') {
       const curMod = ws.tabsById[focused.activeTabId]?.module ?? 'browse';
       const fallbackMod: WorkspaceModuleId =
-        curMod === 'curves' ? 'effects' : curMod === 'effects' ? 'curves' : 'curves';
+        curMod === 'curves'
+          ? 'controls'
+          : curMod === 'controls'
+            ? 'curves'
+            : curMod === 'effects'
+              ? 'controls'
+              : 'curves';
       const nextMod = cmd.module ?? fallbackMod;
       const spec = createWorkspaceTabForState(ws, nextMod, {
         ...(cmd.effectsSubView ? { initialEffectsSubView: cmd.effectsSubView } : {}),

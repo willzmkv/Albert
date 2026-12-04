@@ -1,8 +1,14 @@
-export type WorkspaceModuleId = 'browse' | 'edit' | 'curves' | 'effects';
+export type WorkspaceModuleId = 'browse' | 'edit' | 'effects' | 'controls' | 'curves';
 export type SplitDirection = 'horizontal' | 'vertical';
 export type WorkspaceDropZone = 'center' | 'left' | 'right' | 'top' | 'bottom';
-export type EffectsSubViewMode = 'presets' | 'catalog' | 'controls';
-export type WorkspacePresetId = 'single' | 'effects-curves' | 'edit-curves' | 'studio';
+export type EffectsSubViewMode = 'presets' | 'catalog';
+export type WorkspacePresetId =
+  | 'single'
+  | 'controls-curves'
+  | 'effects-controls'
+  | 'effects-curves'
+  | 'edit-curves'
+  | 'studio';
 
 export interface WorkspaceTabSpec {
   id: string;
@@ -48,8 +54,9 @@ export interface NormalizedRect {
 export const MODULE_DEFAULT_TITLES: Record<WorkspaceModuleId, string> = {
   browse: 'Browse',
   edit: 'Edit',
-  curves: 'Curves',
   effects: 'Effects',
+  controls: 'Effect Controls',
+  curves: 'Curves',
 };
 
 let uidCounter = 1;
@@ -74,7 +81,13 @@ function collectAllNodeIds(node: WorkspaceNode, out = new Set<string>()): Set<st
 }
 
 export function isWorkspaceModuleId(val: unknown): val is WorkspaceModuleId {
-  return val === 'browse' || val === 'edit' || val === 'curves' || val === 'effects';
+  return (
+    val === 'browse' ||
+    val === 'edit' ||
+    val === 'effects' ||
+    val === 'controls' ||
+    val === 'curves'
+  );
 }
 
 export function clampSplitRatio(ratio: number, fallback = 0.5): number {
@@ -150,6 +163,79 @@ export function createSinglePaneWorkspace(
 export function createWorkspacePreset(presetId: WorkspacePresetId): WorkspaceLayoutState {
   if (presetId === 'single') {
     return createSinglePaneWorkspace('browse');
+  }
+
+  if (presetId === 'controls-curves') {
+    return {
+      version: 1,
+      root: {
+        kind: 'split',
+        id: 'split-main',
+        direction: 'horizontal',
+        ratio: 0.48,
+        first: {
+          kind: 'group',
+          id: 'grp-controls',
+          tabIds: ['tab-controls'],
+          activeTabId: 'tab-controls',
+        },
+        second: {
+          kind: 'group',
+          id: 'grp-curves',
+          tabIds: ['tab-curves'],
+          activeTabId: 'tab-curves',
+        },
+      },
+      tabsById: {
+        'tab-controls': {
+          id: 'tab-controls',
+          module: 'controls',
+        },
+        'tab-curves': {
+          id: 'tab-curves',
+          module: 'curves',
+        },
+      },
+      focusedGroupId: 'grp-curves',
+      maximizedGroupId: null,
+    };
+  }
+
+  if (presetId === 'effects-controls') {
+    return {
+      version: 1,
+      root: {
+        kind: 'split',
+        id: 'split-main',
+        direction: 'horizontal',
+        ratio: 0.44,
+        first: {
+          kind: 'group',
+          id: 'grp-effects',
+          tabIds: ['tab-effects'],
+          activeTabId: 'tab-effects',
+        },
+        second: {
+          kind: 'group',
+          id: 'grp-controls',
+          tabIds: ['tab-controls'],
+          activeTabId: 'tab-controls',
+        },
+      },
+      tabsById: {
+        'tab-effects': {
+          id: 'tab-effects',
+          module: 'effects',
+          initialEffectsSubView: 'presets',
+        },
+        'tab-controls': {
+          id: 'tab-controls',
+          module: 'controls',
+        },
+      },
+      focusedGroupId: 'grp-controls',
+      maximizedGroupId: null,
+    };
   }
 
   if (presetId === 'effects-curves') {
@@ -863,15 +949,18 @@ export function normalizeWorkspaceState(
     if (!v || typeof v !== 'object') continue;
     const tv = v as Record<string, unknown>;
     if (!isWorkspaceModuleId(tv.module)) continue;
+    // Migrate legacy persisted `{ module: 'effects', initialEffectsSubView: 'controls' }` tabs
+    const isLegacyControlsTab =
+      tv.module === 'effects' && tv.initialEffectsSubView === 'controls';
+    const resolvedModule: WorkspaceModuleId = isLegacyControlsTab ? 'controls' : tv.module;
     const subView =
-      tv.initialEffectsSubView === 'presets' ||
-      tv.initialEffectsSubView === 'catalog' ||
-      tv.initialEffectsSubView === 'controls'
+      resolvedModule === 'effects' &&
+      (tv.initialEffectsSubView === 'presets' || tv.initialEffectsSubView === 'catalog')
         ? tv.initialEffectsSubView
         : undefined;
     validTabs[k] = {
       id: k,
-      module: tv.module,
+      module: resolvedModule,
       ...(typeof tv.title === 'string' && tv.title.trim() ? { title: tv.title.trim() } : {}),
       ...(subView ? { initialEffectsSubView: subView } : {}),
       ...(tv.isolated === true ? { isolated: true } : {}),
