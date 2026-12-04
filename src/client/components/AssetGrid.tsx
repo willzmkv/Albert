@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, Film, Image as ImageIcon, Layers, Music, Plus, Replace, Star } from 'lucide-react';
+import { Camera, Film, Image as ImageIcon, Layers, Music, Plus, Replace, Search, Star } from 'lucide-react';
 import type { AssetItem, MediaKind } from '../../shared/types';
 import { filePathToUrl } from '../cepBridge';
 import { useAlbertStore } from '../state/useAlbertStore';
@@ -67,6 +67,7 @@ const AssetCard: React.FC<{ item: AssetItem }> = React.memo(({ item }) => {
   const canDrag = item.kind !== 'mogrt' || bricksEnabled;
 
   const handleDragStart = (e: React.DragEvent) => {
+    e.stopPropagation();
     if (item.kind === 'mogrt') {
       const bricksPath = prepareBricksDrag(item);
       if (!bricksPath) {
@@ -198,12 +199,34 @@ const AssetCard: React.FC<{ item: AssetItem }> = React.memo(({ item }) => {
   );
 });
 
-export const AssetGrid: React.FC = () => {
-  const filteredItems = useAlbertStore((s) => s.filteredItems);
-  const kindFilter = useAlbertStore((s) => s.kindFilter);
-  const setKindFilter = useAlbertStore((s) => s.setKindFilter);
+export interface AssetGridProps {
+  filteredItemsOverride?: AssetItem[];
+  kindFilterOverride?: MediaKind | 'all';
+  onChangeKindFilterOverride?: (kind: MediaKind | 'all') => void;
+  inlineSearchQuery?: string;
+  onChangeInlineSearch?: (q: string) => void;
+  inlineFavoritesOnly?: boolean;
+  onToggleInlineFavorites?: () => void;
+}
+
+export const AssetGrid: React.FC<AssetGridProps> = ({
+  filteredItemsOverride,
+  kindFilterOverride,
+  onChangeKindFilterOverride,
+  inlineSearchQuery,
+  onChangeInlineSearch,
+  inlineFavoritesOnly,
+  onToggleInlineFavorites,
+}) => {
+  const storeFilteredItems = useAlbertStore((s) => s.filteredItems);
+  const storeKindFilter = useAlbertStore((s) => s.kindFilter);
+  const storeSetKindFilter = useAlbertStore((s) => s.setKindFilter);
   const config = useAlbertStore((s) => s.config);
   const updateConfig = useAlbertStore((s) => s.updateConfig);
+
+  const filteredItems = filteredItemsOverride ?? storeFilteredItems;
+  const kindFilter = kindFilterOverride ?? storeKindFilter;
+  const setKindFilter = onChangeKindFilterOverride ?? storeSetKindFilter;
 
   const [limit, setLimit] = useState(PAGE_SIZE);
   useEffect(() => {
@@ -215,6 +238,27 @@ export const AssetGrid: React.FC = () => {
   return (
     <div className="content-pane">
       <div className="filter-bar">
+        {onChangeInlineSearch && (
+          <div className="browse-inline-search">
+            <Search size={11} color="#9b9ba5" />
+            <input
+              type="text"
+              value={inlineSearchQuery ?? ''}
+              onChange={(e) => onChangeInlineSearch(e.target.value)}
+              placeholder="Filtrar neste Browse..."
+            />
+            {onToggleInlineFavorites && (
+              <button
+                type="button"
+                className={`icon-btn browse-inline-fav ${inlineFavoritesOnly ? 'active' : ''}`}
+                title="Favoritos neste painel"
+                onClick={onToggleInlineFavorites}
+              >
+                <Star size={11} fill={inlineFavoritesOnly ? 'currentColor' : 'none'} />
+              </button>
+            )}
+          </div>
+        )}
         <div className="chip-group">
           {KIND_FILTERS.map((f) => (
             <button

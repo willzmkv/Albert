@@ -461,7 +461,7 @@ describe('CurvesPanel renderToStaticMarkup states', () => {
     expect(min640Idx).toBeLessThan(max560Idx);
 
     const wideBlock = css.slice(min640Idx, max560Idx);
-    expect(wideBlock).toContain('.curves-root:not(.curves-stacked) .curves-scroll-body');
+    expect(wideBlock).toContain('.curves-root:not(.curves-stacked):not(.curves-narrow) .curves-scroll-body');
     expect(wideBlock).toContain('grid-template-columns: minmax(294px, var(--curves-col-a, 0.54fr)) 6px minmax(210px, var(--curves-col-b, 0.46fr))');
     expect(wideBlock).toContain('.curves-pane-motion');
     expect(wideBlock).toContain('.curves-pane-divider');
@@ -494,6 +494,8 @@ describe('CurvesPanel renderToStaticMarkup states', () => {
 
     // Chromium 88 / CEP 11 fallbacks (class + @media) for wide and narrow responsiveness
     expect(css).toContain('.curves-root.curves-wide:not(.curves-stacked) .curves-scroll-body');
+    expect(css).toContain('.curves-root.curves-compact-360 .curves-timeline-grid');
+    expect(css).toContain('.curves-root.curves-compact-300 .curves-timeline-grid');
     expect(css).toContain('@media (min-width: 640px)');
     const media360Idx = css.indexOf('@media (max-width: 360px)');
     const media300Idx = css.indexOf('@media (max-width: 300px)');

@@ -1,20 +1,33 @@
-import React from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  ChevronDown,
+  Columns2,
   FolderPlus,
+  LayoutGrid,
   RefreshCw,
   Search,
   Settings,
   Sliders,
   Star,
-  LayoutGrid,
+  Terminal,
   Wand2,
+  X,
 } from 'lucide-react';
 import { useAlbertStore } from '../state/useAlbertStore';
+import { getGroupOrder, type WorkspaceModuleId } from '../workspace/workspaceTree';
 
 export const TopBar: React.FC = () => {
   const activeTab = useAlbertStore((s) => s.activeTab);
-  const setActiveTab = useAlbertStore((s) => s.setActiveTab);
+  const workspace = useAlbertStore((s) => s.workspace);
+  const workspacePresets = useAlbertStore((s) => s.workspacePresets);
+  const commandBarOpen = useAlbertStore((s) => s.commandBarOpen);
+  const focusOrOpenModuleInWorkspace = useAlbertStore((s) => s.focusOrOpenModuleInWorkspace);
+  const applyBuiltinWorkspacePreset = useAlbertStore((s) => s.applyBuiltinWorkspacePreset);
+  const saveCustomWorkspacePreset = useAlbertStore((s) => s.saveCustomWorkspacePreset);
+  const applyCustomWorkspacePreset = useAlbertStore((s) => s.applyCustomWorkspacePreset);
+  const deleteCustomWorkspacePreset = useAlbertStore((s) => s.deleteCustomWorkspacePreset);
+  const setCommandBarOpen = useAlbertStore((s) => s.setCommandBarOpen);
   const searchQuery = useAlbertStore((s) => s.searchQuery);
   const setSearchQuery = useAlbertStore((s) => s.setSearchQuery);
   const favoritesOnly = useAlbertStore((s) => s.favoritesOnly);
@@ -27,6 +40,60 @@ export const TopBar: React.FC = () => {
   const animatedCount = useAlbertStore((s) => s.animatedPropsState?.properties.length ?? 0);
   const effectsCompCount = useAlbertStore((s) => s.clipEffectsState?.components.length ?? 0);
 
+  const [layoutsOpen, setLayoutsOpen] = useState(false);
+  const [newLayoutName, setNewLayoutName] = useState('');
+  const layoutsRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!layoutsOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (layoutsRef.current && !layoutsRef.current.contains(e.target as Node)) {
+        setLayoutsOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLayoutsOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [layoutsOpen]);
+
+  const openModules = useMemo(() => {
+    const set = new Set<WorkspaceModuleId>();
+    const groups = getGroupOrder(workspace.root);
+    if (workspace.maximizedGroupId) {
+      const maxG = groups.find((g) => g.id === workspace.maximizedGroupId);
+      const mod = maxG ? workspace.tabsById[maxG.activeTabId]?.module : undefined;
+      if (mod) set.add(mod);
+      return set;
+    }
+    for (const g of groups) {
+      const mod = workspace.tabsById[g.activeTabId]?.module;
+      if (mod) set.add(mod);
+    }
+    return set;
+  }, [workspace]);
+
+  const handleModuleClick = (e: React.MouseEvent<HTMLButtonElement>, mod: WorkspaceModuleId) => {
+    focusOrOpenModuleInWorkspace(mod, { splitRight: e.altKey });
+  };
+
+  const handleSaveLayout = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newLayoutName.trim()) return;
+    if (saveCustomWorkspacePreset(newLayoutName)) {
+      setNewLayoutName('');
+      setLayoutsOpen(false);
+    }
+  };
+
+  const hasVisibleBrowse = activeTab === 'browse' || openModules.has('browse');
+  const paneCount = getGroupOrder(workspace.root).length;
+
   return (
     <header className="topbar">
       <div className="brand-pill" title="Albert">
@@ -37,18 +104,18 @@ export const TopBar: React.FC = () => {
       <div className="tabs">
         <button
           type="button"
-          title="Browse (Mídia e MOGRTs)"
-          className={`tab-btn ${activeTab === 'browse' ? 'active' : ''}`}
-          onClick={() => setActiveTab('browse')}
+          title="Browse (Mídia e MOGRTs) — clique para focar ou Alt+Clique para dividir à direita"
+          className={`tab-btn ${activeTab === 'browse' ? 'active' : openModules.has('browse') ? 'in-pane' : ''}`}
+          onClick={(e) => handleModuleClick(e, 'browse')}
         >
           <LayoutGrid size={13} />
           <span className="tab-label">Browse</span>
         </button>
         <button
           type="button"
-          title="Edit (Controles de MOGRT)"
-          className={`tab-btn ${activeTab === 'edit' ? 'active' : ''}`}
-          onClick={() => setActiveTab('edit')}
+          title="Edit (Controles de MOGRT) — clique para focar ou Alt+Clique para dividir à direita"
+          className={`tab-btn ${activeTab === 'edit' ? 'active' : openModules.has('edit') ? 'in-pane' : ''}`}
+          onClick={(e) => handleModuleClick(e, 'edit')}
         >
           <Sliders size={13} />
           <span className="tab-label">Edit</span>
@@ -56,9 +123,9 @@ export const TopBar: React.FC = () => {
         </button>
         <button
           type="button"
-          title="Curves (Easing de keyframes)"
-          className={`tab-btn ${activeTab === 'curves' ? 'active' : ''}`}
-          onClick={() => setActiveTab('curves')}
+          title="Curves (Easing de keyframes) — clique para focar ou Alt+Clique para dividir à direita"
+          className={`tab-btn ${activeTab === 'curves' ? 'active' : openModules.has('curves') ? 'in-pane' : ''}`}
+          onClick={(e) => handleModuleClick(e, 'curves')}
         >
           <Activity size={13} />
           <span className="tab-label">Curves</span>
@@ -66,9 +133,9 @@ export const TopBar: React.FC = () => {
         </button>
         <button
           type="button"
-          title="Effects (Plug-ins, Presets e Effect Controls)"
-          className={`tab-btn ${activeTab === 'effects' ? 'active' : ''}`}
-          onClick={() => setActiveTab('effects')}
+          title="Effects (Plug-ins, Presets e Effect Controls) — clique para focar ou Alt+Clique para dividir à direita"
+          className={`tab-btn ${activeTab === 'effects' ? 'active' : openModules.has('effects') ? 'in-pane' : ''}`}
+          onClick={(e) => handleModuleClick(e, 'effects')}
         >
           <Wand2 size={13} />
           <span className="tab-label">Effects</span>
@@ -76,7 +143,7 @@ export const TopBar: React.FC = () => {
         </button>
       </div>
 
-      {activeTab === 'browse' && (
+      {hasVisibleBrowse && (
         <div className="search-box">
           <Search size={13} color="#9b9ba5" />
           <input
@@ -89,6 +156,128 @@ export const TopBar: React.FC = () => {
       )}
 
       <div className="topbar-tools">
+        <div className="ws-layout-menu-wrap" ref={layoutsRef}>
+          <button
+            type="button"
+            className={`icon-btn ws-layouts-btn ${layoutsOpen || paneCount > 1 ? 'active' : ''}`}
+            title="Layouts de Workspace & Presets de Splits"
+            aria-label="Abrir presets de layout do workspace"
+            onClick={() => setLayoutsOpen((v) => !v)}
+          >
+            <Columns2 size={12} />
+            <span className="ws-layouts-btn-label">{paneCount > 1 ? `${paneCount}×` : 'Layouts'}</span>
+            <ChevronDown size={10} />
+          </button>
+
+          {layoutsOpen && (
+            <div className="ws-layout-popover" role="menu">
+              <div className="ws-layout-pop-head">Layouts Prontos</div>
+              <button
+                type="button"
+                className="ws-layout-item"
+                onClick={() => {
+                  applyBuiltinWorkspacePreset('effects-curves');
+                  setLayoutsOpen(false);
+                }}
+              >
+                <span>Effects + Curves</span>
+                <span className="ws-layout-hint">Lado a lado</span>
+              </button>
+              <button
+                type="button"
+                className="ws-layout-item"
+                onClick={() => {
+                  applyBuiltinWorkspacePreset('studio');
+                  setLayoutsOpen(false);
+                }}
+              >
+                <span>Estúdio (Browse | Effects / Curves)</span>
+                <span className="ws-layout-hint">3 painéis</span>
+              </button>
+              <button
+                type="button"
+                className="ws-layout-item"
+                onClick={() => {
+                  applyBuiltinWorkspacePreset('edit-curves');
+                  setLayoutsOpen(false);
+                }}
+              >
+                <span>Edit + Curves</span>
+                <span className="ws-layout-hint">MOGRT</span>
+              </button>
+              <button
+                type="button"
+                className="ws-layout-item"
+                onClick={() => {
+                  applyBuiltinWorkspacePreset('single');
+                  setLayoutsOpen(false);
+                }}
+              >
+                <span>Painel Único (Browse)</span>
+                <span className="ws-layout-hint">1 painel</span>
+              </button>
+
+              {workspacePresets.length > 0 && (
+                <>
+                  <div className="ws-layout-pop-head" style={{ marginTop: 4 }}>
+                    Seus Layouts Salvos
+                  </div>
+                  {workspacePresets.map((preset) => (
+                    <div key={preset.id} className="ws-layout-custom-row">
+                      <button
+                        type="button"
+                        className="ws-layout-item"
+                        onClick={() => {
+                          applyCustomWorkspacePreset(preset.id);
+                          setLayoutsOpen(false);
+                        }}
+                      >
+                        <span>{preset.name}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="ws-layout-del-btn"
+                        title={`Apagar layout ${preset.name}`}
+                        aria-label={`Apagar layout ${preset.name}`}
+                        onClick={() => deleteCustomWorkspacePreset(preset.id)}
+                      >
+                        <X size={10} />
+                      </button>
+                    </div>
+                  ))}
+                </>
+              )}
+
+              <form className="ws-layout-save-form" onSubmit={handleSaveLayout}>
+                <input
+                  type="text"
+                  className="prop-input ws-layout-save-input"
+                  value={newLayoutName}
+                  placeholder="Salvar layout atual..."
+                  onChange={(e) => setNewLayoutName(e.target.value)}
+                />
+                <button
+                  type="submit"
+                  className="btn-primary ws-layout-save-btn"
+                  disabled={!newLayoutName.trim()}
+                >
+                  Salvar
+                </button>
+              </form>
+            </div>
+          )}
+        </div>
+
+        <button
+          type="button"
+          className={`icon-btn ${commandBarOpen ? 'active' : ''}`}
+          title="Comandos rápidos e Splits estilo terminal (Ctrl+K)"
+          aria-label="Abrir Command Bar"
+          onClick={() => setCommandBarOpen(!commandBarOpen)}
+        >
+          <Terminal size={13} />
+        </button>
+
         <button
           type="button"
           className={`icon-btn ${favoritesOnly ? 'active' : ''}`}

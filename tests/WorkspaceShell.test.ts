@@ -1,0 +1,181 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('../src/client/state/useAlbertStore', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/client/state/useAlbertStore')>();
+  const wrappedStore = ((selector?: (s: unknown) => unknown) => {
+    const st = actual.useAlbertStore.getState();
+    return typeof selector === 'function' ? selector(st) : st;
+  }) as typeof actual.useAlbertStore;
+  Object.assign(wrappedStore, actual.useAlbertStore);
+  return {
+    ...actual,
+    useAlbertStore: wrappedStore,
+  };
+});
+
+import { App } from '../src/client/App';
+import { useAlbertStore } from '../src/client/state/useAlbertStore';
+import {
+  createSinglePaneWorkspace,
+  createWorkspacePreset,
+  createWorkspaceTabForState,
+  resolveDropZoneFromPoint,
+  splitGroup,
+  swapGroups,
+  toggleMaximizeGroup,
+  getGroupOrder,
+} from '../src/client/workspace/workspaceTree';
+
+describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
+  it('renders Effects + Curves simultaneously side-by-side with splitters, tab chrome, and zero draggable="true"', () => {
+    const prevWs = useAlbertStore.getState().workspace;
+    const prevTab = useAlbertStore.getState().activeTab;
+    const prevCmd = useAlbertStore.getState().commandBarOpen;
+    const prevFx = useAlbertStore.getState().clipEffectsState;
+
+    try {
+      useAlbertStore.setState({
+        clipEffectsState: {
+          hasSequence: true,
+          clipNodeId: 'clip-ws-1',
+          clipName: 'SceneA.mp4',
+          trackLabel: 'V1',
+          mediaType: 'video',
+          durationSeconds: 3,
+          fps: 30,
+          playheadRatio: 0.25,
+          sequenceWidth: 1920,
+          sequenceHeight: 1080,
+          components: [],
+        },
+        commandBarOpen: false,
+      });
+      useAlbertStore.getState().applyBuiltinWorkspacePreset('effects-curves');
+
+      const html = renderToStaticMarkup(React.createElement(App));
+      // Recursive tiling containers + splitter
+      expect(html).toContain('class="workspace workspace-host"');
+      expect(html).toContain('class="ws-split ws-split-h"');
+      expect(html).toContain('class="ws-splitter ws-splitter-h"');
+      // Both Effects and Curves panels rendered simultaneously!
+      expect(html).toContain('class="effects-container"');
+      expect(html).toContain('class="curves-root');
+      expect(html).toContain('Clip: SceneA.mp4 · V1');
+      // TopBar tracks both focused active tab and open companion tab in workspace
+      expect(html).toContain('tab-btn active');
+      expect(html).toContain('tab-btn in-pane');
+      expect(html).toContain('2×');
+      expect(html).toContain('aria-label="Abrir Command Bar"');
+      // Pure PointerEvents: no HTML5 draggable anywhere
+      expect(html).not.toContain('draggable="true"');
+    } finally {
+      useAlbertStore.setState({
+        workspace: prevWs,
+        activeTab: prevTab,
+        commandBarOpen: prevCmd,
+        clipEffectsState: prevFx,
+      });
+    }
+  });
+
+  it('renders duplicate Browse panes cleanly with isolated inline filter search on Browse #2, studio 3-pane, zoom mode, and Linux Command Bar', () => {
+    const prevWs = useAlbertStore.getState().workspace;
+    const prevTab = useAlbertStore.getState().activeTab;
+    const prevCmd = useAlbertStore.getState().commandBarOpen;
+
+    try {
+      // 1. 2x Browse side-by-side keeps secondary isolated state across pane swaps
+      let twoBrowse = createSinglePaneWorkspace('browse');
+      const g0 = getGroupOrder(twoBrowse.root)[0];
+      twoBrowse = splitGroup(
+        twoBrowse,
+        g0.id,
+        'horizontal',
+        createWorkspaceTabForState(twoBrowse, 'browse'),
+        'after',
+      );
+      const [leftGroup, rightGroup] = getGroupOrder(twoBrowse.root);
+      twoBrowse = swapGroups(twoBrowse, leftGroup.id, rightGroup.id);
+      useAlbertStore.getState().setWorkspace(twoBrowse);
+
+      const twoBrowseHtml = renderToStaticMarkup(React.createElement(App));
+      expect(twoBrowseHtml).toContain('Browse #1');
+      expect(twoBrowseHtml).toContain('Browse #2');
+      expect(twoBrowseHtml).toContain('placeholder="Filtrar neste Browse..."');
+
+      // 2. Studio 3-pane preset (Browse | Effects / Curves)
+      const studio = createWorkspacePreset('studio');
+      useAlbertStore.getState().setWorkspace(studio);
+      const studioHtml = renderToStaticMarkup(React.createElement(App));
+      expect(studioHtml).toContain('class="ws-split ws-split-h"');
+      expect(studioHtml).toContain('class="ws-split ws-split-v"');
+      expect(studioHtml).toContain('class="browse-panel"');
+      expect(studioHtml).toContain('class="effects-container"');
+      expect(studioHtml).toContain('class="curves-root');
+
+      // 3. tmux Maximize / Zoom focuses 1 pane and hides split chrome
+      const studioGroups = getGroupOrder(studio.root);
+      useAlbertStore.getState().setWorkspace(toggleMaximizeGroup(studio, studioGroups[2].id));
+      const zoomedHtml = renderToStaticMarkup(React.createElement(App));
+      expect(zoomedHtml).toContain('is-maximized');
+      expect(zoomedHtml).not.toContain('class="ws-split ws-split-h"');
+      expect(zoomedHtml).toContain('class="curves-root');
+
+      // 4. Command Bar dialog renders Linux-terminal prompt & split actions
+      useAlbertStore.setState({ commandBarOpen: true });
+      const cmdHtml = renderToStaticMarkup(React.createElement(App));
+      expect(cmdHtml).toContain('aria-label="Comandos de Workspace"');
+      expect(cmdHtml).toContain('albert ❯');
+      expect(cmdHtml).toContain('split r curves');
+      expect(cmdHtml).toContain('auto curves');
+      expect(cmdHtml).toContain('aria-label="Rotacionar orientação do split"');
+    } finally {
+      useAlbertStore.setState({
+        workspace: prevWs,
+        activeTab: prevTab,
+        commandBarOpen: prevCmd,
+      });
+    }
+  });
+
+  it('resolves Premiere edge & center dropzones accurately and includes workspace stack CSS', () => {
+    expect(resolveDropZoneFromPoint(0.1, 0.5)).toBe('left');
+    expect(resolveDropZoneFromPoint(0.9, 0.5)).toBe('right');
+    expect(resolveDropZoneFromPoint(0.5, 0.1)).toBe('top');
+    expect(resolveDropZoneFromPoint(0.5, 0.9)).toBe('bottom');
+    expect(resolveDropZoneFromPoint(0.5, 0.5)).toBe('center');
+    expect(resolveDropZoneFromPoint(0.5, 0.4, false)).toBe('top');
+
+    const css = fs.readFileSync(
+      path.resolve(__dirname, '../src/client/styles/theme.css'),
+      'utf8',
+    );
+    expect(css).toContain('.ws-drop-overlay');
+    expect(css).toContain('.ws-drop-left .ws-drop-highlight');
+    expect(css).toContain('.ws-drop-swap .ws-drop-highlight');
+    expect(css).toContain('.ws-pane-grip-spacer');
+    expect(css).toContain('.ws-splitter-h');
+    expect(css).toContain('.ws-cmd-modal');
+    expect(css).toContain('.browse-panel.browse-narrow');
+    expect(css).toContain('.ws-group.ws-pane-narrow .effects-subtabs');
+    expect(css).toContain('background: var(--bg-base);');
+    expect(css).toContain('.curves-root:not(.curves-stacked):not(.curves-narrow) .curves-scroll-body');
+    expect(css).toContain('.curves-root.curves-compact-360 .curves-timeline-grid');
+    expect(css).toContain('.ws-group.ws-pane-compact .ws-add-popover');
+
+    // WorkspaceRenderer .ws-root must NOT cancel child Bricks dragstart events
+    const rendererSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/client/components/WorkspaceRenderer.tsx'),
+      'utf8',
+    );
+    expect(rendererSrc).toContain('<div className="ws-root">');
+    const wsRootTagMatch = rendererSrc.match(/<div\s+className="ws-root"[^>]*>/);
+    expect(wsRootTagMatch?.[0]).toBe('<div className="ws-root">');
+    expect(wsRootTagMatch?.[0]).not.toContain('blockHtml5DragProps');
+    expect(wsRootTagMatch?.[0]).not.toContain('onDragStart');
+  });
+});

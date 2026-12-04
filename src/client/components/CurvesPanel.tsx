@@ -30,7 +30,6 @@ import {
   valuesMatch,
   type TransformControlId,
 } from '../../shared/curvesTransform';
-import { isRunningInCep } from '../cepBridge';
 import { resolveTargetTransformComponent, useAlbertStore } from '../state/useAlbertStore';
 import {
   buildMiniCurveSvgPath,
@@ -83,6 +82,7 @@ export interface CurvesPanelProps {
   initialMotionMenuOpen?: boolean;
   initialCoordsOpen?: boolean;
   initialAddingPreset?: boolean;
+  isVisibleInWorkspace?: boolean;
 }
 
 const DEFAULT_EASE_CURVE: CurveTuple = [...CURVE_PRESETS.easeInOut.curve] as CurveTuple;
@@ -676,6 +676,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
   initialMotionMenuOpen = false,
   initialCoordsOpen = false,
   initialAddingPreset = false,
+  isVisibleInWorkspace,
 }) => {
   const activeTab = useAlbertStore((s) => s.activeTab);
   const clipEffectsState = useAlbertStore((s) => s.clipEffectsState);
@@ -688,6 +689,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
   const errorMessage = useAlbertStore((s) => s.errorMessage);
 
   const refreshClipEffects = useAlbertStore((s) => s.refreshClipEffects);
+  const registerClipEffectsSync = useAlbertStore((s) => s.registerClipEffectsSync);
   const refreshAnimatedProperties = useAlbertStore((s) => s.refreshAnimatedProperties);
   const selectTransformForClip = useAlbertStore((s) => s.selectTransformForClip);
   const createAdditionalTransformForClip = useAlbertStore((s) => s.createAdditionalTransformForClip);
@@ -755,6 +757,10 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
   const [isWideLayout, setIsWideLayout] = useState<boolean>(
     () => typeof window !== 'undefined' && window.innerWidth >= 640,
   );
+  const [narrowTier, setNarrowTier] = useState<'none' | 'compact-360' | 'compact-300'>(() => {
+    const w = typeof window !== 'undefined' ? window.innerWidth : 800;
+    return w <= 300 ? 'compact-300' : w <= 360 ? 'compact-360' : 'none';
+  });
   const rootRef = useRef<HTMLDivElement | null>(null);
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const motionPaneRef = useRef<HTMLElement | null>(null);
@@ -964,20 +970,13 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
     [curve],
   );
 
-  // Poll clip effects state when Curves tab is active in CEP
+  const curvesSyncActive = isVisibleInWorkspace ?? activeTab === 'curves';
+
+  // Coordinated clip effects poll when one or more Curves panes are visible in CEP
   useEffect(() => {
-    if (activeTab !== 'curves' || !isRunningInCep()) return;
-    void refreshClipEffects();
-    const timer = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      const st = useAlbertStore.getState();
-      if (st.effectsInteractionDepth > 0 || st.applyingEffects || st.previewingCurveSegment) {
-        return;
-      }
-      void st.refreshClipEffects({ fromPoll: true });
-    }, 600);
-    return () => window.clearInterval(timer);
-  }, [activeTab, refreshClipEffects]);
+    if (!curvesSyncActive) return;
+    return registerClipEffectsSync();
+  }, [curvesSyncActive, registerClipEffectsSync]);
 
   // Cleanup active timeline pointer drag on unmount
   useEffect(() => () => cleanupTimelineDragRef.current?.(), []);
@@ -1032,7 +1031,10 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
     const syncWide = () => {
       const w = rootEl.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 0);
       const nextWide = w >= 640;
+      const nextTier: 'none' | 'compact-360' | 'compact-300' =
+        w <= 300 ? 'compact-300' : w <= 360 ? 'compact-360' : 'none';
       setIsWideLayout((prev) => (prev === nextWide ? prev : nextWide));
+      setNarrowTier((prev) => (prev === nextTier ? prev : nextTier));
     };
     syncWide();
     const obs = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncWide) : null;
@@ -2089,8 +2091,12 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
   const rootClassName = [
     'curves-root',
     isWideLayout ? 'curves-wide' : 'curves-narrow',
+    narrowTier === 'compact-360' ? 'curves-compact-360' : '',
+    narrowTier === 'compact-300' ? 'curves-compact-360 curves-compact-300' : '',
     layoutPrefs.layoutMode === 'stacked' ? 'curves-stacked' : 'curves-split',
-  ].join(' ');
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   const inspectorPane = (
     <section

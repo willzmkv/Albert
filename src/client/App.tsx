@@ -2,16 +2,12 @@ import React, { useEffect } from 'react';
 import { X } from 'lucide-react';
 import { useAlbertStore } from './state/useAlbertStore';
 import { TopBar } from './components/TopBar';
-import { FolderTree } from './components/FolderTree';
-import { AssetGrid } from './components/AssetGrid';
-import { EditPanel } from './components/EditPanel';
-import { CurvesPanel } from './components/CurvesPanel';
-import { EffectsPanel } from './components/EffectsPanel';
+import { WorkspaceRenderer } from './components/WorkspaceRenderer';
+import { WorkspaceCommandBar } from './components/WorkspaceCommandBar';
 import { SettingsModal } from './components/SettingsModal';
 
 export const App: React.FC = () => {
   const initialize = useAlbertStore((s) => s.initialize);
-  const activeTab = useAlbertStore((s) => s.activeTab);
   const statusMessage = useAlbertStore((s) => s.statusMessage);
   const errorMessage = useAlbertStore((s) => s.errorMessage);
   const clearError = useAlbertStore((s) => s.clearError);
@@ -39,19 +35,8 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      <main className="workspace">
-        {activeTab === 'browse' ? (
-          <>
-            <FolderTree />
-            <AssetGrid />
-          </>
-        ) : activeTab === 'edit' ? (
-          <EditPanel />
-        ) : activeTab === 'curves' ? (
-          <CurvesPanel />
-        ) : (
-          <EffectsPanel />
-        )}
+      <main className="workspace workspace-host">
+        <WorkspaceRenderer />
       </main>
 
       <footer className="status-bar">
@@ -60,6 +45,7 @@ export const App: React.FC = () => {
       </footer>
 
       <SettingsModal />
+      <WorkspaceCommandBar />
     </div>
   );
 };

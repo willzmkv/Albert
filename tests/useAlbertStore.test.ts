@@ -25,6 +25,7 @@ import {
   resolveTargetTransformComponent,
   useAlbertStore,
 } from '../src/client/state/useAlbertStore';
+import { createSinglePaneWorkspace, getGroupOrder } from '../src/client/workspace/workspaceTree';
 
 describe('selectionEnricher', () => {
   it('enriches raw MGT properties with cached definition.json groups, slider bounds, dropdown options, and duration', () => {
@@ -3503,6 +3504,70 @@ describe('useAlbertStore Etapa 3 Transform, Curve Meta, Presets & Preview', () =
       getEffectsSpy.mockRestore();
       animSpy.mockRestore();
       env.cleanup();
+    }
+  });
+
+  it('coordinates single shared 600ms clip-effects host poll across multiple panes and executes workspace commands cleanly', async () => {
+    vi.useFakeTimers();
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(true);
+    const getEffectsSpy = vi
+      .spyOn(cepBridge.hostApi, 'getClipEffectsState')
+      .mockResolvedValue({
+        hasSequence: false,
+        clipNodeId: null,
+        clipName: null,
+        mediaType: null,
+        durationSeconds: 0,
+        fps: 30,
+        components: [],
+      });
+
+    try {
+      // Mount Effects + Curves simultaneously -> only ONE immediate refresh and ONE 600ms poll timer
+      const unsubEffects = useAlbertStore.getState().registerClipEffectsSync();
+      const unsubCurves = useAlbertStore.getState().registerClipEffectsSync();
+      expect(getEffectsSpy).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(620);
+      expect(getEffectsSpy).toHaveBeenCalledTimes(2);
+
+      // Unmounting only one keeps shared timer alive
+      unsubEffects();
+      await vi.advanceTimersByTimeAsync(620);
+      expect(getEffectsSpy).toHaveBeenCalledTimes(3);
+
+      // Unmounting the final subscriber stops polling completely
+      unsubCurves();
+      await vi.advanceTimersByTimeAsync(1240);
+      expect(getEffectsSpy).toHaveBeenCalledTimes(3);
+
+      // Execute workspace commands cleanly via store
+      useAlbertStore.getState().setWorkspace(createSinglePaneWorkspace('browse'));
+      expect(useAlbertStore.getState().executeWorkspaceCommand({ type: 'split', direction: 'horizontal', placement: 'after', module: 'curves' })).toBe(true);
+      expect(getGroupOrder(useAlbertStore.getState().workspace.root)).toHaveLength(2);
+      expect(useAlbertStore.getState().activeTab).toBe('curves');
+
+      useAlbertStore.getState().focusOrOpenModuleInWorkspace('browse');
+      expect(useAlbertStore.getState().activeTab).toBe('browse');
+
+      useAlbertStore.getState().applyBuiltinWorkspacePreset('effects-curves');
+      const fxGroups = getGroupOrder(useAlbertStore.getState().workspace.root);
+      expect(fxGroups.map((g) => useAlbertStore.getState().workspace.tabsById[g.activeTabId].module)).toEqual([
+        'effects',
+        'curves',
+      ]);
+
+      expect(useAlbertStore.getState().saveCustomWorkspacePreset('Meu FX+Curves')).toBe(true);
+      expect(useAlbertStore.getState().workspacePresets[0].name).toBe('Meu FX+Curves');
+    } finally {
+      useAlbertStore.setState({
+        workspace: createSinglePaneWorkspace('browse'),
+        activeTab: 'browse',
+        workspacePresets: [],
+      });
+      cepSpy.mockRestore();
+      getEffectsSpy.mockRestore();
+      vi.useRealTimers();
     }
   });
 });

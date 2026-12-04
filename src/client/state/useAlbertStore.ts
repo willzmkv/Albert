@@ -61,8 +61,119 @@ import {
   subscribeHostEvent,
 } from '../cepBridge';
 import { buildEnrichedPropertyTree, patchPropertyTreeValue } from './selectionEnricher';
+import {
+  activateTab,
+  addTabToGroup,
+  closeTab,
+  createSinglePaneWorkspace,
+  createWorkspacePreset,
+  createWorkspaceTabForState,
+  cycleFocusedGroup,
+  cycleGroupTab,
+  findGroup,
+  focusAdjacentGroup,
+  getGroupOrder,
+  moveTab,
+  normalizeWorkspaceState,
+  resizeSplitByDirection,
+  rotateParentSplit,
+  splitAutoBsp,
+  splitGroup,
+  swapAdjacentInDirection,
+  swapGroups,
+  toggleMaximizeGroup,
+  type EffectsSubViewMode,
+  type WorkspaceLayoutState,
+  type WorkspaceModuleId,
+  type WorkspacePresetId,
+} from '../workspace/workspaceTree';
+import type { WorkspaceCommand } from '../workspace/workspaceCommands';
 
 export type ActiveTab = 'browse' | 'edit' | 'curves' | 'effects';
+
+export interface SavedWorkspacePreset {
+  id: string;
+  name: string;
+  layout: WorkspaceLayoutState;
+  updatedAt: string;
+}
+
+export const filterWorkspaceAssets = filterAssets;
+
+const WORKSPACE_LAYOUT_STORAGE_KEY = 'albert.workspace.layout.v1';
+const WORKSPACE_PRESETS_STORAGE_KEY = 'albert.workspace.presets.v1';
+
+function readPersistedWorkspaceLayout(): WorkspaceLayoutState {
+  if (typeof window === 'undefined') return createSinglePaneWorkspace('browse');
+  try {
+    const raw = window.localStorage.getItem(WORKSPACE_LAYOUT_STORAGE_KEY);
+    if (!raw) return createSinglePaneWorkspace('browse');
+    return normalizeWorkspaceState(JSON.parse(raw), 'browse');
+  } catch {
+    return createSinglePaneWorkspace('browse');
+  }
+}
+
+function writePersistedWorkspaceLayout(layout: WorkspaceLayoutState): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(WORKSPACE_LAYOUT_STORAGE_KEY, JSON.stringify(layout));
+  } catch {
+    // ignore CEP localStorage quota errors
+  }
+}
+
+function readPersistedWorkspacePresets(): SavedWorkspacePreset[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(WORKSPACE_PRESETS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const valid: SavedWorkspacePreset[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      if (typeof rec.id !== 'string' || typeof rec.name !== 'string' || !rec.name.trim()) continue;
+      valid.push({
+        id: rec.id,
+        name: rec.name.trim(),
+        layout: normalizeWorkspaceState(rec.layout, 'browse'),
+        updatedAt:
+          typeof rec.updatedAt === 'string' && rec.updatedAt
+            ? rec.updatedAt
+            : new Date(0).toISOString(),
+      });
+    }
+    return valid;
+  } catch {
+    return [];
+  }
+}
+
+function writePersistedWorkspacePresets(presets: SavedWorkspacePreset[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(WORKSPACE_PRESETS_STORAGE_KEY, JSON.stringify(presets));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function resolveFocusedModule(layout: WorkspaceLayoutState): ActiveTab {
+  const focused = findGroup(layout.root, layout.focusedGroupId) ?? getGroupOrder(layout.root)[0];
+  const tab = focused ? layout.tabsById[focused.activeTabId] : undefined;
+  return tab?.module ?? 'browse';
+}
+
+function isAnyCurvesPaneActive(layout: WorkspaceLayoutState): boolean {
+  const groups = getGroupOrder(layout.root);
+  if (layout.maximizedGroupId) {
+    const maxG = groups.find((g) => g.id === layout.maximizedGroupId);
+    return Boolean(maxG && layout.tabsById[maxG.activeTabId]?.module === 'curves');
+  }
+  return groups.some((g) => layout.tabsById[g.activeTabId]?.module === 'curves');
+}
 
 export interface CurveBackupRecord {
   rangeStartTicks: string;
@@ -81,6 +192,9 @@ interface AlbertStoreState {
   inPremiere: boolean;
 
   activeTab: ActiveTab;
+  workspace: WorkspaceLayoutState;
+  workspacePresets: SavedWorkspacePreset[];
+  commandBarOpen: boolean;
   config: AlbertConfig;
   tree: FolderNode[];
   items: AssetItem[];
@@ -324,6 +438,24 @@ interface AlbertStoreState {
 
   clearEffectsError: () => void;
   clearError: () => void;
+
+  setCommandBarOpen: (open: boolean) => void;
+  setWorkspace: (
+    updater: WorkspaceLayoutState | ((prev: WorkspaceLayoutState) => WorkspaceLayoutState),
+  ) => void;
+  focusOrOpenModuleInWorkspace: (
+    module: WorkspaceModuleId,
+    opts?: { splitRight?: boolean; effectsSubView?: EffectsSubViewMode },
+  ) => void;
+  applyBuiltinWorkspacePreset: (presetId: WorkspacePresetId) => void;
+  saveCustomWorkspacePreset: (name: string) => boolean;
+  applyCustomWorkspacePreset: (presetId: string) => void;
+  deleteCustomWorkspacePreset: (presetId: string) => void;
+  executeWorkspaceCommand: (
+    cmd: WorkspaceCommand,
+    viewport?: { width: number; height: number },
+  ) => boolean;
+  registerClipEffectsSync: () => () => void;
 }
 
 let storeBackend: ConfigStore | null = null;
@@ -337,6 +469,8 @@ let missedClipEffectsRefreshDuringInteraction = false;
 
 const inFlightEnsureTransformByClip = new Map<string, Promise<number | null>>();
 const inFlightUniformScaleFixByComp = new Map<string, Promise<void>>();
+const clipEffectsSyncSubscribers = new Set<symbol>();
+let clipEffectsSyncTimer: ReturnType<typeof setInterval> | null = null;
 let previewTimer: ReturnType<typeof setTimeout> | null = null;
 let previewInFlightPromise: Promise<void> | null = null;
 let previewRunToken = 0;
@@ -1221,6 +1355,9 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   inPremiere: false,
 
   activeTab: 'browse',
+  workspace: readPersistedWorkspaceLayout(),
+  workspacePresets: readPersistedWorkspacePresets(),
+  commandBarOpen: false,
   config: DEFAULT_CONFIG,
   tree: [],
   items: [],
@@ -1464,10 +1601,240 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   },
 
   setActiveTab: (activeTab) => {
-    if (activeTab !== 'curves' && get().previewingCurveSegment) {
+    get().focusOrOpenModuleInWorkspace(activeTab);
+  },
+
+  setCommandBarOpen: (commandBarOpen) => set({ commandBarOpen }),
+
+  setWorkspace: (updater) => {
+    const prev = get().workspace;
+    const rawNext = typeof updater === 'function' ? updater(prev) : updater;
+    const next = normalizeWorkspaceState(rawNext, resolveFocusedModule(prev));
+    if (get().previewingCurveSegment && !isAnyCurvesPaneActive(next)) {
       void stopPreviewLoop(set, get, { restorePlayhead: true });
     }
-    set({ activeTab });
+    const nextActiveTab = resolveFocusedModule(next);
+    set({ workspace: next, activeTab: nextActiveTab });
+    writePersistedWorkspaceLayout(next);
+  },
+
+  focusOrOpenModuleInWorkspace: (module, opts) => {
+    const state = get();
+    const ws = state.workspace;
+    const groups = getGroupOrder(ws.root);
+    const focused = findGroup(ws.root, ws.focusedGroupId) ?? groups[0];
+    if (!focused) return;
+
+    if (opts?.splitRight) {
+      const next = splitGroup(
+        ws,
+        focused.id,
+        'horizontal',
+        createWorkspaceTabForState(ws, module, {
+          ...(opts.effectsSubView ? { initialEffectsSubView: opts.effectsSubView } : {}),
+        }),
+        'after',
+      );
+      get().setWorkspace(next);
+      return;
+    }
+
+    // 1. Focus an already-active visible pane displaying `module`
+    const activeMatch = groups.find(
+      (g) => ws.tabsById[g.activeTabId]?.module === module,
+    );
+    if (activeMatch) {
+      get().setWorkspace({
+        ...ws,
+        focusedGroupId: activeMatch.id,
+        ...(ws.maximizedGroupId ? { maximizedGroupId: activeMatch.id } : {}),
+      });
+      return;
+    }
+
+    // 2. Activate a stacked tab matching `module` in any group
+    for (const g of groups) {
+      const matchTabId = g.tabIds.find((tid) => ws.tabsById[tid]?.module === module);
+      if (matchTabId) {
+        let next = activateTab(ws, g.id, matchTabId);
+        if (next.maximizedGroupId) {
+          next = { ...next, maximizedGroupId: g.id };
+        }
+        get().setWorkspace(next);
+        return;
+      }
+    }
+
+    // 3. Single-tab focused group: switch in-place cleanly without spawning clutter
+    if (focused.tabIds.length === 1) {
+      const onlyTabId = focused.tabIds[0];
+      const existing = ws.tabsById[onlyTabId];
+      if (existing) {
+        const next: WorkspaceLayoutState = {
+          ...ws,
+          tabsById: {
+            ...ws.tabsById,
+            [onlyTabId]: {
+              id: onlyTabId,
+              module,
+              ...(opts?.effectsSubView ? { initialEffectsSubView: opts.effectsSubView } : {}),
+            },
+          },
+        };
+        get().setWorkspace(next);
+        return;
+      }
+    }
+
+    // 4. Multi-tab focused group without `module`: open & activate new tab inside focused group
+    const next = addTabToGroup(
+      ws,
+      focused.id,
+      createWorkspaceTabForState(ws, module, {
+        ...(opts?.effectsSubView ? { initialEffectsSubView: opts.effectsSubView } : {}),
+      }),
+    );
+    get().setWorkspace(next);
+  },
+
+  applyBuiltinWorkspacePreset: (presetId) => {
+    const next = createWorkspacePreset(presetId);
+    get().setWorkspace(next);
+    set({ statusMessage: `Layout aplicado: ${presetId}` });
+  },
+
+  saveCustomWorkspacePreset: (name) => {
+    const trimmed = name.trim();
+    if (!trimmed) return false;
+    const prev = get().workspacePresets;
+    const saved: SavedWorkspacePreset = {
+      id: `ws-preset-${Date.now()}-${prev.length + 1}`,
+      name: trimmed,
+      layout: JSON.parse(JSON.stringify(get().workspace)) as WorkspaceLayoutState,
+      updatedAt: new Date().toISOString(),
+    };
+    const next = [saved, ...prev.filter((p) => p.name.toLowerCase() !== trimmed.toLowerCase())];
+    set({ workspacePresets: next, statusMessage: `Layout salvo: ${trimmed}` });
+    writePersistedWorkspacePresets(next);
+    return true;
+  },
+
+  applyCustomWorkspacePreset: (presetId) => {
+    const found = get().workspacePresets.find((p) => p.id === presetId);
+    if (!found) return;
+    get().setWorkspace(normalizeWorkspaceState(JSON.parse(JSON.stringify(found.layout)), 'browse'));
+    set({ statusMessage: `Layout carregado: ${found.name}` });
+  },
+
+  deleteCustomWorkspacePreset: (presetId) => {
+    const next = get().workspacePresets.filter((p) => p.id !== presetId);
+    set({ workspacePresets: next });
+    writePersistedWorkspacePresets(next);
+  },
+
+  executeWorkspaceCommand: (cmd, viewport) => {
+    const ws = get().workspace;
+    const groups = getGroupOrder(ws.root);
+    const focused = findGroup(ws.root, ws.focusedGroupId) ?? groups[0];
+    if (!focused) return false;
+
+    if (cmd.type === 'split' || cmd.type === 'split-auto') {
+      const curMod = ws.tabsById[focused.activeTabId]?.module ?? 'browse';
+      const fallbackMod: WorkspaceModuleId =
+        curMod === 'curves' ? 'effects' : curMod === 'effects' ? 'curves' : 'curves';
+      const nextMod = cmd.module ?? fallbackMod;
+      const spec = createWorkspaceTabForState(ws, nextMod, {
+        ...(cmd.effectsSubView ? { initialEffectsSubView: cmd.effectsSubView } : {}),
+      });
+      if (cmd.type === 'split-auto') {
+        get().setWorkspace(splitAutoBsp(ws, spec, viewport));
+      } else {
+        get().setWorkspace(splitGroup(ws, focused.id, cmd.direction, spec, cmd.placement));
+      }
+      return true;
+    }
+
+    if (cmd.type === 'rotate-split') {
+      get().setWorkspace(rotateParentSplit(ws, focused.id));
+      return true;
+    }
+
+    if (cmd.type === 'swap-dir') {
+      get().setWorkspace(swapAdjacentInDirection(ws, cmd.direction));
+      return true;
+    }
+
+    if (cmd.type === 'resize-dir') {
+      get().setWorkspace(resizeSplitByDirection(ws, focused.id, cmd.direction));
+      return true;
+    }
+
+    if (cmd.type === 'cycle-tab') {
+      get().setWorkspace(cycleGroupTab(ws, focused.id, cmd.delta));
+      return true;
+    }
+
+    if (cmd.type === 'open-tab') {
+      const spec = createWorkspaceTabForState(ws, cmd.module, {
+        ...(cmd.effectsSubView ? { initialEffectsSubView: cmd.effectsSubView } : {}),
+      });
+      get().setWorkspace(addTabToGroup(ws, focused.id, spec));
+      return true;
+    }
+
+    if (cmd.type === 'unstack') {
+      if (focused.tabIds.length < 2) return false;
+      get().setWorkspace(
+        moveTab(ws, {
+          sourceGroupId: focused.id,
+          tabId: focused.activeTabId,
+          targetGroupId: focused.id,
+          zone: 'right',
+        }),
+      );
+      return true;
+    }
+
+    if (cmd.type === 'toggle-zoom') {
+      get().setWorkspace(toggleMaximizeGroup(ws, focused.id));
+      return true;
+    }
+
+    if (cmd.type === 'close-tab') {
+      if (Object.keys(ws.tabsById).length <= 1) return false;
+      get().setWorkspace(closeTab(ws, focused.id, focused.activeTabId));
+      return true;
+    }
+
+    if (cmd.type === 'swap-adjacent') {
+      if (groups.length < 2) return false;
+      const idx = groups.findIndex((g) => g.id === focused.id);
+      const partner = groups[(idx + 1) % groups.length];
+      if (!partner || partner.id === focused.id) return false;
+      get().setWorkspace(swapGroups(ws, focused.id, partner.id));
+      return true;
+    }
+
+    if (cmd.type === 'focus-dir') {
+      get().setWorkspace(focusAdjacentGroup(ws, cmd.direction));
+      return true;
+    }
+
+    if (cmd.type === 'cycle-focus') {
+      get().setWorkspace(cycleFocusedGroup(ws, cmd.delta));
+      return true;
+    }
+
+    if (cmd.type === 'apply-preset') {
+      get().applyBuiltinWorkspacePreset(cmd.presetId);
+      return true;
+    }
+
+    if (cmd.type === 'save-preset') {
+      return get().saveCustomWorkspacePreset(cmd.name);
+    }
+
+    return false;
   },
 
   setSelectedFolder: (selectedFolderPath) =>
@@ -3563,5 +3930,33 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       ),
       effectsStatusNote: `Arquivo importado: ${file}`,
     });
+  },
+
+  registerClipEffectsSync: () => {
+    const token = Symbol('clip-effects-sync');
+    const wasEmpty = clipEffectsSyncSubscribers.size === 0;
+    clipEffectsSyncSubscribers.add(token);
+
+    if (wasEmpty && isRunningInCep()) {
+      void get().refreshClipEffects();
+      if (!clipEffectsSyncTimer) {
+        clipEffectsSyncTimer = globalThis.setInterval(() => {
+          if (typeof document !== 'undefined' && document.hidden) return;
+          const st = get();
+          if (st.effectsInteractionDepth > 0 || st.applyingEffects || st.previewingCurveSegment) {
+            return;
+          }
+          void st.refreshClipEffects({ fromPoll: true });
+        }, 600);
+      }
+    }
+
+    return () => {
+      clipEffectsSyncSubscribers.delete(token);
+      if (clipEffectsSyncSubscribers.size === 0 && clipEffectsSyncTimer) {
+        globalThis.clearInterval(clipEffectsSyncTimer);
+        clipEffectsSyncTimer = null;
+      }
+    };
   },
 }));

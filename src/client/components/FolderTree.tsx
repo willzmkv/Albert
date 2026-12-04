@@ -59,13 +59,25 @@ const TreeBranch: React.FC<{
   );
 };
 
-export const FolderTree: React.FC = () => {
+export interface FolderTreeProps {
+  selectedFolderPathOverride?: string | null;
+  onSelectFolderOverride?: (path: string | null) => void;
+}
+
+export const FolderTree: React.FC<FolderTreeProps> = ({
+  selectedFolderPathOverride,
+  onSelectFolderOverride,
+}) => {
   const tree = useAlbertStore((s) => s.tree);
   const items = useAlbertStore((s) => s.items);
-  const selectedFolderPath = useAlbertStore((s) => s.selectedFolderPath);
+  const storeSelectedFolderPath = useAlbertStore((s) => s.selectedFolderPath);
   const expandedFolders = useAlbertStore((s) => s.expandedFolders);
-  const setSelectedFolder = useAlbertStore((s) => s.setSelectedFolder);
+  const storeSetSelectedFolder = useAlbertStore((s) => s.setSelectedFolder);
   const setFolderExpanded = useAlbertStore((s) => s.setFolderExpanded);
+
+  const selectedFolderPath =
+    onSelectFolderOverride !== undefined ? (selectedFolderPathOverride ?? null) : storeSelectedFolderPath;
+  const setSelectedFolder = onSelectFolderOverride ?? storeSetSelectedFolder;
 
   return (
     <aside className="sidebar">

@@ -39,7 +39,6 @@ import type {
   InstalledEffectCategory,
   TransitionPlacement,
 } from '../../shared/types';
-import { isRunningInCep } from '../cepBridge';
 import { useAlbertStore } from '../state/useAlbertStore';
 import {
   buildEffectCurveGeometry,
@@ -51,8 +50,14 @@ import {
   xToCurveRatio,
 } from './effectCurveGeometry';
 
-type EffectsSubView = 'presets' | 'catalog' | 'controls';
+export type EffectsSubView = 'presets' | 'catalog' | 'controls';
 type KindFilter = 'all' | InstalledEffectCategory | 'favorites';
+
+export interface EffectsPanelProps {
+  initialSubView?: EffectsSubView;
+  isVisibleInWorkspace?: boolean;
+  onOpenCurves?: () => void;
+}
 
 interface EffectDragPayload {
   payloadKind: 'catalog' | 'preset';
@@ -123,7 +128,11 @@ const blockHtml5DragProps = {
   },
 };
 
-export const EffectsPanel: React.FC = () => {
+export const EffectsPanel: React.FC<EffectsPanelProps> = ({
+  initialSubView = 'presets',
+  isVisibleInWorkspace,
+  onOpenCurves,
+}) => {
   const activeTab = useAlbertStore((s) => s.activeTab);
   const effectsCatalog = useAlbertStore((s) => s.effectsCatalog);
   const clipEffectsState = useAlbertStore((s) => s.clipEffectsState);
@@ -170,8 +179,9 @@ export const EffectsPanel: React.FC = () => {
   const prepareEffectBricksDrag = useAlbertStore((s) => s.prepareEffectBricksDrag);
   const finishEffectBricksDrop = useAlbertStore((s) => s.finishEffectBricksDrop);
   const setActiveTab = useAlbertStore((s) => s.setActiveTab);
+  const registerClipEffectsSync = useAlbertStore((s) => s.registerClipEffectsSync);
 
-  const [subView, setSubView] = useState<EffectsSubView>('presets');
+  const [subView, setSubView] = useState<EffectsSubView>(initialSubView);
   const [catalogViewMode, setCatalogViewMode] = useState<'tree' | 'flat'>('tree');
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
   const [vendorFilter, setVendorFilter] = useState<string>('all');
@@ -335,17 +345,12 @@ export const EffectsPanel: React.FC = () => {
 
   useEffect(() => () => cleanupPlayheadScrubRef.current?.(), []);
 
+  const effectsSyncActive = (isVisibleInWorkspace ?? activeTab === 'effects') && subView === 'controls';
+
   useEffect(() => {
-    if (activeTab !== 'effects' || subView !== 'controls' || !isRunningInCep()) return;
-    void refreshClipEffects();
-    const timer = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      const st = useAlbertStore.getState();
-      if (st.effectsInteractionDepth > 0 || st.applyingEffects) return;
-      void st.refreshClipEffects({ fromPoll: true });
-    }, 600);
-    return () => window.clearInterval(timer);
-  }, [activeTab, subView, refreshClipEffects]);
+    if (!effectsSyncActive) return;
+    return registerClipEffectsSync();
+  }, [effectsSyncActive, registerClipEffectsSync]);
 
   const startPlayheadScrub = (e: React.PointerEvent<HTMLElement>) => {
     if (e.button !== 0) return;
@@ -387,6 +392,7 @@ export const EffectsPanel: React.FC = () => {
   };
 
   const handleEffectDragStart = (e: React.DragEvent, payload: EffectDragPayload) => {
+    e.stopPropagation();
     if (!bricksEnabled || applyingEffects) {
       e.preventDefault();
       return;
@@ -1166,7 +1172,7 @@ export const EffectsPanel: React.FC = () => {
                       onScrubPlayheadRatio={(ratio) => void scrubClipPlayhead(ratio)}
                       onBeginInteraction={beginEffectsInteraction}
                       onEndInteraction={endEffectsInteraction}
-                      onOpenCurves={() => setActiveTab('curves')}
+                      onOpenCurves={() => (onOpenCurves ? onOpenCurves() : setActiveTab('curves'))}
                     />
                   );
                 });
