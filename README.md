@@ -14,6 +14,9 @@ Extensão CEP pessoal e 100% original para **Adobe Premiere Pro** (React 18 + Ty
 
 ## Capturas Reais do Painel
 
+### Workspace Divisível — Tiling Window Management (Splits, Drag & Dock, Zoom)
+![Albert Tiling Window Management](docs/assets/albert-tiling.gif)
+
 ### Estúdio (Browse + Effects / Plates + Curves)
 ![Albert Estúdio — Workspace 3 Painéis](docs/assets/albert-studio.png)
 
