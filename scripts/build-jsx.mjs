@@ -17,6 +17,7 @@ const moduleNames = [
   'effectsHost',
   'etiquetteHost',
   'folioHost',
+  'valetToolsHost',
   'index',
 ];
 
