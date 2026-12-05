@@ -10,6 +10,7 @@ const outFile = path.join(rootDir, 'dist', 'jsx', 'albert-ppro.jsx');
 const moduleNames = [
   'jsonPolyfill',
   'trackUtils',
+  'hostUtils',
   'mogrtCodecs',
   'importer',
   'selectionEditor',

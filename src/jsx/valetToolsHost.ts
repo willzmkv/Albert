@@ -5,13 +5,26 @@ import {
   resolveClipTimeFrame,
   resolveSequenceTicksPerFrame,
 } from './effectsHost';
-import { jsonParse } from './jsonPolyfill';
+import {
+  colLen,
+  enableQeSafe,
+  ensureBinItemWithProjectReuse,
+  ensureSequenceTracks,
+  getSeqDimensions,
+  isArrayVal,
+  isSameDomClip,
+  makeTimeSeconds,
+  makeTimeTicks,
+  parseArgObj,
+  readTimeSecondsSafe,
+  readTimeTicksSafe,
+  removeTempAudioTrackSafe,
+  trimStr,
+} from './hostUtils';
 import { isTrackIntervalFree, type ClipInterval } from './trackUtils';
 
 declare var app: any;
 declare var qe: any;
-declare var Time: any;
-declare var ProjectItemType: any;
 declare var File: any;
 
 var VALET_TICKS_PER_SEC = 254016000000;
@@ -52,132 +65,8 @@ export interface CloseGapsMovementResult {
   targetStartTicks: number;
 }
 
-function trimStr(val: unknown): string {
-  return String(val == null ? '' : val).replace(/^\s+|\s+$/g, '');
-}
-
-function isArrayVal(val: unknown): boolean {
-  return Boolean(
-    val &&
-      typeof val === 'object' &&
-      (Object.prototype.toString.call(val) === '[object Array]' ||
-        typeof (val as any).length === 'number'),
-  );
-}
-
-function colLen(col: any): number {
-  if (!col) return 0;
-  if (typeof col.numItems === 'number') return col.numItems;
-  if (typeof col.numTracks === 'number') return col.numTracks;
-  if (typeof col.length === 'number') return col.length;
-  return 0;
-}
-
 function normalizeZero(n: number): number {
   return n === 0 ? 0 : n;
-}
-
-function normalizePath(p: unknown): string {
-  return String(p || '').replace(/\\/g, '/').toLowerCase();
-}
-
-function pathBasename(p: string): string {
-  var norm = String(p || '').replace(/\\/g, '/');
-  var idx = norm.lastIndexOf('/');
-  return idx >= 0 ? norm.substring(idx + 1) : norm;
-}
-
-function parseArgObj(rawArg: unknown): { ok: boolean; obj: Record<string, any> } {
-  if (!rawArg) return { ok: true, obj: {} };
-  if (typeof rawArg === 'string') {
-    var trimmed = trimStr(rawArg);
-    if (!trimmed) return { ok: true, obj: {} };
-    try {
-      var parsed = jsonParse(trimmed);
-      if (parsed && typeof parsed === 'object') {
-        return { ok: true, obj: parsed as Record<string, any> };
-      }
-      return { ok: false, obj: {} };
-    } catch (eParse) {
-      return { ok: false, obj: {} };
-    }
-  }
-  if (typeof rawArg === 'object') {
-    return { ok: true, obj: rawArg as Record<string, any> };
-  }
-  return { ok: false, obj: {} };
-}
-
-function readTimeSecondsSafe(tObj: any): number | null {
-  if (!tObj) return null;
-  if (typeof tObj.seconds === 'number' && isFinite(tObj.seconds)) {
-    return Number(tObj.seconds);
-  }
-  if (tObj.ticks != null && trimStr(tObj.ticks) !== '') {
-    var tk = Number(tObj.ticks);
-    if (isFinite(tk)) return tk / VALET_TICKS_PER_SEC;
-  }
-  return null;
-}
-
-function readTimeTicksSafe(tObj: any): number | null {
-  if (!tObj) return null;
-  if (tObj.ticks != null && trimStr(tObj.ticks) !== '') {
-    var tk = Number(tObj.ticks);
-    if (isFinite(tk)) return tk;
-  }
-  var sec = readTimeSecondsSafe(tObj);
-  if (sec !== null) return Math.round(sec * VALET_TICKS_PER_SEC);
-  return null;
-}
-
-function makeTimeSeconds(seconds: number): any {
-  var safeSec = typeof seconds === 'number' && isFinite(seconds) ? seconds : 0;
-  var t: any = typeof Time !== 'undefined' ? new Time() : { ticks: '0', seconds: 0 };
-  t.seconds = safeSec;
-  t.ticks = String(Math.round(safeSec * VALET_TICKS_PER_SEC));
-  return t;
-}
-
-function makeTimeTicks(ticksNum: number): any {
-  var safeTicks = typeof ticksNum === 'number' && isFinite(ticksNum) ? Math.round(ticksNum) : 0;
-  var t: any = typeof Time !== 'undefined' ? new Time() : { ticks: '0', seconds: 0 };
-  t.seconds = safeTicks / VALET_TICKS_PER_SEC;
-  t.ticks = String(safeTicks);
-  return t;
-}
-
-function enableQeSafe(): void {
-  try {
-    if (typeof app !== 'undefined' && app && typeof app.enableQE === 'function') {
-      app.enableQE();
-    }
-  } catch (eQe) {}
-}
-
-function getSeqDimensions(seq: any): { width: number; height: number } {
-  var width = 1920;
-  var height = 1080;
-  var settings: any = null;
-  try {
-    if (seq && typeof seq.getSettings === 'function') {
-      settings = seq.getSettings();
-    }
-  } catch (eSt) {}
-
-  if (seq && typeof seq.frameSizeHorizontal === 'number' && isFinite(seq.frameSizeHorizontal) && seq.frameSizeHorizontal > 0) {
-    width = Number(seq.frameSizeHorizontal);
-  } else if (settings && typeof settings.videoFrameWidth === 'number' && isFinite(settings.videoFrameWidth) && settings.videoFrameWidth > 0) {
-    width = Number(settings.videoFrameWidth);
-  }
-
-  if (seq && typeof seq.frameSizeVertical === 'number' && isFinite(seq.frameSizeVertical) && seq.frameSizeVertical > 0) {
-    height = Number(seq.frameSizeVertical);
-  } else if (settings && typeof settings.videoFrameHeight === 'number' && isFinite(settings.videoFrameHeight) && settings.videoFrameHeight > 0) {
-    height = Number(settings.videoFrameHeight);
-  }
-
-  return { width: width, height: height };
 }
 
 /**
@@ -766,55 +655,12 @@ function collectVideoTrackIntervals(seq: any): ClipInterval[][] {
   return result;
 }
 
-function ensureSequenceTracks(seq: any, vNeeded: number, aNeeded: number): void {
-  if (vNeeded <= 0 && aNeeded <= 0) return;
-  enableQeSafe();
-  var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
-  if (!qeSeq || typeof qeSeq.addTracks !== 'function') {
-    throw new Error('Active QE sequence unavailable');
-  }
-  var vCount = seq && seq.videoTracks ? colLen(seq.videoTracks) : 0;
-  var aCount = seq && seq.audioTracks ? colLen(seq.audioTracks) : 0;
-  qeSeq.addTracks(vNeeded, vCount, aNeeded, 1, aCount, 0, 0);
-}
-
-function removeTempAudioTrackSafe(tempTrackIndex: number): void {
-  try {
-    enableQeSafe();
-    var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
-    if (qeSeq && typeof qeSeq.removeAudioTrack === 'function') {
-      qeSeq.removeAudioTrack(tempTrackIndex);
-    }
-  } catch (eRem) {}
-}
-
-function isSameDomClip(a: any, b: any): boolean {
-  if (!a || !b) return false;
-  if (a === b) return true;
-  var idA = a.nodeId ? String(a.nodeId) : '';
-  var idB = b.nodeId ? String(b.nodeId) : '';
-  if (idA && idB && idA === idB) return true;
-  return false;
-}
-
 function indexOfDomClip(list: any[], clip: any): number {
   if (!list || !clip) return -1;
   for (var i = 0; i < list.length; i++) {
     if (isSameDomClip(list[i], clip)) return i;
   }
   return -1;
-}
-
-function isSameProjectNode(a: any, b: any): boolean {
-  if (!a || !b) return false;
-  if (a === b) return true;
-  var idA = a.nodeId ? String(a.nodeId) : '';
-  var idB = b.nodeId ? String(b.nodeId) : '';
-  if (idA && idB) return idA === idB;
-  var pathA = a.treePath ? String(a.treePath) : '';
-  var pathB = b.treePath ? String(b.treePath) : '';
-  if (pathA && pathB) return pathA === pathB;
-  return false;
 }
 
 function isSameSequence(a: any, b: any): boolean {
@@ -963,136 +809,18 @@ function getSelectionSpanAndHighestTrack(seq: any): {
   };
 }
 
-function isBinProjectItem(item: any): boolean {
-  if (!item) return false;
-  var binVal =
-    typeof ProjectItemType !== 'undefined' && ProjectItemType && ProjectItemType.BIN != null
-      ? ProjectItemType.BIN
-      : 2;
-  if (item.type === binVal) return true;
-  if (typeof item.getMediaPath !== 'function' && item.children) return true;
-  return false;
-}
-
-function getOrCreateBinChain(rootItem: any, names: string[]): any {
-  var cur = rootItem;
-  for (var i = 0; i < names.length; i++) {
-    var wantName = names[i];
-    var found: any = null;
-    if (cur && cur.children) {
-      var n = colLen(cur.children);
-      for (var c = 0; c < n; c++) {
-        var child = cur.children[c];
-        if (child && String(child.name || '') === wantName && isBinProjectItem(child)) {
-          found = child;
-          break;
-        }
-      }
-    }
-    if (!found && cur && typeof cur.createBin === 'function') {
-      found = cur.createBin(wantName);
-    }
-    if (found) {
-      cur = found;
-    }
-  }
-  return cur;
-}
-
-function findFirstNonBinItem(node: any): any {
-  if (!node) return null;
-  if (!isBinProjectItem(node)) return node;
-  if (!node.children) return null;
-  var count = colLen(node.children);
-  for (var i = 0; i < count; i++) {
-    var hit = findFirstNonBinItem(node.children[i]);
-    if (hit) return hit;
-  }
-  return null;
-}
-
-function findImportedClipInBin(
-  bin: any,
-  filePath: string,
-  fileBaseName: string,
-  nameHint: string,
-): any {
-  if (!bin || !bin.children) return null;
-  var normTarget = normalizePath(filePath);
-  var stemNoExt = fileBaseName.replace(/\.prproj$/i, '');
-  var count = colLen(bin.children);
-
-  for (var i = 0; i < count; i++) {
-    var ch = bin.children[i];
-    if (!ch) continue;
-    if (isBinProjectItem(ch)) {
-      var chName = String(ch.name || '');
-      if (chName === fileBaseName || (stemNoExt && chName === stemNoExt)) {
-        var insideStemBin = findFirstNonBinItem(ch);
-        if (insideStemBin) return insideStemBin;
-      }
-      var nested = findImportedClipInBin(ch, filePath, fileBaseName, nameHint);
-      if (nested) return nested;
-    } else {
-      try {
-        if (typeof ch.getMediaPath === 'function' && normalizePath(ch.getMediaPath()) === normTarget) {
-          return ch;
-        }
-      } catch (eMp) {}
-      if (nameHint && String(ch.name || '') === nameHint) {
-        return ch;
-      }
-    }
-  }
-  return null;
-}
-
 function ensureImportedBinItem(
   project: any,
   binPath: string[],
   filePath: string,
   nameHint?: string,
 ): any {
-  var targetBin = getOrCreateBinChain(project.rootItem, binPath) || project.rootItem;
-  var baseName = pathBasename(filePath);
-  var hint = nameHint ? String(nameHint) : '';
-
-  var existing = findImportedClipInBin(targetBin, filePath, baseName, hint);
-  if (existing) return existing;
-
-  var beforeRefs: any[] = [];
-  var prevCount = targetBin && targetBin.children ? colLen(targetBin.children) : 0;
-  for (var b = 0; b < prevCount; b++) {
-    beforeRefs.push(targetBin.children[b]);
-  }
-
-  if (typeof project.importFiles !== 'function') return null;
-  var impOk = project.importFiles([filePath], true, targetBin, false);
-  if (impOk === false) return null;
-
-  var afterMatch = findImportedClipInBin(targetBin, filePath, baseName, hint);
-  if (afterMatch) return afterMatch;
-
-  // Fallback for synthetic .prproj where internal FourCC mediaPath differs from filePath
-  if (targetBin && targetBin.children) {
-    var afterCount = colLen(targetBin.children);
-    for (var i = 0; i < afterCount; i++) {
-      var cand = targetBin.children[i];
-      var seen = false;
-      for (var r = 0; r < beforeRefs.length; r++) {
-        if (isSameProjectNode(beforeRefs[r], cand)) {
-          seen = true;
-          break;
-        }
-      }
-      if (!seen) {
-        var foundNew = findFirstNonBinItem(cand);
-        if (foundNew) return foundNew;
-      }
-    }
-  }
-
-  return null;
+  return ensureBinItemWithProjectReuse(project, binPath, filePath, {
+    searchProjectRoot: false,
+    allowBinFallback: true,
+    nameHint: nameHint,
+    strictSyntheticNameHint: false,
+  });
 }
 
 function insertVideoItemAtSpan(

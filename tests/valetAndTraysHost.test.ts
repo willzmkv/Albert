@@ -1668,10 +1668,11 @@ describe('valetToolsHost Premiere host actions (mocked ExtendScript globals)', (
     expect(Number(sa2.start.ticks)).toBe(3 * TICKS_PER_FRAME_30);
   });
 
-  it('registers ./valetToolsHost and ./traysHost inside built dist/jsx/albert-ppro.jsx', () => {
+  it('registers ./hostUtils, ./valetToolsHost and ./traysHost inside built dist/jsx/albert-ppro.jsx', () => {
     const jsxPath = path.resolve('dist/jsx/albert-ppro.jsx');
     expect(fs.existsSync(jsxPath)).toBe(true);
     const code = fs.readFileSync(jsxPath, 'utf8');
+    expect(code).toContain('"./hostUtils"');
     expect(code).toContain('"./valetToolsHost"');
     expect(code).toContain('"./traysHost"');
   });
@@ -3587,5 +3588,373 @@ describe('traysHost pure helpers and Premiere host actions', () => {
     const blueReusedPlaced = v1Clips.find((c: any) => c.projectItem?.sourcePathTag?.includes('0000ff'));
     expect(blueReusedPlaced).toBeTruthy();
     expect(importedPaths).toHaveLength(2);
+  });
+
+  it('cleans scratch track exactly once on importMGT / overwriteClip throw, isolates split A/V pairs, handles file/payload errors, selection-start, unlink-before-remove, and overwriteClip=false', () => {
+    // 1. File read errors & invalid / empty payloads
+    const closedPaths: string[] = [];
+    const virtualFileMap = new Map<string, string>([
+      ['D:\\Temp\\bad-read.json', '{}'],
+      ['D:\\Temp\\prim.json', '"just-a-string"'],
+    ]);
+    installMockGlobals({
+      app: { project: { activeSequence: { getSelection: () => [], videoTracks: withNumTracks([]), audioTracks: withNumTracks([]) } } },
+      File: function (p: string) {
+        return {
+          get exists() {
+            return virtualFileMap.has(p);
+          },
+          encoding: '',
+          open: () => true,
+          read: () => {
+            if (p === 'D:\\Temp\\bad-read.json') throw new Error('IO error');
+            return virtualFileMap.get(p) || '';
+          },
+          close: () => {
+            closedPaths.push(p);
+          },
+        };
+      },
+    });
+
+    expect(insertTraySelectionAction({ trayFilePath: 'D:\\Temp\\missing.json' })).toMatchObject({
+      ok: false,
+      code: 'TRAY_FILE_NOT_FOUND',
+    });
+    expect(insertTraySelectionAction({ trayFilePath: 'D:\\Temp\\bad-read.json' })).toMatchObject({
+      ok: false,
+      code: 'FILE_READ_FAILED',
+    });
+    expect(closedPaths).toContain('D:\\Temp\\bad-read.json');
+    expect(insertTraySelectionAction({ trayFilePath: 'D:\\Temp\\prim.json' })).toMatchObject({
+      ok: false,
+      code: 'INVALID_TRAY_PAYLOAD',
+    });
+    expect(insertTraySelectionAction({ tray: { id: 'empty', name: 'Empty', clips: [] } })).toMatchObject({
+      ok: false,
+      code: 'EMPTY_TRAY',
+    });
+
+    // 2. importMGT throwing & seq.overwriteClip throwing inside scratch-track branches:
+    //    must remove temp track ONCE (not twice!) and continue inserting remaining clips,
+    //    plus split/unaligned linked A/V pairs use independent scratch tracks!
+    const rootItem = {
+      name: 'Root',
+      type: 2,
+      children: withNumItems<any>([
+        { name: 'ThrowClip.mp4', type: 1, getMediaPath: () => 'D:\\Media\\ThrowClip.mp4' },
+        { name: 'OkClip.mp4', type: 1, getMediaPath: () => 'D:\\Media\\OkClip.mp4' },
+        { name: 'SplitAV.mp4', type: 1, getMediaPath: () => 'D:\\Media\\SplitAV.mp4' },
+        { name: 'ThrowAudio.wav', type: 1, getMediaPath: () => 'D:\\Audio\\ThrowAudio.wav' },
+      ]),
+    };
+
+    const selGuide = {
+      nodeId: 'sel-start-guide',
+      name: 'Guide',
+      mediaType: 'Audio',
+      start: makeMockTime(15),
+      end: makeMockTime(19),
+    };
+    const videoTracks = withNumTracks<any>([{ clips: withNumItems<any>([]) }]);
+    const audioTracks = withNumTracks<any>([{ clips: withNumItems<any>([selGuide]) }, { clips: withNumItems<any>([]) }]);
+    const removeAudioTrackCalls: number[] = [];
+    const removeVideoTrackCalls: number[] = [];
+    const scratchCalls: Array<{ name: string; vIdx: number; aIdx: number }> = [];
+
+    const seqErr: any = {
+      sequenceID: 'seq-throw',
+      getPlayerPosition: () => makeMockTime(2),
+      getSelection: () => [selGuide],
+      setSelection: () => {},
+      videoTracks,
+      audioTracks,
+      importMGT: () => {
+        throw new Error('MOGRT failed');
+      },
+      overwriteClip: (item: any, timeObj: any, vIdx: number, aIdx: number) => {
+        scratchCalls.push({ name: item.name, vIdx, aIdx });
+        if (item.name === 'ThrowClip.mp4' || item.name === 'ThrowAudio.wav') {
+          throw new Error('overwriteClip failed');
+        }
+        const vClip = {
+          nodeId: `ok-v-${scratchCalls.length}`,
+          name: item.name,
+          start: { ticks: timeObj.ticks, seconds: timeObj.seconds },
+          end: makeMockTime(timeObj.seconds + 2),
+          remove: () => {},
+        };
+        const aClip = {
+          nodeId: `ok-a-${scratchCalls.length}`,
+          name: item.name,
+          start: { ticks: timeObj.ticks, seconds: timeObj.seconds },
+          end: makeMockTime(timeObj.seconds + 2),
+          remove: () => {},
+        };
+        videoTracks[vIdx].clips.push(vClip);
+        audioTracks[aIdx].clips.push(aClip);
+        return vClip;
+      },
+    };
+    const qeSeqErr: any = {
+      addTracks: (v: number, _vi: number, a: number) => {
+        for (let i = 0; i < v; i++) videoTracks.push({ clips: withNumItems<any>([]) });
+        for (let i = 0; i < a; i++) audioTracks.push({ clips: withNumItems<any>([]) });
+      },
+      removeAudioTrack: (idx: number) => {
+        removeAudioTrackCalls.push(idx);
+        audioTracks.splice(idx, 1);
+      },
+      removeVideoTrack: (idx: number) => {
+        removeVideoTrackCalls.push(idx);
+        videoTracks.splice(idx, 1);
+      },
+    };
+
+    installMockGlobals({
+      app: { enableQE: () => {}, project: { rootItem, activeSequence: seqErr } },
+      qe: { project: { getActiveSequence: () => qeSeqErr } },
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    });
+
+    // alignAt: 'selection-start' places at 15s (not playhead 2s!);
+    // 1) Throw.mogrt throws -> removeAudioTrack called ONCE (temp idx 2), skippedClips includes Throw.mogrt
+    // 2) ThrowClip.mp4 throws -> removeAudioTrack called ONCE (temp idx 2), skippedClips includes ThrowClip.mp4
+    // 3) ThrowAudio.wav throws -> removeVideoTrack called ONCE (temp idx 1), skippedClips includes ThrowAudio.wav
+    // 4) OkClip.mp4 succeeds -> placed at 15s, removeAudioTrack called ONCE (temp idx 2)
+    // 5) SplitAV.mp4 (v + a with same linkGroupId & mediaPath, DIFFERENT durationTicks 3s vs 5s) -> isolated separately via scratch tracks!
+    const batchErrRes = insertTraySelectionAction({
+      options: { alignAt: 'selection-start', collisionMode: 'overwrite', trackPlacement: 'relative' },
+      tray: {
+        id: 'tray-err-split',
+        name: 'Err & Split',
+        clips: [
+          {
+            id: 'mgt-throw',
+            clipName: 'Throw.mogrt',
+            kind: 'mogrt',
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: 'D:\\Mogrts\\Throw.mogrt',
+            effects: [],
+          },
+          {
+            id: 'vid-throw',
+            clipName: 'ThrowClip.mp4',
+            kind: 'video',
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mediaPath: 'D:\\Media\\ThrowClip.mp4',
+            effects: [],
+          },
+          {
+            id: 'vid-ok',
+            clipName: 'OkClip.mp4',
+            kind: 'video',
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mediaPath: 'D:\\Media\\OkClip.mp4',
+            effects: [],
+          },
+          {
+            id: 'split-v',
+            linkGroupId: 'split-grp',
+            clipName: 'SplitAV.mp4',
+            kind: 'video',
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: String(3 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(3 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mediaPath: 'D:\\Media\\SplitAV.mp4',
+            effects: [],
+          },
+          {
+            id: 'split-a',
+            linkGroupId: 'split-grp',
+            clipName: 'SplitAV.mp4',
+            kind: 'audio',
+            isAudio: true,
+            startOffsetTicks: '0',
+            durationTicks: String(5 * TICKS_PER_SEC), // unaligned duration -> must NOT share single overwriteClip!
+            inPointTicks: '0',
+            outPointTicks: String(5 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 1,
+            mediaPath: 'D:\\Media\\SplitAV.mp4',
+            effects: [],
+          },
+          {
+            id: 'aud-throw',
+            clipName: 'ThrowAudio.wav',
+            kind: 'audio',
+            isAudio: true,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mediaPath: 'D:\\Audio\\ThrowAudio.wav',
+            effects: [],
+          },
+        ],
+      },
+    });
+
+    expect(batchErrRes.ok).toBe(true);
+    expect(batchErrRes.insertedCount).toBe(3); // OkClip + split-v + split-a
+    expect(batchErrRes.skippedClips).toEqual(['Throw.mogrt', 'ThrowClip.mp4', 'ThrowAudio.wav']);
+    expect((batchErrRes.warnings as string[]).length).toBe(3);
+    // 4 video/mogrt scratch-audio runs (Throw.mogrt, ThrowClip.mp4, OkClip.mp4, split-v) -> exactly 4 removeAudioTrack calls (NO double remove!)
+    expect(removeAudioTrackCalls).toEqual([2, 2, 2, 2]);
+    // 2 audio scratch-video runs (split-a, ThrowAudio.wav) -> exactly 2 removeVideoTrack calls!
+    expect(removeVideoTrackCalls).toEqual([1, 1]);
+    // SplitAV video + SplitAV audio placed via separate scratch calls and aligned at 15s (selection-start)
+    expect(scratchCalls.filter((c) => c.name === 'SplitAV.mp4')).toEqual([
+      { name: 'SplitAV.mp4', vIdx: 0, aIdx: 2 },
+      { name: 'SplitAV.mp4', vIdx: 1, aIdx: 1 },
+    ]);
+    expect(videoTracks[0].clips.some((c: any) => c.name === 'OkClip.mp4' && c.start.ticks === String(15 * TICKS_PER_SEC))).toBe(true);
+
+    // 3. cleanupStrayOppositeMediaPartners calls unlink() before remove(), AND overwriteClip returning false bails out without picking pre-existing clip!
+    const callOrder: string[] = [];
+    const preExistingClip: any = {
+      nodeId: 'pre-existing-at-5',
+      name: 'PreExisting.mp4',
+      start: makeMockTime(5),
+      end: makeMockTime(7),
+      components: withNumItems<any>([]),
+    };
+    const fbVClips = withNumItems<any>([preExistingClip]);
+    const fbAClips = withNumItems<any>([]);
+    const fbSeq: any = {
+      sequenceID: 'seq-fb',
+      getPlayerPosition: () => makeMockTime(5),
+      getSelection: () => [],
+      setSelection: () => {},
+      videoTracks: withNumTracks([
+        {
+          clips: fbVClips,
+          overwriteClip: (item: any, startTicks: string) => {
+            if (item.name === 'FailFalse.mp4') return false; // Must bail early and NOT pick preExistingClip!
+            const strayA: any = {
+              nodeId: 'stray-unlink-test',
+              name: item.name,
+              mediaType: 'Audio',
+              start: { ticks: startTicks, seconds: Number(startTicks) / TICKS_PER_SEC },
+              end: { ticks: startTicks, seconds: Number(startTicks) / TICKS_PER_SEC },
+              unlink: () => {
+                callOrder.push('unlink');
+              },
+              remove: () => {
+                callOrder.push('remove');
+                const i = fbAClips.indexOf(strayA);
+                if (i >= 0) fbAClips.splice(i, 1);
+              },
+            };
+            fbAClips.push(strayA);
+            const pl: any = {
+              nodeId: 'placed-unlink',
+              name: item.name,
+              start: { ticks: startTicks, seconds: Number(startTicks) / TICKS_PER_SEC },
+              end: { ticks: startTicks, seconds: Number(startTicks) / TICKS_PER_SEC },
+              getLinkedItems: () => [pl, strayA],
+            };
+            fbVClips.push(pl);
+            return pl;
+          },
+        },
+      ]),
+      audioTracks: withNumTracks([{ clips: fbAClips }]),
+    };
+
+    const fbRoot = {
+      name: 'Root',
+      type: 2,
+      children: withNumItems<any>([
+        { name: 'UnlinkTest.mp4', type: 1, getMediaPath: () => 'D:\\Media\\UnlinkTest.mp4' },
+        { name: 'FailFalse.mp4', type: 1, getMediaPath: () => 'D:\\Media\\FailFalse.mp4' },
+      ]),
+    };
+    installMockGlobals({
+      app: { enableQE: () => {}, project: { rootItem: fbRoot, activeSequence: fbSeq } },
+      qe: { project: { getActiveSequence: () => null } },
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    });
+
+    const fbRes = insertTraySelectionAction({
+      options: { collisionMode: 'overwrite', trackPlacement: 'relative' },
+      tray: {
+        id: 'tray-fb',
+        name: 'Fallback Guards',
+        clips: [
+          {
+            id: 'fb-unlink',
+            clipName: 'UnlinkTest.mp4',
+            kind: 'video',
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mediaPath: 'D:\\Media\\UnlinkTest.mp4',
+            effects: [],
+          },
+          {
+            id: 'fb-false',
+            clipName: 'FailFalse.mp4',
+            kind: 'video',
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mediaPath: 'D:\\Media\\FailFalse.mp4',
+            effects: [
+              {
+                effectName: 'S_Glow',
+                matchName: 'AE.S_Glow',
+                isAudio: false,
+                properties: [],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(fbRes.ok).toBe(true);
+    expect(fbRes.insertedCount).toBe(1);
+    expect(fbRes.skippedClips).toEqual(['FailFalse.mp4']);
+    expect(callOrder).toEqual(['unlink', 'remove']);
+    expect(fbAClips).toHaveLength(0);
+    expect(preExistingClip.components).toHaveLength(0);
   });
 });

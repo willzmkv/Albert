@@ -1,5 +1,5 @@
+import { resolveActiveQeSequence } from './hostUtils';
 import { revertBricksDropAndLocateAnchor } from './importer';
-
 import { jsonParse } from './jsonPolyfill';
 
 declare var $: any;
@@ -3151,18 +3151,7 @@ export function captureClipComponentsForHost(
   params: Array<Record<string, unknown>>;
 }> {
   if (!seq || !clip || !clip.components) return [];
-  var resolvedQeSeq = qeSeq;
-  if (
-    !resolvedQeSeq &&
-    typeof qe !== 'undefined' &&
-    qe &&
-    qe.project &&
-    typeof qe.project.getActiveSequence === 'function'
-  ) {
-    try {
-      resolvedQeSeq = qe.project.getActiveSequence();
-    } catch (eQeCap) {}
-  }
+  var resolvedQeSeq = resolveActiveQeSequence(qeSeq);
 
   var qeItem = resolvedQeSeq ? findMatchingQeClip(resolvedQeSeq, clip, trackType, trackIndex) : null;
   var clipFrame = resolveClipTimeFrame(seq, clip);
@@ -4364,19 +4353,7 @@ export function applyComponentsToHostClip(
   if (!seq || !clip || !isArrayLike(components) || components.length === 0) {
     return { appliedComponents: 0, skippedComponents: [], updatedParams: 0 };
   }
-  ensureQeReady();
-  var resolvedQeSeq = qeSeq;
-  if (
-    !resolvedQeSeq &&
-    typeof qe !== 'undefined' &&
-    qe &&
-    qe.project &&
-    typeof qe.project.getActiveSequence === 'function'
-  ) {
-    try {
-      resolvedQeSeq = qe.project.getActiveSequence();
-    } catch (eQeApply) {}
-  }
+  var resolvedQeSeq = resolveActiveQeSequence(qeSeq);
 
   var specs: StackComponentInput[] = [];
   for (var i = 0; i < components.length; i++) {
