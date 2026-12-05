@@ -419,4 +419,24 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
       });
     }
   });
+
+  it('renders the official tuxedo SVG mark in TopBar and keeps favicon offline', () => {
+    const html = renderToStaticMarkup(React.createElement(App));
+    expect(html).toContain('class="brand-logo-svg"');
+    expect(html).not.toContain('class="brand-dot"');
+    expect(html).toContain('M 80 26 C 46 38, 22 64, 20 82');
+
+    const indexHtml = fs.readFileSync(
+      path.resolve(__dirname, '../src/client/index.html'),
+      'utf8',
+    );
+    expect(indexHtml).toContain('href="./favicon.svg"');
+    expect(indexHtml).not.toMatch(/https?:\/\//i);
+
+    const faviconSvg = fs.readFileSync(
+      path.resolve(__dirname, '../src/client/public/favicon.svg'),
+      'utf8',
+    );
+    expect(faviconSvg).toContain('M 80 26 C 46 38, 22 64, 20 82');
+  });
 });

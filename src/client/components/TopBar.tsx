@@ -111,7 +111,27 @@ export const TopBar: React.FC = () => {
   return (
     <header className="topbar">
       <div className="brand-pill" title="Albert">
-        <span className="brand-dot" />
+        <svg
+          className="brand-logo-svg"
+          viewBox="16 22 208 166"
+          width={19}
+          height={15}
+          aria-hidden="true"
+        >
+          <path
+            d="M 80 26 C 46 38, 22 64, 20 82 C 42 114, 80 150, 116 184 C 98 140, 88 86, 80 26 Z"
+            fill="currentColor"
+          />
+          <path
+            d="M 160 26 C 194 38, 218 64, 220 82 C 198 114, 160 150, 124 184 C 142 140, 152 86, 160 26 Z"
+            fill="currentColor"
+          />
+          <polygon points="90,36 113,48 113,60 90,72 82,54" fill="var(--accent)" />
+          <polygon points="150,36 127,48 127,60 150,72 158,54" fill="var(--accent)" />
+          <rect x="115" y="47" width="10" height="14" rx="3" fill="var(--accent-hover)" />
+          <circle cx="120" cy="96" r="3.8" fill="currentColor" fillOpacity={0.78} />
+          <circle cx="120" cy="116" r="3.8" fill="currentColor" fillOpacity={0.78} />
+        </svg>
         <span className="brand-name">Albert</span>
       </div>
 

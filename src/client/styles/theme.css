@@ -105,11 +105,11 @@ textarea {
   padding-right: 6px;
 }
 
-.brand-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--accent);
+.brand-logo-svg {
+  display: block;
+  width: 19px;
+  height: 15px;
+  flex-shrink: 0;
 }
 
 .tabs {
