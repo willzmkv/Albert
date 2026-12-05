@@ -1,20 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Archive,
   Search,
   Sparkles,
   Star,
   Terminal,
   Wand2,
+  Wrench,
   X,
 } from 'lucide-react';
 import type {
   ConciergeFilterMode,
-  EffectStackPreset,
-  InstalledEffectCategory,
 } from '../../shared/types';
 import {
   createConciergeSearcher,
-  type ConciergeSearchableInput,
 } from '../../shared/conciergeSearch';
 import {
   DEFAULT_CONCIERGE_COMMAND_SHORTCUT,
@@ -24,28 +23,12 @@ import {
 } from '../../shared/shortcuts';
 import { useAlbertStore } from '../state/useAlbertStore';
 import {
-  BUILTIN_WORKSPACE_COMMANDS,
   parseWorkspaceCommand,
 } from '../workspace/workspaceCommands';
-
-type ConciergeCandidateMeta =
-  | {
-      itemKind: 'effect';
-      effectName: string;
-      effectKind: InstalledEffectCategory;
-      subtitle: string;
-    }
-  | {
-      itemKind: 'preset';
-      preset: EffectStackPreset;
-      subtitle: string;
-    }
-  | {
-      itemKind: 'command';
-      commandText: string;
-      customPresetId?: string;
-      hint: string;
-    };
+import {
+  buildConciergeCandidates,
+  type ConciergeCandidateMeta,
+} from '../workspace/conciergeItems';
 
 const FILTER_TABS: ReadonlyArray<{ id: ConciergeFilterMode; label: string }> = [
   { id: 'all', label: 'Tudo' },
@@ -106,6 +89,13 @@ export const WorkspaceCommandBar: React.FC = () => {
   const conciergeTargetState = useAlbertStore((s) => s.conciergeTargetState);
   const applyConciergeCatalogEffect = useAlbertStore((s) => s.applyConciergeCatalogEffect);
   const applyConciergePreset = useAlbertStore((s) => s.applyConciergePreset);
+  const valetProfiles = useAlbertStore((s) => s.valetProfiles);
+  const activeValetProfileId = useAlbertStore((s) => s.activeValetProfileId);
+  const traysItems = useAlbertStore((s) => s.traysItems);
+  const traysScope = useAlbertStore((s) => s.traysScope);
+  const runValetSlotAction = useAlbertStore((s) => s.runValetSlotAction);
+  const insertTrayItem = useAlbertStore((s) => s.insertTrayItem);
+  const recordConciergeUse = useAlbertStore((s) => s.recordConciergeUse);
 
   const [query, setQuery] = useState('');
   const [filterMode, setFilterMode] = useState<ConciergeFilterMode>('all');
@@ -290,124 +280,31 @@ export const WorkspaceCommandBar: React.FC = () => {
     ? query.trimStart().slice(1).trimStart()
     : query;
 
-  const searcher = useMemo(() => {
-    const raw: ConciergeSearchableInput<ConciergeCandidateMeta>[] = [];
-
-    for (const fx of effectsCatalog.videoEffects) {
-      raw.push({
-        id: `videoEffect:${fx}`,
-        name: fx,
-        extra: 'Video Effect Efeito Vídeo',
-        category: 'videoEffect',
-        meta: {
-          itemKind: 'effect',
-          effectName: fx,
-          effectKind: 'videoEffect',
-          subtitle: 'Efeito de Vídeo',
-        },
-      });
-    }
-    for (const fx of effectsCatalog.audioEffects) {
-      raw.push({
-        id: `audioEffect:${fx}`,
-        name: fx,
-        extra: 'Audio Effect Efeito Áudio',
-        category: 'audioEffect',
-        meta: {
-          itemKind: 'effect',
-          effectName: fx,
-          effectKind: 'audioEffect',
-          subtitle: 'Efeito de Áudio',
-        },
-      });
-    }
-    for (const tr of effectsCatalog.videoTransitions) {
-      raw.push({
-        id: `videoTransition:${tr}`,
-        name: tr,
-        extra: 'Video Transition Transição Vídeo',
-        category: 'videoTransition',
-        meta: {
-          itemKind: 'effect',
-          effectName: tr,
-          effectKind: 'videoTransition',
-          subtitle: 'Transição de Vídeo',
-        },
-      });
-    }
-    for (const tr of effectsCatalog.audioTransitions) {
-      raw.push({
-        id: `audioTransition:${tr}`,
-        name: tr,
-        extra: 'Audio Transition Transição Áudio',
-        category: 'audioTransition',
-        meta: {
-          itemKind: 'effect',
-          effectName: tr,
-          effectKind: 'audioTransition',
-          subtitle: 'Transição de Áudio',
-        },
-      });
-    }
-
-    for (const p of albertEffectPresets) {
-      raw.push({
-        id: `preset:${p.id}`,
-        name: p.name,
-        extra: `Plates Albert ${p.folderPath} ${p.components.map((c) => c.displayName).join(' ')}`,
-        category: 'plate',
-        baseBoost: 15,
-        meta: {
-          itemKind: 'preset',
-          preset: p,
-          subtitle: `Plate · ${p.components.length} efeito(s)`,
-        },
-      });
-    }
-    for (const p of premiereEffectPresets) {
-      raw.push({
-        id: `preset:${p.id}`,
-        name: p.name,
-        extra: `Premiere Preset ${p.folderPath} ${p.components.map((c) => c.displayName).join(' ')}`,
-        category: 'prfpset',
-        meta: {
-          itemKind: 'preset',
-          preset: p,
-          subtitle: p.folderPath ? `Preset · ${p.folderPath}` : '.prfpset',
-        },
-      });
-    }
-
-    for (const cmd of BUILTIN_WORKSPACE_COMMANDS) {
-      raw.push({
-        id: cmd.id,
-        name: cmd.label,
-        extra: `${cmd.commandText} ${cmd.hint}`,
-        category: 'command',
-        meta: {
-          itemKind: 'command',
-          commandText: cmd.commandText,
-          hint: cmd.hint,
-        },
-      });
-    }
-    for (const p of workspacePresets) {
-      raw.push({
-        id: `custom-${p.id}`,
-        name: `Layout Salvo: ${p.name}`,
-        extra: p.name,
-        category: 'command',
-        meta: {
-          itemKind: 'command',
-          commandText: p.name,
-          customPresetId: p.id,
-          hint: 'custom',
-        },
-      });
-    }
-
-    return createConciergeSearcher(raw);
-  }, [effectsCatalog, albertEffectPresets, premiereEffectPresets, workspacePresets]);
+  const searcher = useMemo(
+    () =>
+      createConciergeSearcher(
+        buildConciergeCandidates({
+          effectsCatalog,
+          albertEffectPresets,
+          premiereEffectPresets,
+          workspacePresets,
+          valetProfiles,
+          activeValetProfileId,
+          traysItems,
+          traysScope,
+        }),
+      ),
+    [
+      effectsCatalog,
+      albertEffectPresets,
+      premiereEffectPresets,
+      workspacePresets,
+      valetProfiles,
+      activeValetProfileId,
+      traysItems,
+      traysScope,
+    ],
+  );
 
   const hits = useMemo(() => {
     const predicate = (item: { id: string; category?: string }) => {
@@ -423,8 +320,13 @@ export const WorkspaceCommandBar: React.FC = () => {
       if (effectiveFilter === 'audio') {
         return item.category === 'audioEffect' || item.category === 'audioTransition';
       }
-      // 'all' prioritizes effects/transitions/presets when query empty, and includes commands when searching
-      if (!effectiveQuery.trim() && item.category === 'command') return false;
+      // 'all' prioritizes effects/transitions/presets when query empty, and includes commands/Valet/Trays when searching
+      if (
+        !effectiveQuery.trim() &&
+        (item.category === 'command' || item.category === 'valet' || item.category === 'tray')
+      ) {
+        return false;
+      }
       return true;
     };
 
@@ -471,6 +373,20 @@ export const WorkspaceCommandBar: React.FC = () => {
     if (hitMeta.itemKind === 'preset') {
       setCommandBarOpen(false);
       void applyConciergePreset(hitMeta.preset, itemId);
+      return;
+    }
+
+    if (hitMeta.itemKind === 'valet') {
+      setCommandBarOpen(false);
+      recordConciergeUse(itemId);
+      void runValetSlotAction(hitMeta.action, hitMeta.slotLabel);
+      return;
+    }
+
+    if (hitMeta.itemKind === 'tray') {
+      setCommandBarOpen(false);
+      recordConciergeUse(itemId);
+      void insertTrayItem(hitMeta.tray);
     }
   };
 
@@ -618,6 +534,10 @@ export const WorkspaceCommandBar: React.FC = () => {
                   <span className="ws-cmd-item-left">
                     {meta.itemKind === 'command' ? (
                       <Terminal size={11} className="concierge-item-icon" />
+                    ) : meta.itemKind === 'valet' ? (
+                      <Wrench size={11} className="concierge-item-icon" />
+                    ) : meta.itemKind === 'tray' ? (
+                      <Archive size={11} className="concierge-item-icon" />
                     ) : (
                       <Wand2 size={11} className="concierge-item-icon" />
                     )}

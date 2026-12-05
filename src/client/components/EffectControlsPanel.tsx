@@ -9,6 +9,7 @@ import {
   ChevronRight,
   Clock,
   GripVertical,
+  Pin,
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
@@ -123,6 +124,7 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
   const applyInstalledEffect = useAlbertStore((s) => s.applyInstalledEffect);
   const applySelectedCatalogEffects = useAlbertStore((s) => s.applySelectedCatalogEffects);
   const applySelectedEffectPresets = useAlbertStore((s) => s.applySelectedEffectPresets);
+  const openValetSlotEditor = useAlbertStore((s) => s.openValetSlotEditor);
   const applyEffectStackPreset = useAlbertStore((s) => s.applyEffectStackPreset);
   const setActiveTab = useAlbertStore((s) => s.setActiveTab);
   const registerClipEffectsSync = useAlbertStore((s) => s.registerClipEffectsSync);
@@ -766,6 +768,20 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
                       setDragOverCompIndex(null);
                     }}
                     onRemoveComponent={() => void removeClipEffect(comp.componentIndex)}
+                    onPinToValet={() =>
+                      openValetSlotEditor({
+                        prefillSlot: {
+                          label: comp.displayName.slice(0, 18),
+                          iconType: 'lucide',
+                          iconValue: 'Wand2',
+                          action: {
+                            kind: 'effect',
+                            effectName: comp.displayName,
+                            isAudio: clipEffectsState.mediaType === 'audio',
+                          },
+                        },
+                      })
+                    }
                     onUpdateParam={setClipEffectParam}
                     onMoveKeyframe={moveClipEffectKeyframe}
                     onScrubPlayhead={startPlayheadScrub}
@@ -1183,6 +1199,7 @@ interface EffectComponentCardProps {
   onDropCard: () => void;
   onDragEndCard: () => void;
   onRemoveComponent: () => void;
+  onPinToValet: () => void;
   onUpdateParam: (opts: {
     clipNodeId?: string;
     componentIndex: number;
@@ -1241,6 +1258,7 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
   onDropCard,
   onDragEndCard,
   onRemoveComponent,
+  onPinToValet,
   onUpdateParam,
   onMoveKeyframe,
   onScrubPlayhead,
@@ -1352,18 +1370,33 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
             <RotateCcw size={11} />
           </button>
           {!component.isIntrinsic && (
-            <button
-              type="button"
-              className="icon-btn ec-remove-btn"
-              style={{ height: 20, padding: '0 5px' }}
-              title="Remover este efeito do clipe (Delete)"
-              onClick={(e) => {
-                e.stopPropagation();
-                onRemoveComponent();
-              }}
-            >
-              <Trash2 size={11} />
-            </button>
+            <>
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ height: 20, padding: '0 5px' }}
+                title="Fixar este efeito no Valet"
+                aria-label={`Fixar ${component.displayName} no Valet`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onPinToValet();
+                }}
+              >
+                <Pin size={11} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn ec-remove-btn"
+                style={{ height: 20, padding: '0 5px' }}
+                title="Remover este efeito do clipe (Delete)"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRemoveComponent();
+                }}
+              >
+                <Trash2 size={11} />
+              </button>
+            </>
           )}
         </div>
       </div>

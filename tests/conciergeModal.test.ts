@@ -139,6 +139,9 @@ describe('Concierge Modal & Store Integration', () => {
       expect(settingsHtml).toContain('aria-label="Personalizar atalho do Concierge"');
       expect(settingsHtml).toContain('Alt+Space');
       expect(settingsHtml).toContain('Ctrl+Shift+P');
+      expect(settingsHtml).toContain('Valet &amp; Trays');
+      expect(settingsHtml).toContain('Atualizações');
+      expect(settingsHtml).toContain('albert-update.json');
 
       const topBarHtml = renderToStaticMarkup(React.createElement(TopBar));
       expect(topBarHtml).toContain('(Alt+Space)');

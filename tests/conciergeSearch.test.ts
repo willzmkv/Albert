@@ -8,6 +8,7 @@ import {
   normalizeConciergeText,
   splitCamelCaseAndDigits,
 } from '../src/shared/conciergeSearch';
+import { buildConciergeCandidates } from '../src/client/workspace/conciergeItems';
 
 describe('conciergeSearch', () => {
   it('splits camelCase and digit boundaries and strips accents during normalization', () => {
@@ -92,5 +93,109 @@ describe('conciergeSearch', () => {
     // so Albert MUST appear even though "ar" was cached!
     const threeChar = searcher.search('art');
     expect(threeChar.map((h) => h.item.name)).toEqual(['Artistic', 'Albert']);
+  });
+
+  it('indexes Valet tools/buttons and active Trays alongside effects without regressing ranking', () => {
+    const candidates = buildConciergeCandidates({
+      effectsCatalog: {
+        videoEffects: ['Gaussian Blur', 'Lumetri Color'],
+        audioEffects: [],
+        videoTransitions: ['Cross Dissolve'],
+        audioTransitions: [],
+      },
+      albertEffectPresets: [
+        {
+          id: 'plate-1',
+          name: 'Look Cinema',
+          folderPath: 'Plates',
+          source: 'albert',
+          createdAt: '2026-12-05T00:00:00Z',
+          components: [],
+        },
+      ],
+      premiereEffectPresets: [],
+      workspacePresets: [],
+      valetProfiles: [
+        {
+          id: 'default',
+          name: 'Padrão',
+          host: 'PPRO',
+          buttons: [
+            {
+              id: 'btn-freeze',
+              order: 0,
+              normal: {
+                label: 'Congelar Frame',
+                iconType: 'lucide',
+                iconValue: 'Camera',
+                action: { kind: 'tool', toolId: 'freeze-frame' },
+              },
+            },
+            {
+              id: 'btn-glow',
+              order: 1,
+              normal: {
+                label: 'Turbo Glow Valet',
+                iconType: 'badge',
+                iconValue: 'GLW',
+                action: { kind: 'effect', effectName: 'VR Glow' },
+              },
+            },
+          ],
+          updatedAt: '2026-12-05T00:00:00Z',
+        },
+      ],
+      activeValetProfileId: 'default',
+      traysScope: 'general',
+      traysItems: [
+        {
+          id: 'tray-intro-1',
+          name: 'Tray Intro',
+          folder: 'Intros',
+          host: 'PPRO',
+          createdAt: '2026-12-05T00:00:00Z',
+          updatedAt: '2026-12-05T00:00:00Z',
+          totalDurationTicks: '508032000000',
+          videoClipCount: 1,
+          audioClipCount: 0,
+          savedStartTicks: '0',
+          defaultInsertOptions: {
+            action: 'insert',
+            alignAt: 'playhead',
+            durationMode: 'saved',
+            trackPlacement: 'relative',
+            collisionMode: 'stack-up',
+          },
+          clips: [],
+        },
+      ],
+    });
+
+    const searcher = createConciergeSearcher(candidates);
+
+    // Effect ranking intact
+    const gbHits = searcher.search('gb');
+    expect(gbHits[0]?.item.name).toBe('Gaussian Blur');
+
+    // Valet tool searchable via English alias "Freeze Frame"
+    const freezeHits = searcher.search('Freeze Frame');
+    expect(freezeHits[0]?.item.meta).toMatchObject({
+      itemKind: 'valet',
+      action: { kind: 'tool', toolId: 'freeze-frame' },
+    });
+
+    // Active custom Valet button searchable
+    const glowHits = searcher.search('Turbo Glow Valet');
+    expect(glowHits[0]?.item.meta).toMatchObject({
+      itemKind: 'valet',
+      action: { kind: 'effect', effectName: 'VR Glow' },
+    });
+
+    // Active Tray searchable by name "Tray Intro"
+    const trayHits = searcher.search('Tray Intro');
+    expect(trayHits[0]?.item.meta).toMatchObject({
+      itemKind: 'tray',
+      tray: expect.objectContaining({ id: 'tray-intro-1', name: 'Tray Intro' }),
+    });
   });
 });

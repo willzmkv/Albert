@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, Film, Image as ImageIcon, Layers, Music, Plus, Replace, Search, Star } from 'lucide-react';
+import { Camera, Film, Image as ImageIcon, Layers, Music, Pin, Plus, Replace, Search, Star } from 'lucide-react';
 import type { AssetItem, MediaKind } from '../../shared/types';
 import { filePathToUrl } from '../cepBridge';
 import { useAlbertStore } from '../state/useAlbertStore';
@@ -27,6 +27,7 @@ const AssetCard: React.FC<{ item: AssetItem }> = React.memo(({ item }) => {
   const finishBricksDrop = useAlbertStore((s) => s.finishBricksDrop);
   const bricksEnabled = useAlbertStore((s) => s.config.bricksEnabled);
   const hasSelectedMogrt = useAlbertStore((s) => (s.selectionRaw?.editableClips.length ?? 0) > 0);
+  const openValetSlotEditor = useAlbertStore((s) => s.openValetSlotEditor);
 
   const [hovered, setHovered] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -191,6 +192,31 @@ const AssetCard: React.FC<{ item: AssetItem }> = React.memo(({ item }) => {
               }}
             >
               <Replace size={11} />
+            </button>
+          )}
+          {item.kind === 'mogrt' && (
+            <button
+              type="button"
+              className="icon-btn"
+              title="Fixar MOGRT no Valet"
+              aria-label={`Fixar ${item.capsuleName || item.name} no Valet`}
+              onClick={(e) => {
+                e.stopPropagation();
+                openValetSlotEditor({
+                  prefillSlot: {
+                    label: (item.capsuleName || item.name).slice(0, 18),
+                    iconType: 'lucide',
+                    iconValue: 'Type',
+                    action: {
+                      kind: 'mogrt',
+                      assetPath: item.path,
+                      durationSec: item.durationSeconds,
+                    },
+                  },
+                });
+              }}
+            >
+              <Pin size={11} />
             </button>
           )}
         </div>

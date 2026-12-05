@@ -1,6 +1,10 @@
 import React, { useState } from 'react';
-import { FolderPlus, Keyboard, RotateCcw, Trash2, X } from 'lucide-react';
-import { EXPECTED_HOST_VERSION } from '../cepBridge';
+import { Download, FolderPlus, Keyboard, RefreshCw, RotateCcw, Trash2, Upload, X } from 'lucide-react';
+import { EXPECTED_HOST_VERSION, pickLocalFilesDialog } from '../cepBridge';
+import {
+  DEFAULT_UPDATER_MANIFEST_URL,
+  type ValetInsertPlacement,
+} from '../../shared/types';
 import {
   DEFAULT_CONCIERGE_COMMAND_SHORTCUT,
   DEFAULT_CONCIERGE_SHORTCUT,
@@ -21,6 +25,12 @@ export const SettingsModal: React.FC = () => {
   const hostVersion = useAlbertStore((s) => s.hostVersion);
   const hostJsxStamp = useAlbertStore((s) => s.hostJsxStamp);
   const hostInitError = useAlbertStore((s) => s.hostInitError);
+  const updaterState = useAlbertStore((s) => s.updaterState);
+  const updateUpdaterConfig = useAlbertStore((s) => s.updateUpdaterConfig);
+  const checkForAlbertUpdates = useAlbertStore((s) => s.checkForAlbertUpdates);
+  const downloadAndStageAlbertUpdate = useAlbertStore((s) => s.downloadAndStageAlbertUpdate);
+  const armAlbertUpdateInstall = useAlbertStore((s) => s.armAlbertUpdateInstall);
+  const installLocalUpdatePackage = useAlbertStore((s) => s.installLocalUpdatePackage);
 
   const [manualFolderPath, setManualFolderPath] = useState('');
   const [recordingField, setRecordingField] = useState<'concierge' | 'command' | null>(null);
@@ -277,6 +287,171 @@ export const SettingsModal: React.FC = () => {
               placeholder="Ex.: C:\ffmpeg\bin\ffmpeg.exe"
               onChange={(e) => updateConfig({ ffmpegPath: e.target.value })}
             />
+          </div>
+
+          <div className="prop-row" style={{ borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: 10 }}>
+            <span className="prop-label" style={{ fontWeight: 600 }}>
+              Valet &amp; Trays
+            </span>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <label className="tray-opt-field">
+                <span>Posicionamento padrão de inserção na trilha</span>
+                <select
+                  className="valet-select"
+                  value={config.valetInsertPlacement ?? 'above-selection'}
+                  onChange={(e) =>
+                    updateConfig({ valetInsertPlacement: e.target.value as ValetInsertPlacement })
+                  }
+                >
+                  <option value="above-selection">Acima da seleção (V+1)</option>
+                  <option value="top">Topo da sequência</option>
+                  <option value="first-free">Primeiro espaço livre (desde V1)</option>
+                </select>
+              </label>
+
+              <label className="tray-opt-field">
+                <span>MOGRT de texto padrão (botão TXT no Valet)</span>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    type="text"
+                    className="prop-input"
+                    value={config.valetTextMogrtPath ?? ''}
+                    placeholder="Caminho para seu .mogrt de texto padrão..."
+                    onChange={(e) => updateConfig({ valetTextMogrtPath: e.target.value })}
+                  />
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => {
+                      const picked = pickLocalFilesDialog(
+                        'Selecionar MOGRT de texto padrão',
+                        ['mogrt'],
+                        false,
+                      );
+                      if (picked[0]) {
+                        updateConfig({ valetTextMogrtPath: picked[0] });
+                      }
+                    }}
+                  >
+                    <FolderPlus size={12} />
+                  </button>
+                </div>
+              </label>
+
+              <label className="tray-opt-field">
+                <span>Passo padrão do Stagger (frames)</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={120}
+                  className="prop-input"
+                  value={config.valetStaggerFrames ?? 3}
+                  onChange={(e) =>
+                    updateConfig({
+                      valetStaggerFrames: Math.max(
+                        1,
+                        Math.min(120, Number(e.target.value) || 3),
+                      ),
+                    })
+                  }
+                />
+              </label>
+            </div>
+          </div>
+
+          <div className="prop-row" style={{ borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: 10 }}>
+            <span className="prop-label" style={{ fontWeight: 600 }}>
+              Atualizações (Albert v{updaterState.currentVersion})
+            </span>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <label className="tray-opt-field">
+                <span>URL do manifesto remoto (albert-update.json)</span>
+                <input
+                  type="text"
+                  className="prop-input"
+                  value={config.updater?.manifestUrl ?? DEFAULT_UPDATER_MANIFEST_URL}
+                  placeholder={DEFAULT_UPDATER_MANIFEST_URL}
+                  onChange={(e) => updateUpdaterConfig({ manifestUrl: e.target.value })}
+                />
+              </label>
+
+              <label className="toggle-label">
+                <input
+                  type="checkbox"
+                  checked={config.updater?.autoCheckOnStartup === true}
+                  onChange={(e) =>
+                    updateUpdaterConfig({ autoCheckOnStartup: e.target.checked })
+                  }
+                />
+                <span>Verificar automaticamente ao abrir o Albert</span>
+              </label>
+
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="valet-btn-secondary"
+                  disabled={updaterState.checking || updaterState.downloading}
+                  onClick={() => void checkForAlbertUpdates()}
+                >
+                  <RefreshCw size={12} />
+                  <span>{updaterState.checking ? 'Verificando...' : 'Verificar agora'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="valet-btn-secondary"
+                  disabled={updaterState.downloading}
+                  onClick={() => void installLocalUpdatePackage()}
+                >
+                  <Upload size={12} />
+                  <span>Instalar pacote (.zip / .zxp) local...</span>
+                </button>
+              </div>
+
+              {updaterState.lastError && (
+                <div className="valet-feedback error">{updaterState.lastError}</div>
+              )}
+
+              {updaterState.pendingResult && (
+                <div className="valet-feedback ok">
+                  {updaterState.pendingResult.status === 'pending'
+                    ? `Atualização v${updaterState.pendingResult.version ?? ''} armada: feche o Premiere Pro para concluir a troca.`
+                    : updaterState.pendingResult.status === 'installed'
+                      ? `Última atualização instalada: v${updaterState.pendingResult.version ?? updaterState.currentVersion}.`
+                      : `Última troca falhou: ${updaterState.pendingResult.message || 'erro desconhecido'}`}
+                </div>
+              )}
+
+              {updaterState.availableManifest && (
+                <div className="settings-updater-card">
+                  <div style={{ fontWeight: 600, fontSize: 11.5 }}>
+                    Nova versão disponível: v{updaterState.availableManifest.version}
+                  </div>
+                  {updaterState.availableManifest.notes.length > 0 && (
+                    <ul style={{ margin: 0, paddingLeft: 16, fontSize: 10.5, color: '#cbd5e1' }}>
+                      {updaterState.availableManifest.notes.map((n, i) => (
+                        <li key={i}>{n}</li>
+                      ))}
+                    </ul>
+                  )}
+                  <button
+                    type="button"
+                    className="valet-btn-primary"
+                    disabled={updaterState.downloading}
+                    onClick={() => {
+                      void (async () => {
+                        await downloadAndStageAlbertUpdate();
+                        await armAlbertUpdateInstall();
+                      })();
+                    }}
+                  >
+                    <Download size={12} />
+                    <span>
+                      {updaterState.downloading ? 'Baixando...' : 'Baixar e armar atualização'}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
 
           <div

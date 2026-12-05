@@ -8,6 +8,7 @@ import {
   GripVertical,
   Layers,
   List,
+  Pin,
   Plus,
   RefreshCw,
   Search,
@@ -120,6 +121,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
   const applyEffectStackPreset = useAlbertStore((s) => s.applyEffectStackPreset);
   const deleteEffectPreset = useAlbertStore((s) => s.deleteEffectPreset);
   const toggleFavoriteEffect = useAlbertStore((s) => s.toggleFavoriteEffect);
+  const openValetSlotEditor = useAlbertStore((s) => s.openValetSlotEditor);
   const importPrfpsetFile = useAlbertStore((s) => s.importPrfpsetFile);
   const bricksEnabled = useAlbertStore((s) => s.config.bricksEnabled);
   const transitionEdge = useAlbertStore((s) => s.transitionEdge);
@@ -328,6 +330,30 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
 
   const activeDragRef = useRef<{ payload: EffectDragPayload; tempBricksPath: string | null } | null>(null);
   const dragGhostRef = useRef<HTMLDivElement | null>(null);
+
+  const handlePinPresetToValet = (preset: EffectStackPreset) => {
+    const firstAnchor = preset.components[0]?.anchorType;
+    const anchorType: 'in' | 'out' | 'scale' =
+      firstAnchor === 2 ? 'out' : firstAnchor === 0 ? 'scale' : 'in';
+    openValetSlotEditor({
+      prefillSlot: {
+        label: preset.name.slice(0, 18),
+        iconType: 'lucide',
+        iconValue: 'Sparkles',
+        action:
+          preset.source === 'albert'
+            ? { kind: 'plate', plateId: preset.id }
+            : {
+                kind: 'prfpset',
+                presetId: preset.id,
+                presetPath: preset.sourceFile ?? '',
+                presetName: preset.name,
+                anchorType,
+                curveMode: 'baked',
+              },
+      },
+    });
+  };
 
   const handleEffectDragStart = (e: React.DragEvent, payload: EffectDragPayload) => {
     e.stopPropagation();
@@ -853,6 +879,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
                               onDragEnd={handleEffectDragEnd}
                               onToggleSelect={() => toggleSelectedPreset(preset.id)}
                               onApply={() => void applyEffectStackPreset(preset)}
+                              onPinToValet={() => handlePinPresetToValet(preset)}
                               onDelete={() => deleteEffectPreset(preset.id)}
                             />
                           ))}
@@ -876,6 +903,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
                       onDragEnd={handleEffectDragEnd}
                       onToggleSelect={() => toggleSelectedPreset(preset.id)}
                       onApply={() => void applyEffectStackPreset(preset)}
+                      onPinToValet={() => handlePinPresetToValet(preset)}
                       onDelete={() => deleteEffectPreset(preset.id)}
                     />
                   ))}
@@ -935,6 +963,7 @@ interface PresetRowCardProps {
   onDragEnd: () => void;
   onToggleSelect: () => void;
   onApply: () => void;
+  onPinToValet: () => void;
   onDelete: () => void;
 }
 
@@ -947,6 +976,7 @@ const PresetRowCard: React.FC<PresetRowCardProps> = ({
   onDragEnd,
   onToggleSelect,
   onApply,
+  onPinToValet,
   onDelete,
 }) => {
   const hasTransition = preset.components.some(
@@ -1016,6 +1046,15 @@ const PresetRowCard: React.FC<PresetRowCardProps> = ({
         >
           <Sparkles size={11} />
           <span>Aplicar</span>
+        </button>
+        <button
+          type="button"
+          className="icon-btn"
+          title="Fixar no Valet"
+          aria-label={`Fixar ${preset.name} no Valet`}
+          onClick={onPinToValet}
+        >
+          <Pin size={11} />
         </button>
         {preset.source === 'albert' && (
           <button
