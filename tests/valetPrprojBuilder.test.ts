@@ -124,9 +124,13 @@ describe('valetPrprojBuilder', () => {
     expect(xml).toContain('Adj &amp; &quot;1080&quot; &lt;v1&gt; &apos;test&apos;');
     expect(xml).not.toContain(rawName);
 
-    // Every ObjectRef and ObjectURef points to a defined ObjectID / ObjectUID
-    const objectIds = new Set(collectAttrValues(xml, 'ObjectID'));
-    const objectUids = new Set(collectAttrValues(xml, 'ObjectUID'));
+    // Every ObjectID/ObjectUID is unique and every ObjectRef/ObjectURef points to a defined target
+    const rawObjectIds = collectAttrValues(xml, 'ObjectID');
+    const rawObjectUids = collectAttrValues(xml, 'ObjectUID');
+    const objectIds = new Set(rawObjectIds);
+    const objectUids = new Set(rawObjectUids);
+    expect(objectIds.size).toBe(rawObjectIds.length);
+    expect(objectUids.size).toBe(rawObjectUids.length);
     const objectRefs = collectAttrValues(xml, 'ObjectRef');
     const objectURefs = collectAttrValues(xml, 'ObjectURef');
 
@@ -260,5 +264,129 @@ describe('valetPrprojBuilder', () => {
     expect(prefsMatch).not.toBeNull();
     const decoded = Buffer.from(prefsMatch![1].trim(), 'base64');
     expect(Array.from(decoded)).toEqual([0, 0, 0, 0xff, 1, 0, 0, 0]);
+  });
+
+  it('prevents cache filename collisions across PAR, ticks, and custom names while handling corrupt caches and edge clamping', () => {
+    // Reject blank or whitespace cacheDir
+    expect(() =>
+      ensureSyntheticMediaPrprojFile('   ', {
+        kind: 'adjustment',
+        width: 1920,
+        height: 1080,
+        frameRate: 30,
+        name: 'Bad Cache',
+      }),
+    ).toThrow(/cacheDir/i);
+
+    // Distinct PAR values must not collide
+    const parDefault = ensureSyntheticMediaPrprojFile(tmpDir, {
+      kind: 'solid',
+      width: 1920,
+      height: 1080,
+      frameRate: 24,
+      colorHex: '#3D8BFF',
+      name: 'Albert Solid #3D8BFF 1920x1080',
+    });
+    const parAnamorphic = ensureSyntheticMediaPrprojFile(tmpDir, {
+      kind: 'solid',
+      width: 1920,
+      height: 1080,
+      frameRate: 24,
+      pixelAspectRatio: { num: 4, den: 3 },
+      colorHex: '#3D8BFF',
+      name: 'Albert Solid #3D8BFF 1920x1080',
+    });
+    expect(parAnamorphic).not.toBe(parDefault);
+    expect(zlib.gunzipSync(fs.readFileSync(parAnamorphic)).toString('utf8')).toContain(
+      '<OriginalPAR>4,3</OriginalPAR>',
+    );
+
+    // Distinct custom names must not collide
+    const customNameA = ensureSyntheticMediaPrprojFile(tmpDir, {
+      kind: 'solid',
+      width: 1920,
+      height: 1080,
+      frameRate: 24,
+      colorHex: '#3D8BFF',
+      name: 'Brand Blue Primary',
+    });
+    const customNameB = ensureSyntheticMediaPrprojFile(tmpDir, {
+      kind: 'solid',
+      width: 1920,
+      height: 1080,
+      frameRate: 24,
+      colorHex: '#3D8BFF',
+      name: 'Brand Blue Secondary',
+    });
+    expect(customNameA).not.toBe(parDefault);
+    expect(customNameB).not.toBe(parDefault);
+    expect(customNameA).not.toBe(customNameB);
+    expect(zlib.gunzipSync(fs.readFileSync(customNameB)).toString('utf8')).toContain(
+      '<Name>Brand Blue Secondary</Name>',
+    );
+
+    // Distinct exact ticks (e.g. 29.97 vs 30000/1001) must not collide
+    const ntscDecimal = ensureSyntheticMediaPrprojFile(tmpDir, {
+      kind: 'adjustment',
+      width: 1920,
+      height: 1080,
+      frameRate: 29.97,
+      name: 'Albert Adjustment 1920x1080',
+    });
+    const ntscRational = ensureSyntheticMediaPrprojFile(tmpDir, {
+      kind: 'adjustment',
+      width: 1920,
+      height: 1080,
+      frameRate: 30000 / 1001,
+      name: 'Albert Adjustment 1920x1080',
+    });
+    expect(ntscRational).not.toBe(ntscDecimal);
+
+    // 0-byte or corrupt cached .prproj triggers atomic rebuild
+    fs.writeFileSync(parDefault, Buffer.alloc(0));
+    const rebuiltFromEmpty = ensureSyntheticMediaPrprojFile(tmpDir, {
+      kind: 'solid',
+      width: 1920,
+      height: 1080,
+      frameRate: 24,
+      colorHex: '#3D8BFF',
+      name: 'Albert Solid #3D8BFF 1920x1080',
+    });
+    expect(rebuiltFromEmpty).toBe(parDefault);
+    expect(fs.statSync(parDefault).size).toBeGreaterThan(0);
+    expect(zlib.gunzipSync(fs.readFileSync(parDefault)).toString('utf8')).toContain(
+      '<FilePath>1129270354</FilePath>',
+    );
+
+    fs.writeFileSync(parDefault, Buffer.from('not-gzipped-corrupt-data'));
+    ensureSyntheticMediaPrprojFile(tmpDir, {
+      kind: 'solid',
+      width: 1920,
+      height: 1080,
+      frameRate: 24,
+      colorHex: '#3D8BFF',
+      name: 'Albert Solid #3D8BFF 1920x1080',
+    });
+    expect(zlib.gunzipSync(fs.readFileSync(parDefault)).toString('utf8')).toContain(
+      '<FilePath>1129270354</FilePath>',
+    );
+
+    // Sub-micro PAR rounds to 0 -> falls back to 1,1; sub-micro fps clamps cleanly without Infinity;
+    // XML 1.0 strips \uFFFE, \uFFFF, lone UTF-16 surrogates while keeping valid surrogate pairs
+    const edgeXml = buildSyntheticMediaPrprojXml({
+      kind: 'adjustment',
+      width: 1920,
+      height: 1080,
+      frameRate: 1e-300,
+      pixelAspectRatio: { num: 1, den: 1e-7 },
+      name: 'Clip \uFFFE\uFFFF\uD800\uDC00_bad_\uD83D_\uDC00_ok_\uD83C\uDFAC',
+    });
+    expect(edgeXml).toContain('<OriginalPAR>1,1</OriginalPAR>');
+    expect(edgeXml).toContain('<PixelAspectRatio>1,1</PixelAspectRatio>');
+    expect(edgeXml).not.toContain('<OriginalPAR>1,0</OriginalPAR>');
+    expect(edgeXml).not.toContain('<PixelAspectRatio>1,0</PixelAspectRatio>');
+    expect(edgeXml).not.toContain('Infinity');
+    expect(edgeXml).toContain(`<FrameRate>${Math.round(254016000000 / 0.01)}</FrameRate>`);
+    expect(edgeXml).toContain('<Name>Clip \uD800\uDC00_bad___ok_\uD83C\uDFAC</Name>');
   });
 });

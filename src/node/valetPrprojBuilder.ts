@@ -5,6 +5,8 @@ const MIN_DIMENSION = 16;
 const DEFAULT_WIDTH = 1920;
 const DEFAULT_HEIGHT = 1080;
 const DEFAULT_FRAME_RATE = 30;
+const MIN_FRAME_RATE = 0.01;
+const MAX_FRAME_RATE = 1000;
 
 // Adobe Premiere synthetic importer fourCC identifiers (ASCII 'BLAK' and 'COLR')
 const BLACK_VIDEO_FILEPATH = '1112293707';
@@ -45,6 +47,7 @@ interface NormalizedSyntheticSpec {
   par: { num: number; den: number };
   rgb: { r: number; g: number; b: number };
   colorSlug: string;
+  defaultName: string;
   name: string;
 }
 
@@ -75,7 +78,36 @@ function rgbToHexLower(rgb: { r: number; g: number; b: number }): string {
 }
 
 function stripIllegalXmlChars(value: string): string {
-  return value.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '');
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < value.length) {
+        const next = value.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          out += value[i] + value[i + 1];
+          i += 1;
+          continue;
+        }
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    if (
+      code <= 0x08 ||
+      code === 0x0b ||
+      code === 0x0c ||
+      (code >= 0x0e && code <= 0x1f) ||
+      code === 0xfffe ||
+      code === 0xffff
+    ) {
+      continue;
+    }
+    out += value[i];
+  }
+  return out;
 }
 
 function escapeXml(value: string): string {
@@ -98,7 +130,7 @@ function normalizeFrameRate(frameRate: number): number {
   if (typeof frameRate !== 'number' || !Number.isFinite(frameRate) || frameRate <= 0) {
     return DEFAULT_FRAME_RATE;
   }
-  return frameRate;
+  return Math.max(MIN_FRAME_RATE, Math.min(MAX_FRAME_RATE, frameRate));
 }
 
 function normalizePar(par?: { num: number; den: number }): { num: number; den: number } {
@@ -111,10 +143,11 @@ function normalizePar(par?: { num: number; den: number }): { num: number; den: n
     par.num > 0 &&
     par.den > 0
   ) {
-    return {
-      num: Number(par.num.toFixed(6)),
-      den: Number(par.den.toFixed(6)),
-    };
+    const num = Number(par.num.toFixed(6));
+    const den = Number(par.den.toFixed(6));
+    if (Number.isFinite(num) && Number.isFinite(den) && num > 0 && den > 0) {
+      return { num, den };
+    }
   }
   return { num: 1, den: 1 };
 }
@@ -130,6 +163,9 @@ function normalizeSpec(spec: SyntheticMediaPrprojSpec): NormalizedSyntheticSpec 
   const height = normalizeDimension(spec.height, DEFAULT_HEIGHT);
   const frameRate = normalizeFrameRate(spec.frameRate);
   const frameRateTicks = Math.max(1, Math.round(TICKS_PER_SECOND / frameRate));
+  if (!Number.isFinite(frameRateTicks) || frameRateTicks <= 0) {
+    throw new Error(`Invalid computed frame rate ticks: ${frameRateTicks}`);
+  }
   const par = normalizePar(spec.pixelAspectRatio);
   const rgb = kind === 'solid' ? parseColorHexToRgb(spec.colorHex) : { r: 0, g: 0, b: 0 };
   const hexLower = rgbToHexLower(rgb);
@@ -149,6 +185,7 @@ function normalizeSpec(spec: SyntheticMediaPrprojSpec): NormalizedSyntheticSpec 
     par,
     rgb,
     colorSlug,
+    defaultName,
     name: cleanName.trim().length > 0 ? cleanName : defaultName,
   };
 }
@@ -182,13 +219,7 @@ function buildColorMatteImporterPrefs(rgb: { r: number; g: number; b: number }):
   };
 }
 
-/**
- * Builds a minimal, self-contained UTF-8 Adobe `<PremiereData Version="3">` XML
- * project representing either an Adjustment Layer (Black Video + IsAdjustmentLayer)
- * or a Solid Color Matte (`COLR` with 8-byte base64 `<ImporterPrefs>`).
- */
-export function buildSyntheticMediaPrprojXml(spec: SyntheticMediaPrprojSpec): string {
-  const norm = normalizeSpec(spec);
+function buildXmlFromNormalized(norm: NormalizedSyntheticSpec): string {
   const escapedName = escapeXml(norm.name);
   const seedBase = `${norm.kind}:${norm.width}x${norm.height}:${norm.frameRateTicks}:${norm.par.num}/${norm.par.den}:${norm.colorSlug}:${norm.name}`;
 
@@ -293,6 +324,15 @@ export function buildSyntheticMediaPrprojXml(spec: SyntheticMediaPrprojSpec): st
   ].join('\n');
 }
 
+/**
+ * Builds a minimal, self-contained UTF-8 Adobe `<PremiereData Version="3">` XML
+ * project representing either an Adjustment Layer (Black Video + IsAdjustmentLayer)
+ * or a Solid Color Matte (`COLR` with 8-byte base64 `<ImporterPrefs>`).
+ */
+export function buildSyntheticMediaPrprojXml(spec: SyntheticMediaPrprojSpec): string {
+  return buildXmlFromNormalized(normalizeSpec(spec));
+}
+
 function isRetryableFsError(err: unknown): boolean {
   const code = (err as { code?: string })?.code;
   return code === 'EPERM' || code === 'EACCES' || code === 'EBUSY';
@@ -343,6 +383,42 @@ function writeAtomicBinary(targetPath: string, payload: Buffer): void {
   }
 }
 
+function buildCacheFileName(norm: NormalizedSyntheticSpec): string {
+  const crypto = getNodeModule('crypto');
+  const fpsSlug = formatFpsSlug(norm.frameRate);
+  const canonicalSlugTicks = Math.max(1, Math.round(TICKS_PER_SECOND / Number(fpsSlug)));
+  const parts = [`${norm.kind}-${norm.width}x${norm.height}-${fpsSlug}-${norm.colorSlug}`];
+
+  if (canonicalSlugTicks !== norm.frameRateTicks) {
+    parts.push(`t${norm.frameRateTicks}`);
+  }
+  if (norm.par.num !== 1 || norm.par.den !== 1) {
+    parts.push(`par${norm.par.num}x${norm.par.den}`);
+  }
+  if (norm.name !== norm.defaultName) {
+    const nameHash = crypto.createHash('sha256').update(norm.name).digest('hex').slice(0, 8);
+    parts.push(`n${nameHash}`);
+  }
+
+  return `${parts.join('-')}.prproj`;
+}
+
+function isValidCachedPrproj(targetPath: string): boolean {
+  const fs = getNodeModule('fs');
+  const zlib = getNodeModule('zlib');
+  if (!fs.existsSync(targetPath)) return false;
+  try {
+    const stat = fs.statSync(targetPath);
+    if (!stat.isFile() || stat.size <= 0) return false;
+    const raw = fs.readFileSync(targetPath);
+    if (raw.length < 2 || raw[0] !== 0x1f || raw[1] !== 0x8b) return false;
+    zlib.gunzipSync(raw);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Resolves a deterministic cached `.prproj` path under `<cacheDir>/synthetic/`
  * and lazily writes a gzipped synthetic Premiere project atomically when absent.
@@ -351,21 +427,23 @@ export function ensureSyntheticMediaPrprojFile(
   cacheDir: string,
   spec: SyntheticMediaPrprojSpec,
 ): string {
-  const fs = getNodeModule('fs');
+  if (typeof cacheDir !== 'string' || cacheDir.trim().length === 0) {
+    throw new Error('cacheDir must be a non-empty directory path');
+  }
+
   const path = getNodeModule('path');
   const zlib = getNodeModule('zlib');
 
   const norm = normalizeSpec(spec);
-  const fpsSlug = formatFpsSlug(norm.frameRate);
-  const fileName = `${norm.kind}-${norm.width}x${norm.height}-${fpsSlug}-${norm.colorSlug}.prproj`;
+  const fileName = buildCacheFileName(norm);
   const target = path.resolve(path.join(cacheDir, 'synthetic', fileName));
 
-  if (fs.existsSync(target)) {
+  if (isValidCachedPrproj(target)) {
     return target;
   }
 
   const NodeBuffer = getNodeBuffer();
-  const xml = buildSyntheticMediaPrprojXml(spec);
+  const xml = buildXmlFromNormalized(norm);
   const compressed = zlib.gzipSync(NodeBuffer.from(xml, 'utf8'));
   writeAtomicBinary(target, compressed);
   return target;
