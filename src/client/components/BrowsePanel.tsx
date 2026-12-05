@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MediaKind } from '../../shared/types';
 import { filterWorkspaceAssets, useAlbertStore } from '../state/useAlbertStore';
 import { FolderTree } from './FolderTree';
@@ -7,6 +7,33 @@ import { AssetGrid } from './AssetGrid';
 export interface BrowsePanelProps {
   paneId?: string;
   isolateState?: boolean;
+}
+
+const SIDEBAR_WIDTH_STORAGE_KEY = 'albert.browse.sidebarWidth.v1';
+const SIDEBAR_HEIGHT_STORAGE_KEY = 'albert.browse.sidebarHeight.v1';
+const DEFAULT_SIDEBAR_WIDTH = 220;
+const DEFAULT_SIDEBAR_HEIGHT = 176;
+const MIN_SIDEBAR_WIDTH = 140;
+const MIN_SIDEBAR_HEIGHT = 88;
+
+function readPersistedPx(key: string, fallback: number, min: number, max: number): number {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return fallback;
+    const raw = Number(window.localStorage.getItem(key));
+    if (Number.isFinite(raw) && raw >= min && raw <= max) return Math.round(raw);
+  } catch {
+    // ignore storage access issues
+  }
+  return fallback;
+}
+
+function writePersistedPx(key: string, value: number): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(key, String(Math.round(value)));
+  } catch {
+    // ignore storage access issues
+  }
 }
 
 export const BrowsePanel: React.FC<BrowsePanelProps> = ({ isolateState = false }) => {
@@ -23,7 +50,18 @@ export const BrowsePanel: React.FC<BrowsePanelProps> = ({ isolateState = false }
   const [localFavOnly, setLocalFavOnly] = useState<boolean>(() => globalFavOnly);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const cleanupDragRef = useRef<(() => void) | null>(null);
+
   const [widthClass, setWidthClass] = useState<'wide' | 'narrow' | 'compact'>('wide');
+  const [sidebarWidthPx, setSidebarWidthPx] = useState<number>(() =>
+    readPersistedPx(SIDEBAR_WIDTH_STORAGE_KEY, DEFAULT_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, 520),
+  );
+  const [sidebarHeightPx, setSidebarHeightPx] = useState<number>(() =>
+    readPersistedPx(SIDEBAR_HEIGHT_STORAGE_KEY, DEFAULT_SIDEBAR_HEIGHT, MIN_SIDEBAR_HEIGHT, 520),
+  );
+  const [resizing, setResizing] = useState(false);
+
+  const isStacked = widthClass !== 'wide';
 
   useEffect(() => {
     const el = containerRef.current;
@@ -44,6 +82,74 @@ export const BrowsePanel: React.FC<BrowsePanelProps> = ({ isolateState = false }
     };
   }, []);
 
+  useEffect(() => () => cleanupDragRef.current?.(), []);
+
+  const handleSplitterPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      cleanupDragRef.current?.();
+
+      const el = containerRef.current;
+      const rect = el?.getBoundingClientRect();
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const startWidth = sidebarWidthPx;
+      const startHeight = sidebarHeightPx;
+
+      setResizing(true);
+
+      const onMove = (ev: PointerEvent) => {
+        if (isStacked) {
+          const maxH = rect ? Math.max(180, Math.round(rect.height - 120)) : 460;
+          const nextH = Math.max(
+            MIN_SIDEBAR_HEIGHT,
+            Math.min(maxH, Math.round(startHeight + (ev.clientY - startY))),
+          );
+          setSidebarHeightPx(nextH);
+          writePersistedPx(SIDEBAR_HEIGHT_STORAGE_KEY, nextH);
+        } else {
+          const maxW = rect ? Math.max(220, Math.round(rect.width - 180)) : 480;
+          const nextW = Math.max(
+            MIN_SIDEBAR_WIDTH,
+            Math.min(maxW, Math.round(startWidth + (ev.clientX - startX))),
+          );
+          setSidebarWidthPx(nextW);
+          writePersistedPx(SIDEBAR_WIDTH_STORAGE_KEY, nextW);
+        }
+      };
+
+      const onUp = () => {
+        cleanup();
+        setResizing(false);
+      };
+
+      const cleanup = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+        cleanupDragRef.current = null;
+      };
+
+      cleanupDragRef.current = cleanup;
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    },
+    [isStacked, sidebarHeightPx, sidebarWidthPx],
+  );
+
+  const handleSplitterDoubleClick = useCallback(() => {
+    if (isStacked) {
+      setSidebarHeightPx(DEFAULT_SIDEBAR_HEIGHT);
+      writePersistedPx(SIDEBAR_HEIGHT_STORAGE_KEY, DEFAULT_SIDEBAR_HEIGHT);
+    } else {
+      setSidebarWidthPx(DEFAULT_SIDEBAR_WIDTH);
+      writePersistedPx(SIDEBAR_WIDTH_STORAGE_KEY, DEFAULT_SIDEBAR_WIDTH);
+    }
+  }, [isStacked]);
+
   const isolatedItems = useMemo(() => {
     if (!isolateState) return null;
     return filterWorkspaceAssets(items, {
@@ -59,25 +165,54 @@ export const BrowsePanel: React.FC<BrowsePanelProps> = ({ isolateState = false }
     'browse-panel',
     widthClass === 'narrow' ? 'browse-narrow' : '',
     widthClass === 'compact' ? 'browse-narrow browse-compact' : '',
+    resizing ? 'browse-resizing' : '',
   ]
     .filter(Boolean)
     .join(' ');
 
+  const panelStyle = {
+    '--browse-sidebar-w': `${sidebarWidthPx}px`,
+    '--browse-sidebar-h': `${sidebarHeightPx}px`,
+  } as React.CSSProperties;
+
+  const splitterEl = (
+    <div
+      role="separator"
+      aria-orientation={isStacked ? 'horizontal' : 'vertical'}
+      aria-label="Redimensionar painel de pastas do Browse"
+      title={
+        isStacked
+          ? 'Arraste para ajustar a altura das Pastas (duplo clique restaura)'
+          : 'Arraste para ajustar a largura das Pastas (duplo clique restaura)'
+      }
+      className={`browse-splitter ${isStacked ? 'is-stacked' : 'is-wide'} ${resizing ? 'is-dragging' : ''}`}
+      draggable={false}
+      onDragStart={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+      onPointerDown={handleSplitterPointerDown}
+      onDoubleClick={handleSplitterDoubleClick}
+    />
+  );
+
   if (!isolateState) {
     return (
-      <div ref={containerRef} className={panelClassName}>
+      <div ref={containerRef} className={panelClassName} style={panelStyle}>
         <FolderTree />
+        {splitterEl}
         <AssetGrid />
       </div>
     );
   }
 
   return (
-    <div ref={containerRef} className={panelClassName}>
+    <div ref={containerRef} className={panelClassName} style={panelStyle}>
       <FolderTree
         selectedFolderPathOverride={localFolderPath}
         onSelectFolderOverride={setLocalFolderPath}
       />
+      {splitterEl}
       <AssetGrid
         filteredItemsOverride={isolatedItems ?? []}
         kindFilterOverride={localKind}

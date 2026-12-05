@@ -397,6 +397,18 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
       expect(traysAndModalHtml).toContain('trays-subview');
       expect(traysAndModalHtml).toContain('Capturar Seleção da Timeline');
       expect(traysAndModalHtml).toContain('valet-editor-modal');
+
+      // BrowsePanel includes PointerEvents splitter without max-height 118px CSS lock
+      useAlbertStore.setState({ workspace: createSinglePaneWorkspace('browse') });
+      const browseHtml = renderToStaticMarkup(React.createElement(App));
+      expect(browseHtml).toContain('browse-splitter');
+      expect(browseHtml).toContain('aria-label="Redimensionar painel de pastas do Browse"');
+      const css = fs.readFileSync(
+        path.resolve(__dirname, '../src/client/styles/theme.css'),
+        'utf8',
+      );
+      expect(css).not.toContain('max-height: 118px');
+      expect(css).toContain('.browse-splitter.is-stacked');
     } finally {
       useAlbertStore.setState({
         workspace: prevWs,
