@@ -19,7 +19,6 @@ export type TrayScope = 'general' | 'project';
 
 const WINDOWS_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
-const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 const EXPORT_SCHEMA_KIND = 'albert-tray-profile';
 const EXPORT_SCHEMA_VERSION = 1;
@@ -85,9 +84,8 @@ function isSafeProfileId(value: unknown): value is string {
   return !WINDOWS_RESERVED_RE.test(stem);
 }
 
-function sanitizeTargetProfileId(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  return isSafeProfileId(value) ? value : undefined;
+function pickEnum<T extends string>(value: unknown, valid: Set<T>, fallback: T): T {
+  return typeof value === 'string' && valid.has(value as T) ? (value as T) : fallback;
 }
 
 function sanitizeHost(value: unknown): AlbertHostKind | null {
@@ -106,20 +104,18 @@ function sanitizeFolderPath(value: unknown): string {
   return parts.join('/');
 }
 
-function sanitizeTicksString(value: unknown, fallback = '0', allowNegative = false): string {
+function sanitizeTicksString(value: unknown, fallback = '0'): string {
   if (typeof value === 'string') {
     const trimmed = value.trim();
     if (/^-?\d+$/.test(trimmed)) {
       const parsed = BigInt(trimmed);
-      if (!allowNegative && parsed < 0n) return '0';
-      return parsed.toString();
+      return parsed < 0n ? fallback : parsed.toString();
     }
     return fallback;
   }
   if (typeof value === 'number' && Number.isFinite(value)) {
     const rounded = Math.round(value);
-    if (!allowNegative && rounded < 0) return '0';
-    return String(rounded);
+    return rounded < 0 ? fallback : BigInt(rounded).toString();
   }
   return fallback;
 }
@@ -142,13 +138,13 @@ function hasUnsafeKeysDeep(value: unknown, seen = new Set<object>()): boolean {
   }
 
   for (const key of Object.getOwnPropertyNames(value)) {
-    if (UNSAFE_KEYS.has(key)) return true;
+    if (key.length > 0 && !isSafeRecordKey(key)) return true;
     if (hasUnsafeKeysDeep((value as Record<string, unknown>)[key], seen)) return true;
   }
   return false;
 }
 
-function cloneSafeJsonValue(value: unknown, seen = new WeakSet<object>()): unknown {
+function cloneSafeJsonValue(value: unknown, ancestors = new WeakSet<object>()): unknown {
   if (
     value === null ||
     typeof value === 'string' ||
@@ -158,23 +154,27 @@ function cloneSafeJsonValue(value: unknown, seen = new WeakSet<object>()): unkno
     return value;
   }
   if (typeof value !== 'object') return undefined;
-  if (seen.has(value)) return undefined;
-  seen.add(value);
+  if (ancestors.has(value)) return undefined;
 
-  if (Array.isArray(value)) {
-    return value.map((entry) => cloneSafeJsonValue(entry, seen));
-  }
-  if (!isPlainObject(value)) return undefined;
-
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value)) {
-    if (!isSafeRecordKey(k)) continue;
-    const cloned = cloneSafeJsonValue(v, seen);
-    if (cloned !== undefined) {
-      out[k] = cloned;
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((entry) => cloneSafeJsonValue(entry, ancestors));
     }
+    if (!isPlainObject(value)) return undefined;
+
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (!isSafeRecordKey(k)) continue;
+      const cloned = cloneSafeJsonValue(v, ancestors);
+      if (cloned !== undefined) {
+        out[k] = cloned;
+      }
+    }
+    return out;
+  } finally {
+    ancestors.delete(value);
   }
-  return out;
 }
 
 function sanitizeColorTuple(value: unknown): [number, number, number, number] | undefined {
@@ -319,10 +319,10 @@ function sanitizeTrayClipEntry(raw: unknown): TrayClipEntry | null {
     clipName,
     kind,
     isAudio,
-    startOffsetTicks: sanitizeTicksString(raw.startOffsetTicks, '0', false),
-    durationTicks: sanitizeTicksString(raw.durationTicks, '0', false),
-    inPointTicks: sanitizeTicksString(raw.inPointTicks, '0', false),
-    outPointTicks: sanitizeTicksString(raw.outPointTicks, '0', false),
+    startOffsetTicks: sanitizeTicksString(raw.startOffsetTicks),
+    durationTicks: sanitizeTicksString(raw.durationTicks),
+    inPointTicks: sanitizeTicksString(raw.inPointTicks),
+    outPointTicks: sanitizeTicksString(raw.outPointTicks),
     videoTrackOffset: sanitizeNonNegInt(raw.videoTrackOffset, 0),
     audioTrackOffset: sanitizeNonNegInt(raw.audioTrackOffset, 0),
     effects,
@@ -409,22 +409,19 @@ function slugifyId(name: string, fallback = 'perfil'): string {
   return base;
 }
 
-function generateUniqueId(baseName: string, usedIds: Set<string>, fallback = 'perfil'): string {
-  const base = slugifyId(baseName, fallback);
-  if (!usedIds.has(base) && isSafeProfileId(base)) return base;
-  let suffix = 2;
-  while (usedIds.has(`${base}-${suffix}`)) {
-    suffix += 1;
+function makeUniqueId(
+  base: string,
+  existingIds: Iterable<string>,
+  caseInsensitive = false,
+): string {
+  const used = new Set<string>();
+  for (const id of existingIds) {
+    used.add(caseInsensitive ? id.toLowerCase() : id);
   }
-  return `${base}-${suffix}`;
-}
-
-function generateUniqueItemId(sourceId: string, existingItems: TrayItem[]): string {
-  const used = new Set(existingItems.map((it) => it.id));
-  const base = `${sourceId}-copy`;
-  if (!used.has(base) && isSafeRecordKey(base)) return base;
+  const normalize = (candidate: string) => (caseInsensitive ? candidate.toLowerCase() : candidate);
+  if (!used.has(normalize(base))) return base;
   let suffix = 2;
-  while (used.has(`${base}-${suffix}`)) {
+  while (used.has(normalize(`${base}-${suffix}`))) {
     suffix += 1;
   }
   return `${base}-${suffix}`;
@@ -494,30 +491,11 @@ export function sanitizeTrayInsertOptions(raw: unknown): TrayInsertOptions {
   if (!isPlainObject(raw)) return defaults;
 
   return {
-    action:
-      typeof raw.action === 'string' && VALID_ACTIONS.has(raw.action as TrayInsertOptions['action'])
-        ? (raw.action as TrayInsertOptions['action'])
-        : defaults.action,
-    alignAt:
-      typeof raw.alignAt === 'string' &&
-      VALID_ALIGN_ATS.has(raw.alignAt as TrayInsertOptions['alignAt'])
-        ? (raw.alignAt as TrayInsertOptions['alignAt'])
-        : defaults.alignAt,
-    durationMode:
-      typeof raw.durationMode === 'string' &&
-      VALID_DURATION_MODES.has(raw.durationMode as TrayInsertOptions['durationMode'])
-        ? (raw.durationMode as TrayInsertOptions['durationMode'])
-        : defaults.durationMode,
-    trackPlacement:
-      typeof raw.trackPlacement === 'string' &&
-      VALID_TRACK_PLACEMENTS.has(raw.trackPlacement as TrayInsertOptions['trackPlacement'])
-        ? (raw.trackPlacement as TrayInsertOptions['trackPlacement'])
-        : defaults.trackPlacement,
-    collisionMode:
-      typeof raw.collisionMode === 'string' &&
-      VALID_COLLISION_MODES.has(raw.collisionMode as TrayInsertOptions['collisionMode'])
-        ? (raw.collisionMode as TrayInsertOptions['collisionMode'])
-        : defaults.collisionMode,
+    action: pickEnum(raw.action, VALID_ACTIONS, defaults.action),
+    alignAt: pickEnum(raw.alignAt, VALID_ALIGN_ATS, defaults.alignAt),
+    durationMode: pickEnum(raw.durationMode, VALID_DURATION_MODES, defaults.durationMode),
+    trackPlacement: pickEnum(raw.trackPlacement, VALID_TRACK_PLACEMENTS, defaults.trackPlacement),
+    collisionMode: pickEnum(raw.collisionMode, VALID_COLLISION_MODES, defaults.collisionMode),
   };
 }
 
@@ -542,8 +520,11 @@ export function sanitizeTrayItem(raw: unknown): TrayItem | null {
   const now = new Date().toISOString();
   const createdAt = sanitizeRequiredString(raw.createdAt) ?? now;
   const updatedAt = sanitizeRequiredString(raw.updatedAt) ?? now;
-  const explicitDuration = sanitizeTicksString(raw.totalDurationTicks, '', false);
-  const totalDurationTicks = explicitDuration || computeTotalDurationTicks(clips);
+  const explicitDuration = sanitizeTicksString(raw.totalDurationTicks, '');
+  const totalDurationTicks =
+    explicitDuration && explicitDuration !== '0'
+      ? explicitDuration
+      : computeTotalDurationTicks(clips);
 
   let videoClipCount = 0;
   let audioClipCount = 0;
@@ -562,7 +543,7 @@ export function sanitizeTrayItem(raw: unknown): TrayItem | null {
     totalDurationTicks,
     videoClipCount,
     audioClipCount,
-    savedStartTicks: sanitizeTicksString(raw.savedStartTicks, '0', false),
+    savedStartTicks: sanitizeTicksString(raw.savedStartTicks),
     defaultInsertOptions: sanitizeTrayInsertOptions(raw.defaultInsertOptions),
     clips,
   };
@@ -572,8 +553,7 @@ export function sanitizeTrayItem(raw: unknown): TrayItem | null {
 export function sanitizeTrayProfile(raw: unknown): TrayProfile | null {
   if (!isPlainObject(raw)) return null;
 
-  const rawId = sanitizeRequiredString(raw.id);
-  const id = rawId && isSafeProfileId(rawId) ? rawId : undefined;
+  const id = isSafeProfileId(raw.id) ? raw.id : undefined;
   const name = sanitizeRequiredString(raw.name);
   const host = sanitizeHost(raw.host);
   if (!id || !name || !host || !Array.isArray(raw.items)) return null;
@@ -669,12 +649,16 @@ export class TrayStore {
         .filter((d) => d.isFile() && !d.name.startsWith('.') && d.name.toLowerCase().endsWith('.json'))
         .sort((a, b) => a.name.localeCompare(b.name));
 
+      const seenLowerIds = new Set<string>();
       for (const entry of entries) {
         const stem = entry.name.slice(0, -5);
         if (!isSafeProfileId(stem)) continue;
         const raw = readJsonSafe(path.join(trayDir, entry.name));
         const profile = sanitizeTrayProfile(raw);
-        if (!profile || profile.id !== stem) continue;
+        if (!profile || profile.id.toLowerCase() !== stem.toLowerCase()) continue;
+        const lowerId = profile.id.toLowerCase();
+        if (seenLowerIds.has(lowerId)) continue;
+        seenLowerIds.add(lowerId);
         profiles.push(profile);
       }
     }
@@ -731,9 +715,8 @@ export class TrayStore {
     const host: AlbertHostKind =
       opts?.host && VALID_HOSTS.has(opts.host) ? opts.host : source?.host ?? 'PPRO';
 
-    const usedIds = new Set(profiles.map((p) => p.id));
     const created: TrayProfile = {
-      id: generateUniqueId(cleanName, usedIds),
+      id: makeUniqueId(slugifyId(cleanName), profiles.map((p) => p.id), true),
       name: cleanName,
       host,
       items: source ? source.items.map(cloneTrayItem) : [],
@@ -864,7 +847,11 @@ export class TrayStore {
 
     const now = new Date().toISOString();
     const cloned = cloneTrayItem(source);
-    cloned.id = generateUniqueItemId(source.id, profile.items);
+    cloned.id = makeUniqueId(
+      `${source.id}-copy`,
+      profile.items.map((it) => it.id),
+      false,
+    );
     cloned.name = sanitizeRequiredString(newName) ?? `${source.name} (cópia)`;
     cloned.createdAt = now;
     cloned.updatedAt = now;
@@ -973,7 +960,7 @@ export class TrayStore {
     }
 
     const rawProfile = parsed.profile;
-    if (rawProfile.id !== undefined && !sanitizeTargetProfileId(rawProfile.id)) {
+    if (rawProfile.id !== undefined && !isSafeProfileId(rawProfile.id)) {
       throw new Error('Identificador do perfil de Trays inválido.');
     }
     if (!Array.isArray(rawProfile.items)) {
@@ -986,29 +973,48 @@ export class TrayStore {
     }
     const assignedName = sanitizeRequiredString(opts?.name) ?? sourceName;
 
-    const profiles = this.listProfiles(scope, projectPath, projectName);
     let explicitTargetId: string | undefined;
     if (opts?.targetProfileId !== undefined) {
-      explicitTargetId = sanitizeTargetProfileId(opts.targetProfileId);
-      if (!explicitTargetId) {
+      if (!isSafeProfileId(opts.targetProfileId)) {
         throw new Error('targetProfileId do perfil de Trays inválido.');
       }
+      explicitTargetId = opts.targetProfileId;
     }
 
-    const usedIds = new Set(profiles.map((p) => p.id));
-    const assignedId = explicitTargetId ?? generateUniqueId(assignedName, usedIds);
-
-    const sanitized = sanitizeTrayProfile({
+    // Validate full profile schema (e.g. host, items) BEFORE touching disk or seeding defaults.
+    const now = new Date().toISOString();
+    const preValidated = sanitizeTrayProfile({
       ...rawProfile,
-      id: assignedId,
+      id: explicitTargetId ?? 'import-preview',
       name: assignedName,
-      updatedAt: new Date().toISOString(),
+      updatedAt: now,
     });
-    if (!sanitized) {
+    if (!preValidated) {
       throw new Error('Perfil de Trays importado inválido.');
     }
 
-    this.writeProfile(trayDir, sanitized);
-    return cloneTrayProfile(sanitized);
+    const profiles = this.listProfiles(scope, projectPath, projectName);
+    const assignedId =
+      explicitTargetId ??
+      makeUniqueId(slugifyId(assignedName), profiles.map((p) => p.id), true);
+
+    const finalized: TrayProfile = {
+      ...preValidated,
+      id: assignedId,
+    };
+
+    if (explicitTargetId) {
+      const caseMatch = profiles.find((p) => p.id.toLowerCase() === explicitTargetId.toLowerCase());
+      if (caseMatch && caseMatch.id !== explicitTargetId) {
+        const fs = getNodeModule('fs');
+        const oldPath = this.resolveProfilePath(trayDir, caseMatch.id);
+        if (fs.existsSync(oldPath)) {
+          fs.unlinkSync(oldPath);
+        }
+      }
+    }
+
+    this.writeProfile(trayDir, finalized);
+    return cloneTrayProfile(finalized);
   }
 }

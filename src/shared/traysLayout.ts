@@ -83,7 +83,7 @@ function planSingleMediaPlacement(
     return { shift: 0, resolvedTracks, neededExtraTracks: 0 };
   }
 
-  const safeAnchor = Number.isFinite(anchorTimeSec) ? anchorTimeSec : 0;
+  const safeAnchor = Number.isFinite(anchorTimeSec) ? Math.max(0, anchorTimeSec) : 0;
   const safeBase = toNonNegInt(baseTrack);
   const safeExisting = Array.isArray(existingTracks) ? existingTracks : [];
 
@@ -93,7 +93,7 @@ function planSingleMediaPlacement(
       const busyList = safeExisting[trackIdx];
       if (!Array.isArray(busyList) || busyList.length === 0) continue;
 
-      const startOffset = Number.isFinite(clip.startOffsetSec) ? clip.startOffsetSec : 0;
+      const startOffset = Number.isFinite(clip.startOffsetSec) ? Math.max(0, clip.startOffsetSec) : 0;
       const duration = Number.isFinite(clip.durationSec) ? Math.max(0, clip.durationSec) : 0;
       const clipStart = safeAnchor + startOffset;
       const clipEnd = clipStart + duration;

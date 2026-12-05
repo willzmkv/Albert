@@ -196,6 +196,78 @@ describe('traysLayout', () => {
       expect(epsResult.videoShift).toBe(0);
       expect(epsResult.resolvedVideoTracks).toEqual({ b1: 0 });
     });
+
+    it('clamps negative anchor/startOffset to 0 for collision detection and handles sparse tracks, NaN/Infinity, and unsafe clip IDs', () => {
+      // Negative anchorTimeSec (-5) and negative startOffsetSec (-3) must clamp to t=0
+      // so a 4s clip collides with [0, 5] on V0 and stacks up to V1.
+      const clampedNegResult = planTrayTrackPlacement({
+        clips: [
+          makeClip({ id: 'neg-1', isAudio: false, startOffsetSec: -3, durationSec: 4, videoTrackOffset: 0 }),
+        ],
+        anchorTimeSec: -5,
+        baseVideoTrack: 0,
+        baseAudioTrack: 0,
+        collisionMode: 'stack-up',
+        existingVideoTracks: [[{ start: 0, end: 5 }]],
+        existingAudioTracks: [],
+      });
+      expect(clampedNegResult.videoShift).toBe(1);
+      expect(clampedNegResult.resolvedVideoTracks).toEqual({ 'neg-1': 1 });
+      expect(clampedNegResult.neededExtraVideoTracks).toBe(1);
+
+      // Sparse tracks + NaN/Infinity bounds + unsafe prototype-pollution clip IDs
+      const sparseExisting: Array<Array<{ start: number; end: number }>> = [];
+      sparseExisting[1] = [{ start: 0, end: 5 }];
+      const edgeResult = planTrayTrackPlacement({
+        clips: [
+          makeClip({
+            id: 'constructor',
+            isAudio: false,
+            startOffsetSec: Number.NaN,
+            durationSec: 2,
+            videoTrackOffset: Number.POSITIVE_INFINITY,
+          }),
+          makeClip({
+            id: '__proto__',
+            isAudio: true,
+            startOffsetSec: Number.NEGATIVE_INFINITY,
+            durationSec: Number.POSITIVE_INFINITY,
+            audioTrackOffset: Number.NaN,
+          }),
+          makeClip({
+            id: 'prototype',
+            isAudio: false,
+            startOffsetSec: 0,
+            durationSec: 2,
+            videoTrackOffset: 1,
+          }),
+        ],
+        anchorTimeSec: Number.NaN,
+        baseVideoTrack: Number.POSITIVE_INFINITY,
+        baseAudioTrack: Number.NaN,
+        collisionMode: 'stack-up',
+        existingVideoTracks: sparseExisting,
+        existingAudioTracks: [],
+      });
+      expect(edgeResult.videoShift).toBe(2);
+      expect(edgeResult.audioShift).toBe(0);
+      expect(Object.prototype.hasOwnProperty.call(edgeResult.resolvedVideoTracks, 'constructor')).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(edgeResult.resolvedVideoTracks, 'prototype')).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(edgeResult.resolvedAudioTracks, '__proto__')).toBe(false);
+
+      // Sparse track 0 undefined allows shift = 0 even when track 1 is busy
+      const sparseZeroRes = planTrayTrackPlacement({
+        clips: [makeClip({ id: 'v-safe', isAudio: false, startOffsetSec: 0, durationSec: 2, videoTrackOffset: 0 })],
+        anchorTimeSec: 0,
+        baseVideoTrack: 0,
+        baseAudioTrack: 0,
+        collisionMode: 'stack-up',
+        existingVideoTracks: sparseExisting,
+        existingAudioTracks: [],
+      });
+      expect(sparseZeroRes.videoShift).toBe(0);
+      expect(sparseZeroRes.resolvedVideoTracks).toEqual({ 'v-safe': 0 });
+    });
   });
 
   describe('computeTrayAnchorTimeSec', () => {

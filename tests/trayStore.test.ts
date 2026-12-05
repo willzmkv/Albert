@@ -165,8 +165,33 @@ describe('trayStore', () => {
     expect(sanitizeTrayItem({ id: 't1', name: '   ', clips: [] })).toBeNull();
     expect(sanitizeTrayItem({ id: 't1', name: 'T', host: 'BAD', clips: [] })).toBeNull();
 
-    // Profile sanitization rejects traversal, Windows reserved names, invalid host, and non-array items
+    // Ticks edge cases: invalid strings, decimals, huge BigInt, 1e21 number, negative totalDurationTicks fallback
+    const ticksEdgeItem = sanitizeTrayItem({
+      id: 'ticks-edge',
+      name: 'Ticks Edge',
+      totalDurationTicks: '-100',
+      savedStartTicks: '12.3',
+      clips: [
+        makeClip({
+          id: 'c-huge',
+          startOffsetTicks: 'abc',
+          durationTicks: '999999999999999999999999',
+          inPointTicks: '',
+          outPointTicks: 1e21 as unknown as string,
+        }),
+      ],
+    });
+    expect(ticksEdgeItem).not.toBeNull();
+    expect(ticksEdgeItem?.savedStartTicks).toBe('0');
+    expect(ticksEdgeItem?.clips[0].startOffsetTicks).toBe('0');
+    expect(ticksEdgeItem?.clips[0].durationTicks).toBe('999999999999999999999999');
+    expect(ticksEdgeItem?.clips[0].inPointTicks).toBe('0');
+    expect(ticksEdgeItem?.clips[0].outPointTicks).toBe('1000000000000000000000');
+    expect(ticksEdgeItem?.totalDurationTicks).toBe('999999999999999999999999');
+
+    // Profile sanitization rejects traversal, whitespace around id, Windows reserved names, invalid host, and non-array items
     expect(sanitizeTrayProfile({ id: '../evil', name: 'X', host: 'PPRO', items: [] })).toBeNull();
+    expect(sanitizeTrayProfile({ id: ' ok ', name: 'X', host: 'PPRO', items: [] })).toBeNull();
     expect(sanitizeTrayProfile({ id: 'CON', name: 'X', host: 'PPRO', items: [] })).toBeNull();
     expect(sanitizeTrayProfile({ id: '__proto__', name: 'X', host: 'PPRO', items: [] })).toBeNull();
     expect(sanitizeTrayProfile({ id: 'ok', name: 'OK', host: 'BAD', items: [] })).toBeNull();
@@ -273,8 +298,15 @@ describe('trayStore', () => {
     expect(store.searchTrayItems('general', null, null, 'zoom', 'Transitions')).toHaveLength(1);
     expect(store.searchTrayItems('general', null, null, 'zoom', 'Titles')).toHaveLength(0);
     expect(store.searchTrayItems('general', null, null, '', 'Titles')).toHaveLength(3);
+    expect(store.searchTrayItems('general', null, null, 'whoosh', 'TransitionsExtra')).toHaveLength(0);
     expect(store.searchTrayItems('general', null, null, 'whoosh', undefined, 'missing-prof')).toEqual([]);
     expect(store.searchTrayItems('project', '', null, 'whoosh')).toEqual([]);
+    expect(() =>
+      store.duplicateTrayItem('general', null, null, 'default-trays', 'does-not-exist'),
+    ).toThrow();
+    expect(() =>
+      store.exportTrayProfileJson('general', null, null, 'does-not-exist'),
+    ).toThrow();
 
     // Duplicating twice produces unique copy IDs
     const afterDupTwice = store.duplicateTrayItem('general', null, null, 'default-trays', 'tray-lower');
@@ -396,6 +428,47 @@ describe('trayStore', () => {
       ).toThrow();
     }
 
+    // Invalid import in an empty data dir MUST NOT seed default-trays.json on disk
+    const freshEmptyDir = path.join(tmpDir, 'FreshEmptyData');
+    const emptyStore = new TrayStore({ generalDataDir: freshEmptyDir });
+    expect(() =>
+      emptyStore.importTrayProfileJson('general', null, null, exportedRaw, {
+        targetProfileId: '../escape',
+      }),
+    ).toThrow();
+    expect(() =>
+      emptyStore.importTrayProfileJson(
+        'general',
+        null,
+        null,
+        JSON.stringify({
+          kind: 'albert-tray-profile',
+          version: 1,
+          profile: { id: 'bad-host', name: 'Bad Host', host: 'INVALID', items: [] },
+        }),
+      ),
+    ).toThrow();
+    expect(fs.existsSync(path.join(freshEmptyDir, 'Trays', 'default-trays.json'))).toBe(false);
+
+    // Windows case-insensitive ID collision handling on createProfile & importTrayProfileJson
+    const caseCol = store.importTrayProfileJson('general', null, null, exportedRaw, {
+      targetProfileId: 'AlphaCase',
+      name: 'Alpha Case',
+    });
+    expect(caseCol.id).toBe('AlphaCase');
+    const caseAuto = store.importTrayProfileJson('general', null, null, exportedRaw, {
+      name: 'alphacase',
+    });
+    expect(caseAuto.id).toBe('alphacase-2');
+    const caseOverwrite = store.importTrayProfileJson('general', null, null, exportedRaw, {
+      targetProfileId: 'alphacase',
+      name: 'Alpha Lower',
+    });
+    expect(caseOverwrite.id).toBe('alphacase');
+    expect(
+      store.listProfiles('general').filter((p) => p.id.toLowerCase() === 'alphacase'),
+    ).toHaveLength(1);
+
     // Reject malformed JSON, wrong schema version/kind, and deep prototype pollution payloads
     expect(() => store.importTrayProfileJson('general', null, null, 'not-json')).toThrow();
     expect(() =>
@@ -430,5 +503,74 @@ describe('trayStore', () => {
         '{"kind":"albert-tray-profile","version":1,"profile":{"id":"x","name":"Evil","host":"PPRO","items":[{"id":"t1","name":"T","folder":"","host":"PPRO","clips":[],"constructor":{"bad":true}}]}}',
       ),
     ).toThrow();
+  });
+
+  it('isolates returned clones and DAG shared plain objects inside effect values', () => {
+    const generalDataDir = path.join(tmpDir, 'CloneIsolationData');
+    const store = new TrayStore({ generalDataDir });
+
+    const sharedObj = { weight: 0.75 };
+    const inputItem = makeTrayItem({
+      id: 'dag-item',
+      clips: [
+        makeClip({
+          id: 'c1',
+          kind: 'solid',
+          syntheticSpec: { kind: 'solid', colorHex: '#336699', width: 1280, height: 720 },
+          effects: [
+            {
+              effectName: 'Custom',
+              matchName: 'AE.Custom',
+              properties: [
+                {
+                  paramIndex: 0,
+                  displayName: 'DAG',
+                  kind: 'opaque',
+                  value: { a: sharedObj, b: sharedObj },
+                  keyframes: [{ offsetRatio: 0, relSeconds: 0, value: { ref: sharedObj }, interp: 1 }],
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+
+    const afterUpsert = store.upsertTrayItem('general', null, null, 'default-trays', inputItem);
+    // Both branches of DAG value must be preserved
+    const storedVal = afterUpsert.items[0].clips[0].effects[0].properties[0].value as {
+      a: { weight: number };
+      b: { weight: number };
+    };
+    expect(storedVal).toEqual({ a: { weight: 0.75 }, b: { weight: 0.75 } });
+
+    // Mutate input object and returned object aggressively -> stored disk state must remain isolated
+    inputItem.name = 'Mutated Input';
+    inputItem.clips[0].syntheticSpec!.colorHex = '#000000';
+    sharedObj.weight = 999;
+    afterUpsert.items[0].clips[0].effects[0].properties[0].keyframes![0].relSeconds = 999;
+    afterUpsert.items[0].clips.pop();
+
+    const reloaded = new TrayStore({ generalDataDir }).loadActiveProfile(
+      'general',
+      null,
+      null,
+      'default-trays',
+    );
+    expect(reloaded.items[0].name).toBe('Intro Pack');
+    expect(reloaded.items[0].clips).toHaveLength(1);
+    expect(reloaded.items[0].clips[0].syntheticSpec?.colorHex).toBe('#336699');
+    expect(reloaded.items[0].clips[0].effects[0].properties[0].value).toEqual({
+      a: { weight: 0.75 },
+      b: { weight: 0.75 },
+    });
+    expect(reloaded.items[0].clips[0].effects[0].properties[0].keyframes?.[0].relSeconds).toBe(0);
+
+    // Mutating source after copyFromProfileId does not mutate copy
+    const copied = store.createProfile('general', null, null, 'Copied', {
+      copyFromProfileId: 'default-trays',
+    });
+    store.removeTrayItem('general', null, null, 'default-trays', 'dag-item');
+    expect(store.loadActiveProfile('general', null, null, copied.id).items).toHaveLength(1);
   });
 });
