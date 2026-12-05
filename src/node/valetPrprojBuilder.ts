@@ -13,11 +13,13 @@ const SYNTHETIC_IMPLEMENTATION_ID = '42008e7a-de6f-4270-96de-7e287abb9b4b';
 
 const CLASS_IDS = {
   Project: '62ad66dd-0dcd-42da-a660-6d8fbde94876',
+  ProjectSettings: '50c16708-a1a1-4d2f-98d5-4e283ae28353',
+  VideoSettings: '58474264-30c4-43a2-bba5-dc0812df8a3a',
   RootProjectItem: '1c307a89-9318-47d7-a583-bf2553736543',
   ClipProjectItem: 'cb4e0ed7-aca1-4171-8525-e3658dec06dd',
   MasterClip: 'fb11c33a-b0a9-4465-aa94-b6d5db2628cf',
   VideoClip: '9308dbef-2440-4acb-9ab2-953b9a4e82ec',
-  ClipLoggingInfo: '77ab7fdd-dcdf-465d-9906-7a330ca1ec17',
+  ClipLoggingInfo: '77ab7fdd-dcdf-465d-9906-7a330ca1e738',
   ClipChannelGroupVectorSerializer: 'a3127a8c-95d4-456e-a7f5-171b3f922426',
   VideoMediaSource: 'e64ddf74-8fac-4682-8aa8-0e0ca2248949',
   Media: '7a5c103e-f3ac-4391-b6b4-7cc3d2f9a7ff',
@@ -159,14 +161,25 @@ function deterministicUuid(seed: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${b6}${hex.slice(14, 16)}-${b8}${hex.slice(18, 20)}-${hex.slice(20, 32)}`;
 }
 
-function buildColorMatteImporterPrefsBase64(rgb: { r: number; g: number; b: number }): string {
+function buildColorMatteImporterPrefs(rgb: { r: number; g: number; b: number }): {
+  base64: string;
+  binaryHash: string;
+} {
+  const crypto = getNodeModule('crypto');
   const NodeBuffer = getNodeBuffer();
   const buf = NodeBuffer.alloc(8);
-  // Premiere prColor stores 8-bpc channels as little-endian 0xAARRGGBB ([B, G, R, A])
-  const argb32 = ((0xff << 24) | (clampByte(rgb.r) << 16) | (clampByte(rgb.g) << 8) | clampByte(rgb.b)) >>> 0;
-  buf.writeUInt32LE(argb32, 0);
-  buf.writeUInt32LE(0, 4);
-  return buf.toString('base64');
+  // Adobe ImporterColorMatte::imGetPrefs8: LE Windows COLORREF ([R, G, B, 0xff]) + uint32LE version 1
+  const colorRef =
+    (clampByte(rgb.r) | (clampByte(rgb.g) << 8) | (clampByte(rgb.b) << 16) | (0xff << 24)) >>> 0;
+  buf.writeUInt32LE(colorRef, 0);
+  buf.writeUInt32LE(1, 4);
+
+  const hex = crypto.createHash('sha256').update(buf).digest('hex');
+  const binaryHash = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-000000000014`;
+  return {
+    base64: buf.toString('base64'),
+    binaryHash,
+  };
 }
 
 /**
@@ -191,26 +204,29 @@ export function buildSyntheticMediaPrprojXml(spec: SyntheticMediaPrprojSpec): st
 
   let importerPrefsXml = '';
   if (norm.kind === 'solid') {
-    const prefsBase64 = buildColorMatteImporterPrefsBase64(norm.rgb);
-    const binaryHash = deterministicUuid(`${seedBase}:prefs:${prefsBase64}`);
-    importerPrefsXml = `\n    <ImporterPrefs Encoding="base64" BinaryHash="${binaryHash}">${prefsBase64}</ImporterPrefs>`;
+    const prefs = buildColorMatteImporterPrefs(norm.rgb);
+    importerPrefsXml = `\n    <ImporterPrefs Encoding="base64" BinaryHash="${prefs.binaryHash}">${prefs.base64}</ImporterPrefs>`;
   }
 
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<PremiereData Version="3">',
+    '  <Project ObjectRef="1"/>',
     `  <Project ObjectID="1" ClassID="${CLASS_IDS.Project}" Version="38">`,
     '    <Node Version="1"/>',
     `    <RootProjectItem ObjectURef="${rootUid}"/>`,
-    '    <NextObjectID>7</NextObjectID>',
-    '    <ProjectSettings Version="1">',
-    '      <VideoSettings Version="1">',
-    `        <FrameRect>0,0,${norm.width},${norm.height}</FrameRect>`,
-    `        <FrameRate>${norm.frameRateTicks}</FrameRate>`,
-    `        <PixelAspectRatio>${norm.par.num},${norm.par.den}</PixelAspectRatio>`,
-    '      </VideoSettings>',
-    '    </ProjectSettings>',
+    '    <ProjectSettings ObjectRef="7"/>',
+    '    <NextID>100</NextID>',
     '  </Project>',
+    `  <ProjectSettings ObjectID="7" ClassID="${CLASS_IDS.ProjectSettings}" Version="1">`,
+    '    <VideoSettings ObjectRef="8"/>',
+    '  </ProjectSettings>',
+    `  <VideoSettings ObjectID="8" ClassID="${CLASS_IDS.VideoSettings}" Version="9">`,
+    `    <FrameRate>${norm.frameRateTicks}</FrameRate>`,
+    `    <FrameSize>0,0,${norm.width},${norm.height}</FrameSize>`,
+    `    <PixelAspectRatio>${norm.par.num},${norm.par.den}</PixelAspectRatio>`,
+    '    <MaximumBitDepth>false</MaximumBitDepth>',
+    '  </VideoSettings>',
     `  <RootProjectItem ObjectUID="${rootUid}" ClassID="${CLASS_IDS.RootProjectItem}" Version="1">`,
     '    <ProjectItemContainer Version="1">',
     '      <Items Version="1">',
@@ -232,18 +248,17 @@ export function buildSyntheticMediaPrprojXml(spec: SyntheticMediaPrprojSpec): st
     '      <Clip Index="0" ObjectRef="2"/>',
     '    </Clips>',
     '    <LoggingInfo ObjectRef="3"/>',
-    `    <ClipChannelGroupVectorSerializer ObjectRef="4"/>${masterClipFlags}`,
+    `    <AudioClipChannelGroups ObjectRef="4"/>${masterClipFlags}`,
     '  </MasterClip>',
     `  <VideoClip ObjectID="2" ClassID="${CLASS_IDS.VideoClip}" Version="11">`,
     '    <ScaleToFrameSize>false</ScaleToFrameSize>',
     '    <Clip Version="14">',
     '      <InUse>false</InUse>',
     '      <Source ObjectRef="5"/>',
-    `      <FrameRate>${norm.frameRateTicks}</FrameRate>`,
     `      <ClipID>${clipGuid}</ClipID>`,
     '    </Clip>',
     '  </VideoClip>',
-    `  <ClipLoggingInfo ObjectID="3" ClassID="${CLASS_IDS.ClipLoggingInfo}" Version="1">`,
+    `  <ClipLoggingInfo ObjectID="3" ClassID="${CLASS_IDS.ClipLoggingInfo}" Version="8">`,
     `    <ClipName>${escapedName}</ClipName>`,
     '  </ClipLoggingInfo>',
     `  <ClipChannelGroupVectorSerializer ObjectID="4" ClassID="${CLASS_IDS.ClipChannelGroupVectorSerializer}" Version="1">`,
@@ -262,6 +277,7 @@ export function buildSyntheticMediaPrprojXml(spec: SyntheticMediaPrprojSpec): st
     '    <Node Version="1"/>',
     `    <Title>${escapedName}</Title>`,
     `    <FilePath>${filePathId}</FilePath>`,
+    `    <ActualMediaFilePath>${filePathId}</ActualMediaFilePath>`,
     `    <ImplementationID>${SYNTHETIC_IMPLEMENTATION_ID}</ImplementationID>`,
     '    <VideoStream ObjectRef="6"/>',
     `    <Infinite>true</Infinite>${importerPrefsXml}`,
@@ -269,7 +285,9 @@ export function buildSyntheticMediaPrprojXml(spec: SyntheticMediaPrprojSpec): st
     `  <VideoStream ObjectID="6" ClassID="${CLASS_IDS.VideoStream}" Version="19">`,
     `    <FrameRate>${norm.frameRateTicks}</FrameRate>`,
     `    <FrameRect>0,0,${norm.width},${norm.height}</FrameRect>`,
-    `    <PixelAspectRatio>${norm.par.num},${norm.par.den}</PixelAspectRatio>`,
+    '    <IsStill>true</IsStill>',
+    `    <OriginalPAR>${norm.par.num},${norm.par.den}</OriginalPAR>`,
+    '    <IsPAROverridden>false</IsPAROverridden>',
     '  </VideoStream>',
     '</PremiereData>',
   ].join('\n');
