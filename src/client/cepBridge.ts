@@ -53,6 +53,9 @@ export function isRunningInCep(): boolean {
 }
 
 export function filePathToUrl(filePath: string): string {
+  if (/^(?:data:|blob:|file:|https?:)/i.test(filePath)) {
+    return filePath;
+  }
   const normalized = filePath.replace(/\\/g, '/');
   if (/^[A-Za-z]:\//.test(normalized)) {
     return encodeURI(`file:///${normalized}`).replace(/#/g, '%23');
