@@ -10,6 +10,13 @@ import {
   getSequenceSnapshotInfoAction,
   resolveValetVideoTrack,
 } from '../src/jsx/valetToolsHost';
+import {
+  buildTrayCaptureFromSequence,
+  captureTraySelectionAction,
+  exportTrayPayloadToFileAction,
+  insertTraySelectionAction,
+  planTrayTrackPlacementEs3,
+} from '../src/jsx/traysHost';
 
 const TICKS_PER_SEC = 254016000000;
 const TICKS_PER_FRAME_30 = Math.round(TICKS_PER_SEC / 30);
@@ -1661,10 +1668,1261 @@ describe('valetToolsHost Premiere host actions (mocked ExtendScript globals)', (
     expect(Number(sa2.start.ticks)).toBe(3 * TICKS_PER_FRAME_30);
   });
 
-  it('registers ./valetToolsHost inside built dist/jsx/albert-ppro.jsx', () => {
+  it('registers ./valetToolsHost and ./traysHost inside built dist/jsx/albert-ppro.jsx', () => {
     const jsxPath = path.resolve('dist/jsx/albert-ppro.jsx');
     expect(fs.existsSync(jsxPath)).toBe(true);
     const code = fs.readFileSync(jsxPath, 'utf8');
     expect(code).toContain('"./valetToolsHost"');
+    expect(code).toContain('"./traysHost"');
+  });
+});
+
+describe('traysHost pure helpers and Premiere host actions', () => {
+  it('buildTrayCaptureFromSequence throws structured NO_SEQUENCE and NO_SELECTION errors', () => {
+    expect(() => buildTrayCaptureFromSequence(null)).toThrow(/NO_SEQUENCE/);
+
+    const emptySeq = {
+      sequenceID: 'seq-empty',
+      getSelection: () => [],
+      videoTracks: withNumTracks([]),
+      audioTracks: withNumTracks([]),
+    };
+    expect(() => buildTrayCaptureFromSequence(emptySeq)).toThrow(/NO_SELECTION/);
+  });
+
+  it('buildTrayCaptureFromSequence deduplicates selection, groups linked A/V wrappers, classifies kinds, and captures effects', () => {
+    const glowBrightness = makeProp(2.5);
+    const blurAmt = makeProp(14);
+    const motionScale = makeProp(125);
+    const volLevel = makeProp(-6);
+
+    const vMain: any = {
+      nodeId: 'clip-v1',
+      name: 'Interview.mp4',
+      mediaType: 'Video',
+      start: makeMockTime(5),
+      end: makeMockTime(9),
+      inPoint: makeMockTime(1),
+      outPoint: makeMockTime(5),
+      disabled: false,
+      projectItem: {
+        name: 'Interview.mp4',
+        getMediaPath: () => 'D:\\Media\\Interview.mp4',
+      },
+      components: withNumItems([
+        {
+          matchName: 'AE.ADBE Motion',
+          displayName: 'Motion',
+          properties: withNumItems([makeProp([0.5, 0.5]), motionScale]),
+        },
+        {
+          matchName: 'AE.S_Glow',
+          displayName: 'S_Glow',
+          properties: withNumItems([Object.assign(glowBrightness, { displayName: 'Brightness' })]),
+        },
+      ]),
+    };
+
+    const aMain: any = {
+      nodeId: 'clip-a1',
+      name: 'Interview.mp4',
+      mediaType: 'Audio',
+      start: makeMockTime(5),
+      end: makeMockTime(9),
+      inPoint: makeMockTime(1),
+      outPoint: makeMockTime(5),
+      projectItem: {
+        name: 'Interview.mp4',
+        getMediaPath: () => 'D:\\Media\\Interview.mp4',
+      },
+      components: withNumItems([
+        {
+          matchName: 'ADBE Volume',
+          displayName: 'Volume',
+          properties: withNumItems([Object.assign(volLevel, { displayName: 'Level' })]),
+        },
+      ]),
+    };
+
+    // Extra audio clip in the same link group (must not duplicate (linkGroupId, isAudio))
+    const aExtraLinked: any = {
+      nodeId: 'clip-a1-ch2',
+      name: 'Interview.mp4',
+      mediaType: 'Audio',
+      start: makeMockTime(5),
+      end: makeMockTime(9),
+      inPoint: makeMockTime(1),
+      outPoint: makeMockTime(5),
+      projectItem: {
+        name: 'Interview.mp4',
+        getMediaPath: () => 'D:\\Media\\Interview.mp4',
+      },
+      components: withNumItems([]),
+    };
+
+    // Return fresh wrapper objects from getLinkedItems()
+    const wrapClip = (c: any) => ({
+      nodeId: c.nodeId,
+      mediaType: c.mediaType,
+      start: c.start,
+      end: c.end,
+    });
+    vMain.getLinkedItems = () => [wrapClip(vMain), wrapClip(aMain), wrapClip(aExtraLinked)];
+    aMain.getLinkedItems = () => [wrapClip(vMain), wrapClip(aMain), wrapClip(aExtraLinked)];
+    aExtraLinked.getLinkedItems = () => [wrapClip(vMain), wrapClip(aMain), wrapClip(aExtraLinked)];
+
+    const adjClip: any = {
+      nodeId: 'clip-adj',
+      name: 'Adjustment Layer',
+      mediaType: 'Video',
+      isAdjustmentLayer: true,
+      start: makeMockTime(6),
+      end: makeMockTime(10),
+      inPoint: makeMockTime(0),
+      outPoint: makeMockTime(4),
+      projectItem: {
+        name: 'Adjustment Layer',
+        getMediaPath: () => '1112293707',
+      },
+      components: withNumItems([
+        {
+          matchName: 'AE.ADBE Gaussian Blur 2',
+          displayName: 'Gaussian Blur',
+          properties: withNumItems([Object.assign(blurAmt, { displayName: 'Blurriness' })]),
+        },
+      ]),
+    };
+
+    const mogrtClip: any = {
+      nodeId: 'clip-mgt',
+      name: 'LowerThird',
+      mediaType: 'Video',
+      start: makeMockTime(7),
+      end: makeMockTime(11),
+      inPoint: makeMockTime(0),
+      outPoint: makeMockTime(4),
+      getMGTComponent: () => ({ properties: withNumItems([]) }),
+      projectItem: {
+        name: 'LowerThird.mogrt',
+        getMediaPath: () => 'D:\\Mogrts\\LowerThird.mogrt',
+      },
+      components: withNumItems([]),
+    };
+
+    const solidClip: any = {
+      nodeId: 'clip-solid',
+      name: 'Blue Matte',
+      mediaType: 'Video',
+      colorHex: '#3D8BFF',
+      start: makeMockTime(8),
+      end: makeMockTime(10),
+      inPoint: makeMockTime(0),
+      outPoint: makeMockTime(2),
+      projectItem: {
+        name: 'Blue Matte',
+        getMediaPath: () => '1129270354',
+      },
+      components: withNumItems([]),
+    };
+
+    const stillClip: any = {
+      nodeId: 'clip-still',
+      name: 'Logo.png',
+      mediaType: 'Video',
+      start: makeMockTime(5),
+      end: makeMockTime(7),
+      inPoint: makeMockTime(0),
+      outPoint: makeMockTime(2),
+      projectItem: {
+        name: 'Logo.png',
+        getMediaPath: () => 'D:\\Graphics\\Logo.png',
+      },
+      components: withNumItems([]),
+    };
+
+    const nestedClip: any = {
+      nodeId: 'clip-nest',
+      name: 'Intro Comp',
+      mediaType: 'Video',
+      start: makeMockTime(9),
+      end: makeMockTime(11),
+      inPoint: makeMockTime(0),
+      outPoint: makeMockTime(2),
+      projectItem: {
+        name: 'Intro Comp',
+        isSequence: () => true,
+        getMediaPath: () => '',
+      },
+      components: withNumItems([]),
+    };
+
+    // Duplicate selection wrapper sharing nodeId 'clip-v1'
+    const dupVMainWrapper = wrapClip(vMain);
+
+    const seq = {
+      sequenceID: 'seq-cap',
+      name: 'Edit 01',
+      frameSizeHorizontal: 1920,
+      frameSizeVertical: 1080,
+      timebase: String(TICKS_PER_FRAME_30),
+      getSettings: () => ({
+        videoFrameWidth: 1920,
+        videoFrameHeight: 1080,
+        videoFrameRate: { ticks: String(TICKS_PER_FRAME_30) },
+      }),
+      getSelection: () => [
+        vMain,
+        dupVMainWrapper,
+        aMain,
+        aExtraLinked,
+        adjClip,
+        mogrtClip,
+        solidClip,
+        stillClip,
+        nestedClip,
+      ],
+      videoTracks: withNumTracks([
+        { clips: withNumItems([vMain]) }, // V1 (index 0)
+        { clips: withNumItems([adjClip, solidClip]) }, // V2 (index 1)
+        { clips: withNumItems([mogrtClip, stillClip, nestedClip]) }, // V3 (index 2)
+      ]),
+      audioTracks: withNumTracks([
+        { clips: withNumItems([]) }, // A1 (index 0)
+        { clips: withNumItems([aMain, aExtraLinked]) }, // A2 (index 1)
+      ]),
+    };
+
+    const capture = buildTrayCaptureFromSequence(seq, null, { name: 'Hero Stack' });
+    expect(capture.name).toBe('Hero Stack');
+    expect(capture.savedStartTicks).toBe(String(5 * TICKS_PER_SEC));
+    expect(capture.totalDurationTicks).toBe(String(6 * TICKS_PER_SEC)); // 5s..11s
+    expect(capture.videoClipCount).toBe(6);
+    expect(capture.audioClipCount).toBe(1); // aExtraLinked dropped due to same (linkGroupId, isAudio)
+    expect(capture.clips).toHaveLength(7);
+
+    const byId = Object.fromEntries(capture.clips.map((c: any) => [c.id, c]));
+    expect(byId['clip-v1'].kind).toBe('video');
+    expect(byId['clip-v1'].isAudio).toBe(false);
+    expect(byId['clip-v1'].startOffsetTicks).toBe('0');
+    expect(byId['clip-v1'].durationTicks).toBe(String(4 * TICKS_PER_SEC));
+    expect(byId['clip-v1'].inPointTicks).toBe(String(1 * TICKS_PER_SEC));
+    expect(byId['clip-v1'].outPointTicks).toBe(String(5 * TICKS_PER_SEC));
+    expect(byId['clip-v1'].videoTrackOffset).toBe(0);
+    expect(byId['clip-v1'].linkGroupId).toBe('link-1');
+    expect(byId['clip-v1'].mediaPath).toBe('D:\\Media\\Interview.mp4');
+    expect(byId['clip-v1'].enabled).toBe(true);
+    expect(byId['clip-v1'].effects).toHaveLength(2);
+    expect(byId['clip-v1'].effects[1].effectName).toBe('S_Glow');
+    expect(byId['clip-v1'].effects[1].matchName).toBe('AE.S_Glow');
+    expect(byId['clip-v1'].effects[1].properties[0].value).toBe(2.5);
+
+    expect(byId['clip-a1'].kind).toBe('audio');
+    expect(byId['clip-a1'].isAudio).toBe(true);
+    expect(byId['clip-a1'].linkGroupId).toBe('link-1');
+    expect(byId['clip-a1'].audioTrackOffset).toBe(0); // min audio track was 1 -> 1-1 = 0
+    expect(byId['clip-a1'].effects[0].effectName).toBe('Volume');
+    expect(byId['clip-a1'].effects[0].isAudio).toBe(true);
+
+    expect(byId['clip-adj'].kind).toBe('adjustment');
+    expect(byId['clip-adj'].videoTrackOffset).toBe(1);
+    expect(byId['clip-adj'].startOffsetTicks).toBe(String(1 * TICKS_PER_SEC));
+    expect(byId['clip-adj'].syntheticSpec).toEqual({
+      kind: 'adjustment',
+      width: 1920,
+      height: 1080,
+    });
+    expect(byId['clip-adj'].effects[0].effectName).toBe('Gaussian Blur');
+
+    expect(byId['clip-mgt'].kind).toBe('mogrt');
+    expect(byId['clip-mgt'].mogrtPath).toBe('D:\\Mogrts\\LowerThird.mogrt');
+    expect(byId['clip-mgt'].videoTrackOffset).toBe(2);
+
+    expect(byId['clip-solid'].kind).toBe('solid');
+    expect(byId['clip-solid'].syntheticSpec).toEqual({
+      kind: 'solid',
+      colorHex: '#3D8BFF',
+      width: 1920,
+      height: 1080,
+    });
+
+    expect(byId['clip-still'].kind).toBe('still');
+    expect(byId['clip-still'].mediaPath).toBe('D:\\Graphics\\Logo.png');
+
+    expect(byId['clip-nest'].kind).toBe('nested');
+  });
+
+  it('planTrayTrackPlacementEs3 mirrors stack-up vs overwrite, relative offsets, and extra tracks', () => {
+    const stackRes = planTrayTrackPlacementEs3({
+      clips: [
+        { id: 'v1', isAudio: false, startOffsetSec: 0, durationSec: 3, videoTrackOffset: 0, audioTrackOffset: 0 },
+        { id: 'v2', isAudio: false, startOffsetSec: 1, durationSec: 2, videoTrackOffset: 2, audioTrackOffset: 0 },
+        { id: 'a1', isAudio: true, startOffsetSec: 0, durationSec: 3, videoTrackOffset: 0, audioTrackOffset: 0 },
+      ],
+      anchorTimeSec: 5,
+      baseVideoTrack: 0,
+      baseAudioTrack: 0,
+      collisionMode: 'stack-up',
+      existingVideoTracks: [
+        [{ start: 4, end: 7 }], // V1 busy -> forces videoShift >= 1
+        [{ start: 0, end: 2 }], // V2 free at [5,8], V4 (1+2=3) free
+      ],
+      existingAudioTracks: [
+        [{ start: 5, end: 9 }], // A1 busy -> forces audioShift = 1
+      ],
+    });
+
+    expect(stackRes).toEqual({
+      videoShift: 1,
+      audioShift: 1,
+      resolvedVideoTracks: { v1: 1, v2: 3 },
+      resolvedAudioTracks: { a1: 1 },
+      neededExtraVideoTracks: 2,
+      neededExtraAudioTracks: 1,
+    });
+
+    const overwriteRes = planTrayTrackPlacementEs3({
+      clips: [
+        { id: 'v1', isAudio: false, startOffsetSec: 0, durationSec: 3, videoTrackOffset: 0, audioTrackOffset: 0 },
+        { id: 'v2', isAudio: false, startOffsetSec: 0, durationSec: 3, videoTrackOffset: 1, audioTrackOffset: 0 },
+      ],
+      anchorTimeSec: 5,
+      baseVideoTrack: 0,
+      baseAudioTrack: 0,
+      collisionMode: 'overwrite',
+      existingVideoTracks: [[{ start: 0, end: 10 }]],
+      existingAudioTracks: [],
+    });
+    expect(overwriteRes).toEqual({
+      videoShift: 0,
+      audioShift: 0,
+      resolvedVideoTracks: { v1: 0, v2: 1 },
+      resolvedAudioTracks: {},
+      neededExtraVideoTracks: 1,
+      neededExtraAudioTracks: 0,
+    });
+
+    // Empty and zero-duration clips
+    expect(
+      planTrayTrackPlacementEs3({
+        clips: [{ id: 'z1', isAudio: false, startOffsetSec: 0, durationSec: 0, videoTrackOffset: 0, audioTrackOffset: 0 }],
+        anchorTimeSec: 0,
+        baseVideoTrack: 0,
+        baseAudioTrack: 0,
+        collisionMode: 'stack-up',
+        existingVideoTracks: [[{ start: 0, end: 10 }]],
+        existingAudioTracks: [],
+      }),
+    ).toEqual({
+      videoShift: 0,
+      audioShift: 0,
+      resolvedVideoTracks: { z1: 0 },
+      resolvedAudioTracks: {},
+      neededExtraVideoTracks: 0,
+      neededExtraAudioTracks: 0,
+    });
+  });
+
+  it('captureTraySelectionAction and exportTrayPayloadToFileAction return inline or write UTF-8 file with safe close()', () => {
+    const alertSpy = vi.fn();
+    (globalThis as Record<string, unknown>).alert = alertSpy;
+    try {
+      installMockGlobals({ app: { project: { activeSequence: null } } });
+      const errRes = captureTraySelectionAction();
+      expect(errRes).toMatchObject({ ok: false, code: 'NO_SEQUENCE' });
+      expect(alertSpy).not.toHaveBeenCalled();
+
+      expect(exportTrayPayloadToFileAction({})).toMatchObject({
+        ok: false,
+        code: 'MISSING_OUTPUT_PATH',
+      });
+
+      const clip = {
+        nodeId: 'cap-1',
+        name: 'Broll.mp4',
+        mediaType: 'Video',
+        start: makeMockTime(2),
+        end: makeMockTime(5),
+        inPoint: makeMockTime(0),
+        outPoint: makeMockTime(3),
+        projectItem: { name: 'Broll.mp4', getMediaPath: () => 'D:\\Media\\Broll.mp4' },
+        components: withNumItems([]),
+      };
+      const seq = {
+        sequenceID: 'seq-exp',
+        getSelection: () => [clip],
+        videoTracks: withNumTracks([{ clips: withNumItems([clip]) }]),
+        audioTracks: withNumTracks([]),
+      };
+
+      const writtenFiles = new Map<string, string>();
+      const closeCalls: string[] = [];
+      let failNextWrite = false;
+
+      installMockGlobals({
+        app: { project: { activeSequence: seq } },
+        File: function (p: string) {
+          let buf = '';
+          return {
+            get exists() {
+              return writtenFiles.has(p);
+            },
+            parent: { exists: true, create: () => true },
+            encoding: '',
+            open: () => true,
+            write: (txt: string) => {
+              if (failNextWrite) throw new Error('disk full');
+              buf += txt;
+              writtenFiles.set(p, buf);
+              return true;
+            },
+            read: () => writtenFiles.get(p) || '',
+            close: () => {
+              closeCalls.push(p);
+            },
+          };
+        },
+      });
+
+      // Inline capture
+      const inlineRes = captureTraySelectionAction({ name: 'Inline Tray' });
+      expect(inlineRes.ok).toBe(true);
+      expect((inlineRes.capture as any).name).toBe('Inline Tray');
+      expect((inlineRes.capture as any).clips).toHaveLength(1);
+
+      // File export via exportTrayPayloadToFileAction
+      const outPath = 'D:\\Temp\\tray-payload.json';
+      const expRes = exportTrayPayloadToFileAction({ outputFilePath: outPath, name: 'File Tray' });
+      expect(expRes).toEqual({
+        ok: true,
+        outputFilePath: outPath,
+        clipCount: 1,
+        videoClipCount: 1,
+        audioClipCount: 0,
+        totalDurationTicks: String(3 * TICKS_PER_SEC),
+        savedStartTicks: String(2 * TICKS_PER_SEC),
+      });
+      expect(JSON.parse(writtenFiles.get(outPath)!).name).toBe('File Tray');
+      expect(closeCalls).toContain(outPath);
+
+      // Write failure still calls close() and returns structured error
+      failNextWrite = true;
+      closeCalls.length = 0;
+      const failRes = exportTrayPayloadToFileAction({ outputFilePath: 'D:\\Temp\\fail.json' });
+      expect(failRes.ok).toBe(false);
+      expect(failRes.code).toBe('FILE_WRITE_FAILED');
+      expect(closeCalls).toContain('D:\\Temp\\fail.json');
+    } finally {
+      delete (globalThis as Record<string, unknown>).alert;
+    }
+  });
+
+  it('insertTraySelectionAction inserts with stack-up collision avoidance, ProjectItem path reuse, Trays/<Profile> bin import, MOGRT importMGT, trim-to-selection, effects apply, and file cleanup control', () => {
+    function createBinObj(name: string) {
+      const ch = withNumItems<any>([]);
+      return {
+        name,
+        type: 2,
+        children: ch,
+        createBin: (sub: string) => {
+          const b = createBinObj(sub);
+          ch.push(b);
+          return b;
+        },
+      };
+    }
+
+    const rootItem = createBinObj('Root');
+    const existingBin = rootItem.createBin('Footage');
+    const existingInOutCalls: Array<{ fn: string; time: unknown; mediaType: unknown }> = [];
+    const existingMediaItem = {
+      name: 'ExistingClip.mp4',
+      type: 1,
+      getMediaPath: () => 'D:\\Media\\ExistingClip.mp4',
+      setInPoint: (t: unknown, mt: unknown) => {
+        existingInOutCalls.push({ fn: 'in', time: t, mediaType: mt });
+      },
+      setOutPoint: (t: unknown, mt: unknown) => {
+        existingInOutCalls.push({ fn: 'out', time: t, mediaType: mt });
+      },
+    };
+    existingBin.children.push(existingMediaItem);
+
+    const occupiedBgClip = {
+      nodeId: 'bg-v1',
+      name: 'Background.mp4',
+      mediaType: 'Video',
+      start: makeMockTime(10),
+      end: makeMockTime(14),
+    };
+
+    // Selected clip spanning [10, 12) (2s span) to test trim-to-selection!
+    const selSpanClip = {
+      nodeId: 'sel-span',
+      name: 'Guide',
+      mediaType: 'Video',
+      start: makeMockTime(10),
+      end: makeMockTime(12),
+    };
+
+    const v0Clips = withNumItems<any>([occupiedBgClip]);
+    const v1Clips = withNumItems<any>([selSpanClip]);
+    const a0Clips = withNumItems<any>([]);
+
+    let nextPlacedId = 1;
+    function makeTrackObj(clipsArr: any[]) {
+      return {
+        clips: clipsArr,
+        overwriteClip: (item: any, startTicks: string) => {
+          const id = `placed-${nextPlacedId++}`;
+          const newClip: any = {
+            nodeId: id,
+            name: item.name,
+            start: { ticks: startTicks, seconds: Number(startTicks) / TICKS_PER_SEC },
+            end: { ticks: startTicks, seconds: Number(startTicks) / TICKS_PER_SEC },
+            components: withNumItems<any>([]),
+          };
+          clipsArr.push(newClip);
+          // Return a distinct wrapper to verify wrapper-safe lookup!
+          return { nodeId: id, start: newClip.start };
+        },
+      };
+    }
+
+    const videoTracks = withNumTracks<any>([makeTrackObj(v0Clips), makeTrackObj(v1Clips)]);
+    const audioTracks = withNumTracks<any>([makeTrackObj(a0Clips)]);
+    const importedMogrts: Array<{ path: string; startTicks: string; vTrack: number; aTrack: number }> = [];
+    const importedFileCalls: Array<{ paths: string[]; binName: string }> = [];
+    let addTracksCalls = 0;
+
+    const blurProp = makeProp(0);
+    const glowProp = makeProp(0);
+    const qeSeq: any = {
+      addTracks: (v: number, _vi: number, a: number) => {
+        addTracksCalls++;
+        for (let i = 0; i < v; i++) videoTracks.push(makeTrackObj(withNumItems<any>([])));
+        for (let i = 0; i < a; i++) audioTracks.push(makeTrackObj(withNumItems<any>([])));
+      },
+      removeAudioTrack: () => {
+        if (audioTracks.length > 1) audioTracks.pop();
+      },
+      getVideoTrackAt: (vIdx: number) => {
+        const tr = videoTracks[vIdx];
+        if (!tr) return null;
+        return {
+          numItems: tr.clips.length,
+          getItemAt: (cIdx: number) => {
+            const dc = tr.clips[cIdx];
+            return dc
+              ? {
+                  name: dc.name,
+                  start: dc.start,
+                  addVideoEffect: (fx: { name: string; matchName: string }) => {
+                    dc.components.push({
+                      displayName: fx.name,
+                      matchName: fx.matchName,
+                      properties: withNumItems([
+                        fx.matchName === 'AE.S_Glow'
+                          ? Object.assign(glowProp, { displayName: 'Brightness' })
+                          : Object.assign(blurProp, { displayName: 'Blurriness' }),
+                      ]),
+                    });
+                  },
+                }
+              : null;
+          },
+        };
+      },
+      getAudioTrackAt: () => null,
+    };
+
+    const seq: any = {
+      sequenceID: 'seq-ins',
+      frameSizeHorizontal: 1920,
+      frameSizeVertical: 1080,
+      timebase: String(TICKS_PER_FRAME_30),
+      getSettings: () => ({
+        videoFrameWidth: 1920,
+        videoFrameHeight: 1080,
+        videoFrameRate: { ticks: String(TICKS_PER_FRAME_30) },
+      }),
+      getPlayerPosition: () => makeMockTime(10),
+      getSelection: () => [selSpanClip],
+      setSelection: () => {},
+      videoTracks,
+      audioTracks,
+      importMGT: (mPath: string, sTicks: string, vIdx: number, aIdx: number) => {
+        importedMogrts.push({ path: mPath, startTicks: sTicks, vTrack: vIdx, aTrack: aIdx });
+        const mClip: any = {
+          nodeId: `mgt-${nextPlacedId++}`,
+          name: path.basename(mPath),
+          start: { ticks: sTicks, seconds: Number(sTicks) / TICKS_PER_SEC },
+          end: makeMockTime(Number(sTicks) / TICKS_PER_SEC + 5),
+          components: withNumItems<any>([]),
+        };
+        videoTracks[vIdx].clips.push(mClip);
+        return mClip;
+      },
+    };
+
+    const trayPayload = {
+      id: 'tray-1',
+      name: 'Callout Bundle',
+      folder: '',
+      host: 'PPRO',
+      savedStartTicks: '0',
+      totalDurationTicks: String(4 * TICKS_PER_SEC),
+      videoClipCount: 4,
+      audioClipCount: 0,
+      defaultInsertOptions: {
+        action: 'insert',
+        alignAt: 'playhead',
+        durationMode: 'saved',
+        trackPlacement: 'relative',
+        collisionMode: 'stack-up',
+      },
+      clips: [
+        {
+          id: 'c-existing',
+          clipName: 'ExistingClip.mp4',
+          kind: 'video',
+          isAudio: false,
+          startOffsetTicks: '0',
+          durationTicks: String(4 * TICKS_PER_SEC),
+          inPointTicks: String(1 * TICKS_PER_SEC),
+          outPointTicks: String(5 * TICKS_PER_SEC),
+          videoTrackOffset: 0,
+          audioTrackOffset: 0,
+          mediaPath: 'D:\\Media\\ExistingClip.mp4',
+          effects: [
+            {
+              effectName: 'S_Glow',
+              matchName: 'AE.S_Glow',
+              isAudio: false,
+              properties: [{ paramIndex: 0, displayName: 'Brightness', kind: 'number', value: 3.2 }],
+            },
+          ],
+        },
+        {
+          id: 'c-new-media',
+          clipName: 'NewBroll.mp4',
+          kind: 'video',
+          isAudio: false,
+          startOffsetTicks: String(1 * TICKS_PER_SEC),
+          durationTicks: String(3 * TICKS_PER_SEC),
+          inPointTicks: '0',
+          outPointTicks: String(3 * TICKS_PER_SEC),
+          videoTrackOffset: 1,
+          audioTrackOffset: 0,
+          mediaPath: 'D:\\Media\\NewBroll.mp4',
+          effects: [],
+        },
+        {
+          id: 'c-adj',
+          clipName: 'Adjustment Layer',
+          kind: 'adjustment',
+          isAudio: false,
+          startOffsetTicks: '0',
+          durationTicks: String(4 * TICKS_PER_SEC),
+          inPointTicks: '0',
+          outPointTicks: String(4 * TICKS_PER_SEC),
+          videoTrackOffset: 2,
+          audioTrackOffset: 0,
+          syntheticSpec: { kind: 'adjustment', width: 1920, height: 1080 },
+          effects: [
+            {
+              effectName: 'Gaussian Blur',
+              matchName: 'AE.ADBE Gaussian Blur 2',
+              isAudio: false,
+              properties: [{ paramIndex: 0, displayName: 'Blurriness', kind: 'number', value: 22 }],
+            },
+          ],
+        },
+        {
+          id: 'c-mgt',
+          clipName: 'Title.mogrt',
+          kind: 'mogrt',
+          isAudio: false,
+          startOffsetTicks: '0',
+          durationTicks: String(4 * TICKS_PER_SEC),
+          inPointTicks: '0',
+          outPointTicks: String(4 * TICKS_PER_SEC),
+          videoTrackOffset: 3,
+          audioTrackOffset: 0,
+          mogrtPath: 'D:\\Mogrts\\Title.mogrt',
+          effects: [],
+        },
+      ],
+    };
+
+    const tempFiles = new Map<string, string>([
+      ['D:\\Temp\\keep-tray.json', JSON.stringify(trayPayload)],
+      ['D:\\Temp\\del-tray.json', JSON.stringify(trayPayload)],
+    ]);
+
+    installMockGlobals({
+      app: {
+        enableQE: () => {},
+        project: {
+          rootItem,
+          activeSequence: seq,
+          importFiles: (paths: string[], _sup: boolean, bin: any) => {
+            importedFileCalls.push({ paths, binName: bin.name });
+            for (const p of paths) {
+              if (/\.prproj$/i.test(p)) {
+                const subBin = createBinObj(path.basename(p));
+                subBin.children.push({
+                  name: 'Albert Adjustment 1920x1080',
+                  type: 1,
+                  getMediaPath: () => '1112293707',
+                  setInPoint: () => {},
+                  setOutPoint: () => {},
+                });
+                bin.children.push(subBin);
+              } else {
+                bin.children.push({
+                  name: path.basename(p),
+                  type: 1,
+                  getMediaPath: () => p,
+                  setInPoint: () => {},
+                  setOutPoint: () => {},
+                });
+              }
+            }
+            return true;
+          },
+        },
+      },
+      qe: {
+        project: {
+          getActiveSequence: () => qeSeq,
+          getVideoEffectByName: (n: string, byMatch?: boolean) => {
+            if (n === 'AE.S_Glow' || (!byMatch && n === 'S_Glow')) {
+              return { name: 'S_Glow', matchName: 'AE.S_Glow' };
+            }
+            if (n === 'AE.ADBE Gaussian Blur 2' || (!byMatch && n === 'Gaussian Blur')) {
+              return { name: 'Gaussian Blur', matchName: 'AE.ADBE Gaussian Blur 2' };
+            }
+            return null;
+          },
+          getVideoEffectList: (byMatch?: boolean) =>
+            byMatch ? ['AE.S_Glow', 'AE.ADBE Gaussian Blur 2'] : ['S_Glow', 'Gaussian Blur'],
+        },
+      },
+      File: function (p: string) {
+        return {
+          get exists() {
+            return tempFiles.has(p);
+          },
+          encoding: '',
+          open: () => true,
+          read: () => tempFiles.get(p) || '',
+          close: () => {},
+          remove: () => tempFiles.delete(p),
+        };
+      },
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    });
+
+    // Insert from file with deleteTempFile: false, trackPlacement: 'first-free', durationMode: 'trim-to-selection'
+    // V0 busy [10,14), V1 busy [10,12) -> first free shift for baseVideoTrack=0 is shift=2 (tracks V2, V3, V4, V5)!
+    const res1 = insertTraySelectionAction({
+      trayFilePath: 'D:\\Temp\\keep-tray.json',
+      deleteTempFile: false,
+      profileName: 'Editorial',
+      options: {
+        action: 'insert',
+        alignAt: 'playhead',
+        durationMode: 'trim-to-selection',
+        trackPlacement: 'first-free',
+        collisionMode: 'stack-up',
+      },
+      syntheticPathsByKey: {
+        'adjustment::1920:1080': 'C:\\Cache\\adjustment-1920x1080-30-adj.prproj',
+      },
+    });
+
+    expect(res1.ok).toBe(true);
+    expect(res1.mode).toBe('insert');
+    expect(res1.insertedCount).toBe(4);
+    expect(res1.skippedClips).toEqual([]);
+    expect(tempFiles.has('D:\\Temp\\keep-tray.json')).toBe(true); // NOT deleted when deleteTempFile is false!
+
+    // V1 (index 0) and V2 (index 1) must NOT be overwritten!
+    expect(v0Clips).toHaveLength(1);
+    expect(v1Clips).toHaveLength(1);
+    expect(addTracksCalls).toBeGreaterThanOrEqual(1);
+    expect(videoTracks.length).toBe(6);
+
+    // ExistingClip.mp4 was reused from Footage bin (NOT in importFiles!) and trimmed to 2s ([1s, 3s] source)!
+    const importedPathsFlat = importedFileCalls.flatMap((c) => c.paths);
+    expect(importedPathsFlat).not.toContain('D:\\Media\\ExistingClip.mp4');
+    expect(importedPathsFlat).toContain('D:\\Media\\NewBroll.mp4');
+    expect(importedPathsFlat).toContain('C:\\Cache\\adjustment-1920x1080-30-adj.prproj');
+    expect(importedFileCalls.every((c) => c.binName === 'Editorial')).toBe(true);
+
+    // ExistingClip inPoint/outPoint passed in ticks & trimmed from 4s down to 2s ([1s, 3s])!
+    expect(existingInOutCalls.some((c) => c.fn === 'in' && c.time === String(1 * TICKS_PER_SEC))).toBe(true);
+    expect(existingInOutCalls.some((c) => c.fn === 'out' && c.time === String(3 * TICKS_PER_SEC))).toBe(true);
+
+    // Effects applied onto placed clips on shifted tracks!
+    expect(glowProp.getValue()).toBe(3.2);
+    expect(blurProp.getValue()).toBe(22);
+
+    // MOGRT imported at V5 (index 5) and trimmed to 2s!
+    expect(importedMogrts).toHaveLength(1);
+    expect(importedMogrts[0].vTrack).toBe(5);
+    expect(videoTracks[5].clips[0].end.ticks).toBe(String(12 * TICKS_PER_SEC));
+
+    // Verify deleteTempFile: true removes the temp file after parsing
+    const res2 = insertTraySelectionAction({
+      trayFilePath: 'D:\\Temp\\del-tray.json',
+      deleteTempFile: true,
+      syntheticPathsByKey: {
+        'c-adj': 'C:\\Cache\\adjustment-1920x1080-30-adj.prproj',
+      },
+    });
+    expect(res2.ok).toBe(true);
+    expect(tempFiles.has('D:\\Temp\\del-tray.json')).toBe(false);
+  });
+
+  it('insertTraySelectionAction mode apply applies effects onto selected video/audio clips without inserting clips', () => {
+    const targetGlowProp = makeProp(0);
+    const targetVolProp = makeProp(0);
+
+    const selV: any = {
+      nodeId: 'sel-v',
+      name: 'TargetV.mp4',
+      mediaType: 'Video',
+      start: makeMockTime(0),
+      end: makeMockTime(4),
+      components: withNumItems<any>([]),
+    };
+    const selA: any = {
+      nodeId: 'sel-a',
+      name: 'TargetA.wav',
+      mediaType: 'Audio',
+      start: makeMockTime(0),
+      end: makeMockTime(4),
+      components: withNumItems<any>([
+        {
+          matchName: 'ADBE Volume',
+          displayName: 'Volume',
+          properties: withNumItems([Object.assign(targetVolProp, { displayName: 'Level' })]),
+        },
+      ]),
+    };
+
+    const importFilesSpy = vi.fn();
+    const overwriteSpy = vi.fn();
+
+    const seq = {
+      sequenceID: 'seq-apply',
+      getSelection: () => [selV, selA],
+      videoTracks: withNumTracks([{ clips: withNumItems([selV]), overwriteClip: overwriteSpy }]),
+      audioTracks: withNumTracks([{ clips: withNumItems([selA]), overwriteClip: overwriteSpy }]),
+    };
+    const qeSeq = {
+      getVideoTrackAt: () => ({
+        numItems: 1,
+        getItemAt: () => ({
+          name: 'TargetV.mp4',
+          start: makeMockTime(0),
+          addVideoEffect: (fx: { name: string; matchName: string }) => {
+            selV.components.push({
+              displayName: fx.name,
+              matchName: fx.matchName,
+              properties: withNumItems([Object.assign(targetGlowProp, { displayName: 'Brightness' })]),
+            });
+          },
+        }),
+      }),
+      getAudioTrackAt: () => ({
+        numItems: 1,
+        getItemAt: () => ({ name: 'TargetA.wav', start: makeMockTime(0) }),
+      }),
+    };
+
+    installMockGlobals({
+      app: {
+        enableQE: () => {},
+        project: {
+          activeSequence: seq,
+          importFiles: importFilesSpy,
+        },
+      },
+      qe: {
+        project: {
+          getActiveSequence: () => qeSeq,
+          getVideoEffectByName: (n: string) =>
+            n === 'AE.S_Glow' || n === 'S_Glow' ? { name: 'S_Glow', matchName: 'AE.S_Glow' } : null,
+          getVideoEffectList: (byMatch?: boolean) => (byMatch ? ['AE.S_Glow'] : ['S_Glow']),
+        },
+      },
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+    });
+
+    const applyRes = insertTraySelectionAction({
+      options: { action: 'apply' },
+      tray: {
+        id: 'tray-apply',
+        name: 'Apply FX',
+        clips: [
+          {
+            id: 'tv1',
+            clipName: 'SrcV',
+            kind: 'video',
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            effects: [
+              {
+                effectName: 'S_Glow',
+                matchName: 'AE.S_Glow',
+                isAudio: false,
+                properties: [{ paramIndex: 0, displayName: 'Brightness', kind: 'number', value: 4.5 }],
+              },
+              {
+                effectName: 'MissingPlugin',
+                matchName: 'AE.MissingPlugin',
+                isAudio: false,
+                properties: [],
+              },
+            ],
+          },
+          {
+            id: 'ta1',
+            clipName: 'SrcA',
+            kind: 'audio',
+            isAudio: true,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            effects: [
+              {
+                effectName: 'Volume',
+                matchName: 'ADBE Volume',
+                isAudio: true,
+                properties: [{ paramIndex: 0, displayName: 'Level', kind: 'number', value: -9 }],
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    expect(applyRes).toEqual({
+      ok: true,
+      mode: 'apply',
+      appliedClips: 2,
+      skippedComponents: ['MissingPlugin'],
+    });
+    expect(targetGlowProp.getValue()).toBe(4.5);
+    expect(targetVolProp.getValue()).toBe(-9);
+    expect(importFilesSpy).not.toHaveBeenCalled();
+    expect(overwriteSpy).not.toHaveBeenCalled();
+  });
+
+  it('handles solid kind:color:W:H lookup, still/nested/audio/disabled clips, alignAt modes, overwrite mode, trim out-of-range skip, and stray linked partner cleanup', () => {
+    function createBinObj(name: string) {
+      const ch = withNumItems<any>([]);
+      return {
+        name,
+        type: 2,
+        children: ch,
+        createBin: (sub: string) => {
+          const b = createBinObj(sub);
+          ch.push(b);
+          return b;
+        },
+      };
+    }
+
+    const rootItem = createBinObj('Root');
+    const nestedItem = { name: 'Nested Comp', type: 1, isSequence: () => true };
+
+    const v0Clips = withNumItems<any>([
+      { nodeId: 'sel-guide', name: 'Guide', start: makeMockTime(20), end: makeMockTime(24) },
+    ]);
+    const v1Clips = withNumItems<any>([]);
+    const a0Clips = withNumItems<any>([]);
+    const a1Clips = withNumItems<any>([]);
+
+    let nextId = 1;
+    function makeTrack(arr: any[], spawnOpposite?: (placed: any, startTicks: string) => void) {
+      return {
+        clips: arr,
+        overwriteClip: (item: any, startTicks: string) => {
+          const placed: any = {
+            nodeId: `p-${nextId++}`,
+            name: item.name,
+            start: { ticks: startTicks, seconds: Number(startTicks) / TICKS_PER_SEC },
+            end: { ticks: startTicks, seconds: Number(startTicks) / TICKS_PER_SEC },
+            components: withNumItems<any>([]),
+            disabled: false,
+            remove: () => {
+              const i = arr.indexOf(placed);
+              if (i >= 0) arr.splice(i, 1);
+            },
+          };
+          arr.push(placed);
+          if (spawnOpposite) spawnOpposite(placed, startTicks);
+          return placed;
+        },
+      };
+    }
+
+    // Simulate Premiere auto-spawning a stray audio clip on A2 (index 1) when inserting video onto V1 (index 0)
+    // AND a stray video clip on V2 (index 1) when inserting audio onto A1 (index 0)!
+    const videoTracks = withNumTracks<any>([
+      makeTrack(v0Clips, (placedV, startTicks) => {
+        const strayA: any = {
+          nodeId: `stray-a-${nextId++}`,
+          name: placedV.name,
+          mediaType: 'Audio',
+          start: { ticks: startTicks, seconds: Number(startTicks) / TICKS_PER_SEC },
+          end: { ticks: startTicks, seconds: Number(startTicks) / TICKS_PER_SEC },
+          remove: () => {
+            const idx = a1Clips.indexOf(strayA);
+            if (idx >= 0) a1Clips.splice(idx, 1);
+          },
+        };
+        a1Clips.push(strayA);
+        placedV.getLinkedItems = () => [placedV, strayA];
+      }),
+      makeTrack(v1Clips),
+    ]);
+
+    const audioTracks = withNumTracks<any>([
+      makeTrack(a0Clips, (placedA, startTicks) => {
+        const strayV: any = {
+          nodeId: `stray-v-${nextId++}`,
+          name: placedA.name,
+          mediaType: 'Video',
+          start: { ticks: startTicks, seconds: Number(startTicks) / TICKS_PER_SEC },
+          end: { ticks: startTicks, seconds: Number(startTicks) / TICKS_PER_SEC },
+          remove: () => {
+            const idx = v1Clips.indexOf(strayV);
+            if (idx >= 0) v1Clips.splice(idx, 1);
+          },
+        };
+        v1Clips.push(strayV);
+        placedA.getLinkedItems = () => [placedA, strayV];
+      }),
+      makeTrack(a1Clips),
+    ]);
+
+    const seq = {
+      sequenceID: 'seq-edge',
+      frameSizeHorizontal: 1920,
+      frameSizeVertical: 1080,
+      getSettings: () => ({ videoFrameWidth: 1920, videoFrameHeight: 1080 }),
+      getPlayerPosition: () => makeMockTime(2),
+      getSelection: () => [v0Clips[0]],
+      setSelection: () => {},
+      videoTracks,
+      audioTracks,
+    };
+
+    installMockGlobals({
+      app: {
+        enableQE: () => {},
+        project: {
+          rootItem,
+          activeSequence: seq,
+          sequences: Object.assign([{ name: 'Nested Comp', projectItem: nestedItem }], { numSequences: 1 }),
+          importFiles: (paths: string[], _s: boolean, bin: any) => {
+            for (const p of paths) {
+              if (/\.prproj$/i.test(p)) {
+                const sb = createBinObj(path.basename(p));
+                sb.children.push({
+                  name: 'Albert Solid #ff5500',
+                  type: 1,
+                  getMediaPath: () => '1129270354',
+                });
+                bin.children.push(sb);
+              } else {
+                bin.children.push({
+                  name: path.basename(p),
+                  type: 1,
+                  getMediaPath: () => p,
+                });
+              }
+            }
+            return true;
+          },
+        },
+      },
+      qe: { project: { getActiveSequence: () => null } },
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    });
+
+    // alignAt: 'selection-center' ([20,24] -> 22s), durationMode: 'trim-to-selection' (4s), collisionMode: 'overwrite', trackPlacement: 'relative'
+    const res = insertTraySelectionAction({
+      options: {
+        action: 'insert',
+        alignAt: 'selection-center',
+        durationMode: 'trim-to-selection',
+        trackPlacement: 'relative',
+        collisionMode: 'overwrite',
+      },
+      syntheticPathsByKey: {
+        'solid:#ff5500:1920:1080': 'C:\\Cache\\solid-1920x1080-30-ff5500.prproj',
+      },
+      tray: {
+        id: 'tray-edge',
+        name: 'Edge Tray',
+        savedStartTicks: String(50 * TICKS_PER_SEC),
+        clips: [
+          {
+            id: 'e-vid',
+            clipName: 'Main.mp4',
+            kind: 'video',
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mediaPath: 'D:\\Media\\Main.mp4',
+            enabled: false,
+            effects: [],
+          },
+          {
+            id: 'e-aud',
+            clipName: 'Sfx.wav',
+            kind: 'audio',
+            isAudio: true,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mediaPath: 'D:\\Audio\\Sfx.wav',
+            effects: [],
+          },
+          {
+            id: 'e-solid',
+            clipName: 'Orange Solid',
+            kind: 'solid',
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 1,
+            audioTrackOffset: 0,
+            syntheticSpec: { kind: 'solid', colorHex: '#FF5500', width: 1920, height: 1080 },
+            effects: [],
+          },
+          {
+            id: 'e-still',
+            clipName: 'Badge.png',
+            kind: 'still',
+            isAudio: false,
+            startOffsetTicks: String(1 * TICKS_PER_SEC),
+            durationTicks: String(1 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(1 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mediaPath: 'D:\\Graphics\\Badge.png',
+            effects: [],
+          },
+          {
+            id: 'e-nest',
+            clipName: 'Nested Comp',
+            kind: 'nested',
+            isAudio: false,
+            startOffsetTicks: String(2 * TICKS_PER_SEC),
+            durationTicks: String(1 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(1 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            effects: [],
+          },
+          {
+            id: 'e-out-of-range',
+            clipName: 'TooLate.mp4',
+            kind: 'video',
+            isAudio: false,
+            startOffsetTicks: String(5 * TICKS_PER_SEC), // >= 4s selection span -> skipped!
+            durationTicks: String(1 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(1 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mediaPath: 'D:\\Media\\TooLate.mp4',
+            effects: [],
+          },
+        ],
+      },
+    });
+
+    expect(res.ok).toBe(true);
+    expect(res.mode).toBe('insert');
+    expect(res.insertedCount).toBe(5);
+    expect(res.skippedClips).toEqual(['TooLate.mp4']);
+
+    // Stray audio on A2 (from Main.mp4) and stray video on V2 (from Sfx.wav) MUST be cleaned up!
+    expect(a1Clips).toHaveLength(0);
+    expect(v1Clips.some((c: any) => c.name === 'Sfx.wav')).toBe(false);
+
+    // Anchor at selection-center = 22s; Main.mp4 disabled preserved!
+    const mainPlaced = v0Clips.find((c: any) => c.name === 'Main.mp4');
+    expect(mainPlaced.start.ticks).toBe(String(22 * TICKS_PER_SEC));
+    expect(mainPlaced.disabled).toBe(true);
+
+    // Badge.png placed at 22 + 1 = 23s; Nested Comp placed at 22 + 2 = 24s; Orange Solid on V2!
+    const badgePlaced = v0Clips.find((c: any) => c.name === 'Badge.png');
+    expect(badgePlaced.start.ticks).toBe(String(23 * TICKS_PER_SEC));
+    const nestPlaced = v0Clips.find((c: any) => c.name === 'Nested Comp');
+    expect(nestPlaced.start.ticks).toBe(String(24 * TICKS_PER_SEC));
+    expect(v1Clips.some((c: any) => c.name === 'Albert Solid #ff5500')).toBe(true);
+
+    // alignAt: 'saved-time' places at savedStartTicks (50s), and alignAt: 'selection-start' places at 20s!
+    const savedTimeRes = insertTraySelectionAction({
+      options: { alignAt: 'saved-time', collisionMode: 'overwrite' },
+      tray: {
+        id: 'tray-saved',
+        name: 'Saved Time',
+        savedStartTicks: String(50 * TICKS_PER_SEC),
+        clips: [
+          {
+            id: 'st-1',
+            clipName: 'Main.mp4',
+            kind: 'video',
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: String(1 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(1 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mediaPath: 'D:\\Media\\Main.mp4',
+            effects: [],
+          },
+        ],
+      },
+    });
+    expect(savedTimeRes.ok).toBe(true);
+    expect(v0Clips[v0Clips.length - 1].start.ticks).toBe(String(50 * TICKS_PER_SEC));
   });
 });

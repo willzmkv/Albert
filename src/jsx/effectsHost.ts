@@ -3136,6 +3136,75 @@ function captureSingleComponentSnapshot(
   };
 }
 
+export function captureClipComponentsForHost(
+  seq: any,
+  qeSeq: any,
+  clip: any,
+  trackType: 'video' | 'audio',
+  trackIndex: number,
+): Array<{
+  displayName: string;
+  matchName: string;
+  mediaType: 'video' | 'audio';
+  isIntrinsic: boolean;
+  enabled: boolean;
+  params: Array<Record<string, unknown>>;
+}> {
+  if (!seq || !clip || !clip.components) return [];
+  var resolvedQeSeq = qeSeq;
+  if (
+    !resolvedQeSeq &&
+    typeof qe !== 'undefined' &&
+    qe &&
+    qe.project &&
+    typeof qe.project.getActiveSequence === 'function'
+  ) {
+    try {
+      resolvedQeSeq = qe.project.getActiveSequence();
+    } catch (eQeCap) {}
+  }
+
+  var qeItem = resolvedQeSeq ? findMatchingQeClip(resolvedQeSeq, clip, trackType, trackIndex) : null;
+  var clipFrame = resolveClipTimeFrame(seq, clip);
+  var ordered = getOrderedClipComponents(clip, qeItem, trackType);
+  var out: Array<{
+    displayName: string;
+    matchName: string;
+    mediaType: 'video' | 'audio';
+    isIntrinsic: boolean;
+    enabled: boolean;
+    params: Array<Record<string, unknown>>;
+  }> = [];
+
+  for (var i = 0; i < ordered.length; i++) {
+    var entry = ordered[i];
+    var snap = captureSingleComponentSnapshot(
+      entry.comp,
+      clipFrame.srcInTicks,
+      clipFrame.srcSpanTicks,
+      trackType,
+      clipFrame.srcOutTicks,
+    );
+    var compEnabled = true;
+    try {
+      if (typeof entry.comp.enabled === 'boolean') {
+        compEnabled = entry.comp.enabled;
+      } else if (typeof entry.comp.disabled === 'boolean') {
+        compEnabled = !entry.comp.disabled;
+      }
+    } catch (eCompEn) {}
+    out.push({
+      displayName: snap.displayName,
+      matchName: snap.matchName,
+      mediaType: snap.mediaType,
+      isIntrinsic: entry.isIntrinsic,
+      enabled: compEnabled,
+      params: snap.params,
+    });
+  }
+  return out;
+}
+
 export function captureClipEffectsPresetAction(opts: {
   clipNodeId?: string;
   componentIndices: number[];
@@ -4277,6 +4346,83 @@ function applyStackSpecsToMatches(
     skippedComponents: skippedComponents,
     updatedParams: updatedParams,
   };
+}
+
+export function applyComponentsToHostClip(
+  seq: any,
+  qeSeq: any,
+  clip: any,
+  trackType: 'video' | 'audio',
+  trackIndex: number,
+  components: Array<Record<string, any>>,
+  exactCurve?: boolean,
+): {
+  appliedComponents: number;
+  skippedComponents: string[];
+  updatedParams: number;
+} {
+  if (!seq || !clip || !isArrayLike(components) || components.length === 0) {
+    return { appliedComponents: 0, skippedComponents: [], updatedParams: 0 };
+  }
+  ensureQeReady();
+  var resolvedQeSeq = qeSeq;
+  if (
+    !resolvedQeSeq &&
+    typeof qe !== 'undefined' &&
+    qe &&
+    qe.project &&
+    typeof qe.project.getActiveSequence === 'function'
+  ) {
+    try {
+      resolvedQeSeq = qe.project.getActiveSequence();
+    } catch (eQeApply) {}
+  }
+
+  var specs: StackComponentInput[] = [];
+  for (var i = 0; i < components.length; i++) {
+    var raw = components[i];
+    if (!raw || typeof raw !== 'object') continue;
+    var disp = String(raw.displayName || raw.effectName || raw.matchName || '');
+    var mName = String(raw.matchName || '');
+    var mType: 'video' | 'audio' = trackType;
+    if (raw.mediaType === 'audio' || raw.mediaType === 'video') {
+      mType = raw.mediaType;
+    } else if (typeof raw.isAudio === 'boolean') {
+      mType = raw.isAudio ? 'audio' : 'video';
+    }
+    var rawParams: any[] = [];
+    if (isArrayLike(raw.params)) {
+      rawParams = raw.params;
+    } else if (isArrayLike(raw.properties)) {
+      rawParams = raw.properties;
+    }
+    specs.push({
+      displayName: disp,
+      matchName: mName,
+      instanceName: raw.instanceName ? String(raw.instanceName) : undefined,
+      mediaType: mType,
+      effectKind: raw.effectKind,
+      transitionDurationTicks: raw.transitionDurationTicks,
+      transitionEdge: raw.transitionEdge,
+      anchorType: raw.anchorType,
+      channelType: raw.channelType,
+      channelCount: raw.channelCount,
+      params: rawParams,
+    });
+  }
+
+  if (specs.length === 0) {
+    return { appliedComponents: 0, skippedComponents: [], updatedParams: 0 };
+  }
+
+  return applyStackSpecsToMatches(
+    seq,
+    resolvedQeSeq,
+    [{ clip: clip, trackType: trackType, trackIndex: trackIndex }],
+    specs,
+    undefined,
+    exactCurve,
+  );
 }
 
 export function applyEffectStackPresetAction(opts: {

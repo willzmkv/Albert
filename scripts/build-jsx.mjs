@@ -18,6 +18,7 @@ const moduleNames = [
   'etiquetteHost',
   'folioHost',
   'valetToolsHost',
+  'traysHost',
   'index',
 ];
 
