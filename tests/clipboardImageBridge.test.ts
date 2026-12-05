@@ -91,17 +91,20 @@ describe('clipboardImageBridge', () => {
   });
 
   describe('PowerShell script builders', () => {
-    it('escapes single quotes and strips NUL bytes safely', () => {
+    it('escapes single quotes (ASCII and PowerShell Unicode variants) and strips NUL bytes safely', () => {
       expect(escapePsSingleQuoted("C:\\dir\\a'b'c.png")).toBe("C:\\dir\\a''b''c.png");
+      expect(escapePsSingleQuoted("C:\\Users\\O\u2019Brien\\\u2018a\u2019\u201Ab\u201Bc.png")).toBe(
+        "C:\\Users\\O\u2019\u2019Brien\\\u2018\u2018a\u2019\u2019\u201A\u201Ab\u201B\u201Bc.png",
+      );
       expect(escapePsSingleQuoted("C:\\dir\\a\0b.png")).toBe('C:\\dir\\ab.png');
     });
 
     it('builds safe single-quoted copy-to-clipboard PowerShell script with lock-free disposal', () => {
-      const copyPs = buildCopyPngClipboardScript("C:\\dir\\a'b.png");
+      const copyPs = buildCopyPngClipboardScript("C:\\Users\\O\u2019Brien\\a'b.png");
       expect(copyPs).toContain("$ErrorActionPreference = 'Stop'");
       expect(copyPs).toContain('Add-Type -AssemblyName System.Windows.Forms,System.Drawing');
       expect(copyPs).toContain('Test-Path -LiteralPath');
-      expect(copyPs).toContain("'C:\\dir\\a''b.png'");
+      expect(copyPs).toContain("'C:\\Users\\O\u2019\u2019Brien\\a''b.png'");
       expect(copyPs).toContain('MemoryStream');
       expect(copyPs).toContain('[System.Drawing.Image]::FromStream');
       expect(copyPs).toContain('[System.Windows.Forms.Clipboard]::SetImage');
@@ -112,10 +115,10 @@ describe('clipboardImageBridge', () => {
     });
 
     it('builds safe single-quoted read-clipboard PowerShell script handling image, file drop list, and NO_IMAGE', () => {
-      const readPs = buildReadClipboardImageScript("C:\\out\\frame'1.png");
+      const readPs = buildReadClipboardImageScript("C:\\Users\\O\u2019Brien\\frame'1.png");
       expect(readPs).toContain("$ErrorActionPreference = 'Stop'");
       expect(readPs).toContain('Add-Type -AssemblyName System.Windows.Forms,System.Drawing');
-      expect(readPs).toContain("'C:\\out\\frame''1.png'");
+      expect(readPs).toContain("'C:\\Users\\O\u2019\u2019Brien\\frame''1.png'");
       expect(readPs).toContain('ContainsImage()');
       expect(readPs).toContain('[System.Drawing.Imaging.ImageFormat]::Png');
       expect(readPs).toContain('OK_IMAGE');
@@ -131,9 +134,10 @@ describe('clipboardImageBridge', () => {
       expect(() => buildReadClipboardImageScript('')).toThrow();
     });
 
-    it('generates syntactically valid PowerShell 5.1 AST even with special path characters', () => {
+    it('generates syntactically valid PowerShell 5.1 AST even with special and Unicode quote path characters', () => {
       if (process.platform !== 'win32') return;
-      const trickyPath = "C:\\dir [1]\\$env_test\\a'b & c;frame.png";
+      const trickyPath =
+        "C:\\dir [1]\\O\u2019Brien\\$env_test\\a'b\u2018c\u201Ad\u201Be & c;frame.png";
       const scripts = [
         buildCopyPngClipboardScript(trickyPath),
         buildReadClipboardImageScript(trickyPath),
@@ -259,7 +263,7 @@ describe('clipboardImageBridge', () => {
       expect(decoded).toBe(buildCopyPngClipboardScript(fakePng));
     });
 
-    it('returns { ok: false } cleanly when PowerShell copy fails', async () => {
+    it('returns { ok: false } cleanly and strips CLIXML wrapper when PowerShell copy fails', async () => {
       const fakePng = path.join(tmpDir, 'clip.png');
       fs.writeFileSync(fakePng, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
 
@@ -268,25 +272,68 @@ describe('clipboardImageBridge', () => {
         ...process,
         platform: 'win32',
       } as NodeJS.Process);
+      const execFileMock = vi
+        .fn()
+        .mockImplementationOnce(
+          (
+            _file: string,
+            _args: string[],
+            _options: Record<string, unknown>,
+            cb: (err: Error | null, stdout: string, stderr: string) => void,
+          ) => {
+            cb(
+              new Error('Command failed'),
+              '',
+              '#< CLIXML\r\n<Objs Version="1.1.0.1"><PR>Preparing</PR></Objs>\r\nAccess denied',
+            );
+          },
+        )
+        .mockImplementationOnce(
+          (
+            _file: string,
+            _args: string[],
+            _options: Record<string, unknown>,
+            cb: (err: Error | null, stdout: string, stderr: string) => void,
+          ) => {
+            cb(
+              new Error('Command failed: exit 1'),
+              '',
+              '#< CLIXML\r\n<Objs Version="1.1.0.1"><PR>Preparing</PR></Objs>',
+            );
+          },
+        )
+        .mockImplementationOnce(
+          (
+            _file: string,
+            _args: string[],
+            _options: Record<string, unknown>,
+            cb: (err: Error | null, stdout: string, stderr: string) => void,
+          ) => {
+            cb(
+              new Error('Command failed'),
+              '',
+              '#< CLIXML\r\n<Objs Version="1.1.0.1"><S S="Error">PNG &amp; path missing._x000D__x000A_</S></Objs>',
+            );
+          },
+        );
       vi.spyOn(fsBridge, 'getNodeModule').mockImplementation(((name: string) => {
         if (name === 'child_process') {
-          return {
-            execFile: (
-              _file: string,
-              _args: string[],
-              _options: Record<string, unknown>,
-              cb: (err: Error | null, stdout: string, stderr: string) => void,
-            ) => {
-              cb(new Error('Command failed'), '', 'Access denied');
-            },
-          } as never;
+          return { execFile: execFileMock } as never;
         }
         return origGetNodeModule(name as never);
       }) as typeof fsBridge.getNodeModule);
 
-      const res = await copyPngToClipboard(fakePng);
-      expect(res.ok).toBe(false);
-      expect(res.error).toContain('Access denied');
+      const res1 = await copyPngToClipboard(fakePng);
+      expect(res1.ok).toBe(false);
+      expect(res1.error).toBe('Access denied');
+
+      const res2 = await copyPngToClipboard(fakePng);
+      expect(res2.ok).toBe(false);
+      expect(res2.error).toBe('Command failed: exit 1');
+
+      const res3 = await copyPngToClipboard(fakePng);
+      expect(res3.ok).toBe(false);
+      expect(res3.error).toBe('PNG & path missing.');
     });
 
     it('returns Portuguese NO_IMAGE error cleanly when clipboard has no image', async () => {

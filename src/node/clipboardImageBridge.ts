@@ -80,12 +80,13 @@ export function resolvePortableFreezePngPath(
 }
 
 /**
- * Escapes a string for safe embedding inside a PowerShell single-quoted literal.
+ * Escapes a string for safe embedding inside a PowerShell single-quoted literal,
+ * including Unicode single-quote delimiters recognized by Windows PowerShell 5.1.
  */
 export function escapePsSingleQuoted(value: string): string {
   return String(value ?? '')
     .replace(/\0/g, '')
-    .replace(/'/g, "''");
+    .replace(/['\u2018\u2019\u201A\u201B]/g, '$&$&');
 }
 
 /**
@@ -203,6 +204,34 @@ export function buildReadClipboardImageScript(targetPngPath: string): string {
   ].join('\n');
 }
 
+function cleanPowerShellStderr(stderr: string): string {
+  const trimmed = stderr.trim();
+  if (!trimmed) return '';
+  if (!/^#< CLIXML/i.test(trimmed)) return trimmed;
+
+  const withoutClixml = trimmed
+    .replace(/^#< CLIXML\r?\n?/i, '')
+    .replace(/<Objs[\s\S]*?<\/Objs>/gi, '')
+    .trim();
+  if (withoutClixml) return withoutClixml;
+
+  const errorSegments: string[] = [];
+  const errRe = /<S S="Error">([\s\S]*?)<\/S>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = errRe.exec(trimmed)) !== null) {
+    const cleaned = match[1]
+      .replace(/_x000D__x000A_|_x000A_|_x000D_/g, '\n')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&apos;/g, "'")
+      .replace(/&amp;/g, '&')
+      .trim();
+    if (cleaned) errorSegments.push(cleaned);
+  }
+  return errorSegments.join('\n').trim();
+}
+
 function runPowerShellStaScript(
   script: string,
 ): Promise<{ ok: boolean; stdout: string; stderr: string; error?: string }> {
@@ -220,11 +249,12 @@ function runPowerShellStaScript(
           const outStr = typeof stdout === 'string' ? stdout : String(stdout ?? '');
           const errStr = typeof stderr === 'string' ? stderr : String(stderr ?? '');
           if (err) {
+            const cleanErr = cleanPowerShellStderr(errStr);
             resolve({
               ok: false,
               stdout: outStr,
               stderr: errStr,
-              error: errStr.trim() || err.message || 'PowerShell execution failed.',
+              error: cleanErr || err.message || 'PowerShell execution failed.',
             });
             return;
           }
