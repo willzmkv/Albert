@@ -11,6 +11,7 @@
     "build:client": "vite build",
     "build:jsx": "node scripts/build-jsx.mjs",
     "build": "npm run typecheck && npm run build:client && npm run build:jsx",
+    "pack": "node scripts/pack-zxp.mjs",
     "deploy": "npm run build && node scripts/deploy-cep.mjs"
   },
   "dependencies": {
