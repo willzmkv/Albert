@@ -1478,6 +1478,189 @@ describe('valetToolsHost Premiere host actions (mocked ExtendScript globals)', (
     expect(linkedA2.start.seconds).toBeCloseTo(2.5, 4);
   });
 
+  it('handles nest activeSequence switch before clearInAndOutPoints and fresh getLinkedItems wrapper objects in close-gaps and stagger-clips', () => {
+    // 1. nest when seq has unset In/Out (-1000) and createSubsequence switches activeSequence to sub
+    let clearedOnParent = false;
+    let clearedOnSub = false;
+    const parentClip: any = {
+      nodeId: 'p-clip-1',
+      name: 'Clip',
+      mediaType: 'Video',
+      start: makeMockTime(1),
+      end: makeMockTime(3),
+      remove: vi.fn(),
+    };
+    const parentVTrack = { clips: withNumItems([parentClip]) };
+    const subSeq: any = {
+      sequenceID: 'sub-seq-1',
+      name: 'Nested Sub',
+      projectItem: { name: 'Nested Sub', type: 1 },
+    };
+    const parentSeq: any = {
+      sequenceID: 'parent-seq-1',
+      name: 'Parent Seq',
+      timebase: String(TICKS_PER_FRAME_30),
+      getSettings: () => ({ videoFrameRate: { ticks: String(TICKS_PER_FRAME_30) } }),
+      getSelection: () => [parentClip],
+      setSelection: () => {},
+      getInPoint: () => -1000,
+      getOutPoint: () => -1000,
+      setInPoint: () => {},
+      setOutPoint: () => {},
+      videoTracks: withNumTracks([parentVTrack]),
+      audioTracks: withNumTracks([{ clips: withNumItems([]) }]),
+      overwriteClip: (_item: any, timeObj: any, v: number) => {
+        const pl = { nodeId: 'placed-sub', start: timeObj, end: makeMockTime(timeObj.seconds + 2) };
+        if (v === 0) parentVTrack.clips.push(pl);
+        return pl;
+      },
+      createSubsequence: () => {
+        (globalThis as any).app.project.activeSequence = subSeq;
+        return subSeq;
+      },
+    };
+    const projectObj: any = {
+      activeSequence: parentSeq,
+      sequences: Object.assign([parentSeq, subSeq], { numSequences: 2 }),
+    };
+
+    installMockGlobals({
+      app: { enableQE: () => {}, project: projectObj },
+      qe: {
+        project: {
+          getActiveSequence: () => {
+            if (projectObj.activeSequence === parentSeq) {
+              return {
+                clearInAndOutPoints: () => {
+                  clearedOnParent = true;
+                },
+              };
+            }
+            return {
+              clearInAndOutPoints: () => {
+                clearedOnSub = true;
+              },
+            };
+          },
+        },
+      },
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    });
+
+    const nestOrderRes = executeValetToolAction({ toolId: 'nest' });
+    expect(nestOrderRes.ok).toBe(true);
+    expect(clearedOnParent).toBe(true);
+    expect(clearedOnSub).toBe(false);
+    expect(projectObj.activeSequence).toBe(parentSeq);
+
+    // 2. close-gaps and stagger-clips with fresh wrapper objects returned by getLinkedItems()
+    function makeShiftedClip(nodeId: string, mediaType: string, startSec: number, endSec: number) {
+      let curS = makeMockTime(startSec);
+      let curE = makeMockTime(endSec);
+      const moveCalls: number[] = [];
+      return {
+        nodeId,
+        mediaType,
+        get start() {
+          return curS;
+        },
+        get end() {
+          return curE;
+        },
+        moveCalls,
+        move: (t: { ticks: string; seconds: number }) => {
+          moveCalls.push(Number(t.ticks));
+          const nextS = Number(curS.ticks) + Number(t.ticks);
+          const nextE = Number(curE.ticks) + Number(t.ticks);
+          curS = { ticks: String(nextS), seconds: nextS / TICKS_PER_SEC };
+          curE = { ticks: String(nextE), seconds: nextE / TICKS_PER_SEC };
+          return 0;
+        },
+      };
+    }
+
+    const cv1: any = makeShiftedClip('cv1', 'Video', 0, 1);
+    const ca1: any = makeShiftedClip('ca1', 'Audio', 0, 2.5);
+    const cv2: any = makeShiftedClip('cv2', 'Video', 4, 5);
+    const ca2: any = makeShiftedClip('ca2', 'Audio', 4, 5);
+
+    // Fresh wrapper copies (distinct references, matching nodeId!)
+    const wrap = (c: any) => ({
+      nodeId: c.nodeId,
+      mediaType: c.mediaType,
+      get start() {
+        return c.start;
+      },
+      get end() {
+        return c.end;
+      },
+      move: c.move,
+    });
+
+    cv1.getLinkedItems = () => [wrap(cv1), wrap(ca1)];
+    ca1.getLinkedItems = () => [wrap(cv1), wrap(ca1)];
+    cv2.getLinkedItems = () => [wrap(cv2), wrap(ca2)];
+    ca2.getLinkedItems = () => [wrap(cv2), wrap(ca2)];
+
+    const linkSeq: any = {
+      sequenceID: 'seq-wrap',
+      timebase: String(TICKS_PER_FRAME_30),
+      getSettings: () => ({ videoFrameRate: { ticks: String(TICKS_PER_FRAME_30) } }),
+      getSelection: () => [cv1, ca1, cv2, ca2],
+      videoTracks: withNumTracks([{ clips: withNumItems([cv1, cv2]) }]),
+      audioTracks: withNumTracks([{ clips: withNumItems([ca1, ca2]) }]),
+    };
+
+    installMockGlobals({
+      app: { project: { activeSequence: linkSeq } },
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    });
+
+    // close-gaps whole sequence: gap before cv2/ca2 is 4 - 2.5 = 1.5s -> moves both to 2.5s
+    const cgWrapRes = executeValetToolAction({ toolId: 'close-gaps', variant: 'alt' });
+    expect(cgWrapRes.ok).toBe(true);
+    expect(cv2.start.seconds).toBeCloseTo(2.5, 4);
+    expect(ca2.start.seconds).toBeCloseTo(2.5, 4);
+
+    // stagger-clips by 3 frames on [cv1, ca1, cv2, ca2] where getLinkedItems returns fresh wrappers!
+    // Reset positions to 0s and 0s so both pairs start at 0s -> pair 1 stays at 0, pair 2 moves +3 frames once
+    const sv1: any = makeShiftedClip('sv1', 'Video', 0, 1);
+    const sa1: any = makeShiftedClip('sa1', 'Audio', 0, 1);
+    const sv2: any = makeShiftedClip('sv2', 'Video', 0, 1);
+    const sa2: any = makeShiftedClip('sa2', 'Audio', 0, 1);
+    sv1.getLinkedItems = () => [wrap(sv1), wrap(sa1)];
+    sa1.getLinkedItems = () => [wrap(sv1), wrap(sa1)];
+    sv2.getLinkedItems = () => [wrap(sv2), wrap(sa2)];
+    sa2.getLinkedItems = () => [wrap(sv2), wrap(sa2)];
+
+    linkSeq.getSelection = () => [sv1, sa1, sv2, sa2];
+    linkSeq.videoTracks = withNumTracks([
+      { clips: withNumItems([sv1]) },
+      { clips: withNumItems([sv2]) },
+    ]);
+    linkSeq.audioTracks = withNumTracks([
+      { clips: withNumItems([sa1]) },
+      { clips: withNumItems([sa2]) },
+    ]);
+
+    const stagWrapRes = executeValetToolAction({ toolId: 'stagger-clips', frames: 3 });
+    expect(stagWrapRes.ok).toBe(true);
+    expect(sv1.moveCalls).toEqual([]);
+    expect(sa1.moveCalls).toEqual([]);
+    expect(sv2.moveCalls).toEqual([3 * TICKS_PER_FRAME_30]);
+    expect(sa2.moveCalls).toEqual([3 * TICKS_PER_FRAME_30]);
+    expect(Number(sv1.start.ticks)).toBe(0);
+    expect(Number(sa1.start.ticks)).toBe(0);
+    expect(Number(sv2.start.ticks)).toBe(3 * TICKS_PER_FRAME_30);
+    expect(Number(sa2.start.ticks)).toBe(3 * TICKS_PER_FRAME_30);
+  });
+
   it('registers ./valetToolsHost inside built dist/jsx/albert-ppro.jsx', () => {
     const jsxPath = path.resolve('dist/jsx/albert-ppro.jsx');
     expect(fs.existsSync(jsxPath)).toBe(true);

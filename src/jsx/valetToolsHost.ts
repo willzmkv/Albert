@@ -788,6 +788,109 @@ function removeTempAudioTrackSafe(tempTrackIndex: number): void {
   } catch (eRem) {}
 }
 
+function isSameDomClip(a: any, b: any): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  var idA = a.nodeId ? String(a.nodeId) : '';
+  var idB = b.nodeId ? String(b.nodeId) : '';
+  if (idA && idB && idA === idB) return true;
+  return false;
+}
+
+function indexOfDomClip(list: any[], clip: any): number {
+  if (!list || !clip) return -1;
+  for (var i = 0; i < list.length; i++) {
+    if (isSameDomClip(list[i], clip)) return i;
+  }
+  return -1;
+}
+
+function isSameProjectNode(a: any, b: any): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  var idA = a.nodeId ? String(a.nodeId) : '';
+  var idB = b.nodeId ? String(b.nodeId) : '';
+  if (idA && idB) return idA === idB;
+  var pathA = a.treePath ? String(a.treePath) : '';
+  var pathB = b.treePath ? String(b.treePath) : '';
+  if (pathA && pathB) return pathA === pathB;
+  return false;
+}
+
+function isSameSequence(a: any, b: any): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  var idA = a.sequenceID ? String(a.sequenceID) : '';
+  var idB = b.sequenceID ? String(b.sequenceID) : '';
+  if (idA && idB) return idA === idB;
+  return false;
+}
+
+function findTrackClipMatch(tracksObj: any, clip: any): { trackIndex: number; clip: any } | null {
+  if (!tracksObj || !clip) return null;
+  var tCount = colLen(tracksObj);
+  for (var t = 0; t < tCount; t++) {
+    var tr = tracksObj[t];
+    if (!tr || !tr.clips) continue;
+    var cCount = colLen(tr.clips);
+    for (var c = 0; c < cCount; c++) {
+      var cand = tr.clips[c];
+      if (isSameDomClip(cand, clip)) {
+        return { trackIndex: t, clip: cand };
+      }
+    }
+  }
+  return null;
+}
+
+function findTrackClipIndex(tracksObj: any, clip: any): number {
+  var match = findTrackClipMatch(tracksObj, clip);
+  return match ? match.trackIndex : -1;
+}
+
+function resolveValetSpanAndVideoTrack(
+  seq: any,
+  placement: ValetPlacementMode | string,
+  defaultDurationSec: number,
+  fixedStartSec?: number,
+  fixedDurationSec?: number,
+): { startSec: number; durationSec: number; targetTrack: number } {
+  var selInfo = getSelectionSpanAndHighestTrack(seq);
+  var startSec: number;
+  if (typeof fixedStartSec === 'number' && isFinite(fixedStartSec)) {
+    startSec = fixedStartSec;
+  } else {
+    startSec = selInfo.hasSpan ? selInfo.startSec : getPlayheadSeconds(seq);
+  }
+
+  var durationSec: number;
+  if (typeof fixedDurationSec === 'number' && isFinite(fixedDurationSec) && fixedDurationSec > 0) {
+    durationSec = fixedDurationSec;
+  } else {
+    durationSec = selInfo.hasSpan ? selInfo.durationSec : defaultDurationSec;
+  }
+
+  var busy = collectVideoTrackIntervals(seq);
+  var targetTrack = resolveValetVideoTrack(busy, startSec, durationSec, placement, selInfo.highestVideoTrack);
+  return {
+    startSec: startSec,
+    durationSec: durationSec,
+    targetTrack: targetTrack,
+  };
+}
+
+function restoreActiveSequence(project: any, seq: any): void {
+  if (!project || !seq || project.activeSequence === seq) return;
+  try {
+    project.activeSequence = seq;
+  } catch (eAct) {}
+  if (typeof project.openSequence === 'function' && seq.sequenceID && project.activeSequence !== seq) {
+    try {
+      project.openSequence(String(seq.sequenceID));
+    } catch (eOpen) {}
+  }
+}
+
 function getSelectedVideoClipsWithTracks(seq: any): Array<{ clip: any; trackIndex: number }> {
   var out: Array<{ clip: any; trackIndex: number }> = [];
   if (!seq || typeof seq.getSelection !== 'function') return out;
@@ -796,7 +899,6 @@ function getSelectedVideoClipsWithTracks(seq: any): Array<{ clip: any; trackInde
   if (selLen === 0) return out;
 
   var vTracks = seq.videoTracks;
-  var vCount = colLen(vTracks);
   var seenClips: any[] = [];
 
   for (var s = 0; s < selLen; s++) {
@@ -805,50 +907,18 @@ function getSelectedVideoClipsWithTracks(seq: any): Array<{ clip: any; trackInde
     var mType = String(sClip.mediaType || '').toLowerCase();
     if (mType === 'audio') continue;
 
-    var foundTrackIdx = -1;
-    var resolvedClip = sClip;
-    var sId = sClip.nodeId ? String(sClip.nodeId) : '';
-
-    for (var v = 0; v < vCount && foundTrackIdx < 0; v++) {
-      var tr = vTracks[v];
-      if (!tr || !tr.clips) continue;
-      var cCount = colLen(tr.clips);
-      for (var c = 0; c < cCount; c++) {
-        var cand = tr.clips[c];
-        if (cand === sClip || (sId && cand && String(cand.nodeId || '') === sId)) {
-          foundTrackIdx = v;
-          resolvedClip = cand;
-          break;
-        }
-      }
-    }
+    var vMatch = findTrackClipMatch(vTracks, sClip);
+    var foundTrackIdx = vMatch ? vMatch.trackIndex : -1;
+    var resolvedClip = vMatch && vMatch.clip ? vMatch.clip : sClip;
 
     if (foundTrackIdx < 0 && mType === '') {
       // Check if it lives on an audio track; if so skip it
-      var onAudio = false;
-      var aCount = colLen(seq.audioTracks);
-      for (var a = 0; a < aCount && !onAudio; a++) {
-        var aTr = seq.audioTracks[a];
-        if (!aTr || !aTr.clips) continue;
-        for (var ac = 0; ac < colLen(aTr.clips); ac++) {
-          var aCand = aTr.clips[ac];
-          if (aCand === sClip || (sId && aCand && String(aCand.nodeId || '') === sId)) {
-            onAudio = true;
-            break;
-          }
-        }
+      if (findTrackClipIndex(seq.audioTracks, sClip) >= 0) {
+        continue;
       }
-      if (onAudio) continue;
     }
 
-    var dup = false;
-    for (var d = 0; d < seenClips.length; d++) {
-      if (seenClips[d] === resolvedClip) {
-        dup = true;
-        break;
-      }
-    }
-    if (!dup) {
+    if (indexOfDomClip(seenClips, resolvedClip) < 0) {
       seenClips.push(resolvedClip);
       out.push({ clip: resolvedClip, trackIndex: foundTrackIdx >= 0 ? foundTrackIdx : 0 });
     }
@@ -1010,7 +1080,7 @@ function ensureImportedBinItem(
       var cand = targetBin.children[i];
       var seen = false;
       for (var r = 0; r < beforeRefs.length; r++) {
-        if (beforeRefs[r] === cand) {
+        if (isSameProjectNode(beforeRefs[r], cand)) {
           seen = true;
           break;
         }
@@ -1068,20 +1138,8 @@ function insertVideoItemAtSpan(
   }
 
   var placedClip: any = inserted && typeof inserted === 'object' ? inserted : null;
-  if (!placedClip && track && track.clips) {
-    var afterCount = colLen(track.clips);
-    for (var c = afterCount - 1; c >= 0; c--) {
-      var cand = track.clips[c];
-      if (!cand) continue;
-      var cStartTicks = readTimeTicksSafe(cand.start);
-      if (cStartTicks !== null && Math.abs(cStartTicks - startTicks) <= 2000) {
-        placedClip = cand;
-        break;
-      }
-    }
-    if (!placedClip && afterCount > prevCount) {
-      placedClip = track.clips[afterCount - 1];
-    }
+  if (!placedClip) {
+    placedClip = findPlacedClipNearTicks(track, startTicks, prevCount);
   }
 
   if (placedClip) {
@@ -1432,7 +1490,7 @@ function handleNewSeq(project: any, opts: Record<string, any>, variant: string):
       if (cloneRes && typeof cloneRes === 'object') {
         createdSeq = cloneRes;
       } else if (cloneRes) {
-        if (project.activeSequence && project.activeSequence !== activeSeq) {
+        if (project.activeSequence && !isSameSequence(project.activeSequence, activeSeq)) {
           createdSeq = project.activeSequence;
         } else if (project.sequences) {
           var afterCount = typeof project.sequences.numSequences === 'number' ? project.sequences.numSequences : colLen(project.sequences);
@@ -1440,7 +1498,7 @@ function handleNewSeq(project: any, opts: Record<string, any>, variant: string):
             var cand = project.sequences[ai];
             var wasPrev = false;
             for (var pi = 0; pi < prevSeqs.length; pi++) {
-              if (prevSeqs[pi] === cand) {
+              if (isSameSequence(prevSeqs[pi], cand)) {
                 wasPrev = true;
                 break;
               }
@@ -1558,13 +1616,11 @@ function handleSyntheticInsert(
     return failResult(toolId, 'IMPORT_FAILED', 'Falha ao importar item sint\u00e9tico para Albert/Itens.');
   }
 
-  var selInfo = getSelectionSpanAndHighestTrack(seq);
-  var startSec = selInfo.hasSpan ? selInfo.startSec : getPlayheadSeconds(seq);
   var defaultDur = typeof opts.durationSeconds === 'number' && isFinite(opts.durationSeconds) && opts.durationSeconds > 0 ? opts.durationSeconds : 5;
-  var durationSec = selInfo.hasSpan ? selInfo.durationSec : defaultDur;
-
-  var busy = collectVideoTrackIntervals(seq);
-  var targetTrack = resolveValetVideoTrack(busy, startSec, durationSec, placement, selInfo.highestVideoTrack);
+  var placementInfo = resolveValetSpanAndVideoTrack(seq, placement, defaultDur);
+  var startSec = placementInfo.startSec;
+  var durationSec = placementInfo.durationSec;
+  var targetTrack = placementInfo.targetTrack;
   var placed = insertVideoItemAtSpan(seq, item, startSec, durationSec, targetTrack);
 
   return {
@@ -1592,13 +1648,11 @@ function handleTextMogrt(
     return failResult('text-mogrt', 'MISSING_MOGRT_PATH', 'Caminho do MOGRT de texto n\u00e3o configurado.');
   }
 
-  var selInfo = getSelectionSpanAndHighestTrack(seq);
-  var startSec = selInfo.hasSpan ? selInfo.startSec : getPlayheadSeconds(seq);
   var defaultDur = typeof opts.durationSeconds === 'number' && isFinite(opts.durationSeconds) && opts.durationSeconds > 0 ? opts.durationSeconds : 5;
-  var durationSec = selInfo.hasSpan ? selInfo.durationSec : defaultDur;
-
-  var busy = collectVideoTrackIntervals(seq);
-  var targetTrack = resolveValetVideoTrack(busy, startSec, durationSec, placement, selInfo.highestVideoTrack);
+  var placementInfo = resolveValetSpanAndVideoTrack(seq, placement, defaultDur);
+  var startSec = placementInfo.startSec;
+  var durationSec = placementInfo.durationSec;
+  var targetTrack = placementInfo.targetTrack;
   var vCount = seq.videoTracks ? colLen(seq.videoTracks) : 0;
   if (targetTrack >= vCount) {
     ensureSequenceTracks(seq, targetTrack + 1 - vCount, 0);
@@ -1715,24 +1769,6 @@ function restoreSeqInOut(
   } catch (eOut) {}
 }
 
-function findTrackClipIndex(tracksObj: any, clip: any): number {
-  if (!tracksObj || !clip) return -1;
-  var tCount = colLen(tracksObj);
-  var cId = clip.nodeId ? String(clip.nodeId) : '';
-  for (var t = 0; t < tCount; t++) {
-    var tr = tracksObj[t];
-    if (!tr || !tr.clips) continue;
-    var n = colLen(tr.clips);
-    for (var c = 0; c < n; c++) {
-      var cand = tr.clips[c];
-      if (cand === clip || (cId && cand && String(cand.nodeId || '') === cId)) {
-        return t;
-      }
-    }
-  }
-  return -1;
-}
-
 function findPlacedClipNearTicks(track: any, targetTicks: number, prevCount: number): any {
   if (!track || !track.clips) return null;
   var afterCount = colLen(track.clips);
@@ -1774,14 +1810,7 @@ function handleNest(project: any, seq: any): Record<string, unknown> {
   for (var i = 0; i < selLen; i++) {
     var sClip = sel[i];
     if (!sClip) continue;
-    var dup = false;
-    for (var d = 0; d < selClips.length; d++) {
-      if (selClips[d] === sClip) {
-        dup = true;
-        break;
-      }
-    }
-    if (dup) continue;
+    if (indexOfDomClip(selClips, sClip) >= 0) continue;
     selClips.push(sClip);
 
     var stTicks = readTimeTicksSafe(sClip.start);
@@ -1833,18 +1862,8 @@ function handleNest(project: any, seq: any): Record<string, unknown> {
     nestErr = eNest;
   }
 
+  restoreActiveSequence(project, seq);
   restoreSeqInOut(seq, savedIn, savedOut);
-
-  if (project && project.activeSequence !== seq) {
-    try {
-      project.activeSequence = seq;
-    } catch (eAct) {}
-    if (typeof project.openSequence === 'function' && seq.sequenceID && project.activeSequence !== seq) {
-      try {
-        project.openSequence(String(seq.sequenceID));
-      } catch (eOpen) {}
-    }
-  }
 
   if (nestErr || !sub) {
     return failResult('nest', 'UNSUPPORTED_NEST', 'Falha ao aninhar sele\u00e7\u00e3o.');
@@ -1892,11 +1911,7 @@ function handleNest(project: any, seq: any): Record<string, unknown> {
     } catch (eSel) {}
   }
 
-  if (project && project.activeSequence !== seq) {
-    try {
-      project.activeSequence = seq;
-    } catch (eAct2) {}
-  }
+  restoreActiveSequence(project, seq);
 
   return {
     ok: true,
@@ -2016,9 +2031,8 @@ function handleFreezeFrame(
     return failResult('freeze-frame', 'IMPORT_FAILED', 'Falha ao importar PNG congelado para Albert/Frames.');
   }
 
-  var selInfo = getSelectionSpanAndHighestTrack(seq);
-  var busy = collectVideoTrackIntervals(seq);
-  var targetTrack = resolveValetVideoTrack(busy, playheadSec, durationSec, placement, selInfo.highestVideoTrack);
+  var placementInfo = resolveValetSpanAndVideoTrack(seq, placement, durationSec, playheadSec, durationSec);
+  var targetTrack = placementInfo.targetTrack;
   var placed = insertVideoItemAtSpan(seq, item, playheadSec, durationSec, targetTrack);
 
   return {
@@ -2055,14 +2069,14 @@ function handlePasteImage(
   }
 
   var playheadSec = getPlayheadSeconds(seq);
-  var durationSec =
+  var defaultDur =
     typeof opts.durationSeconds === 'number' && isFinite(opts.durationSeconds) && opts.durationSeconds > 0
       ? opts.durationSeconds
       : 5;
 
-  var selInfo = getSelectionSpanAndHighestTrack(seq);
-  var busy = collectVideoTrackIntervals(seq);
-  var targetTrack = resolveValetVideoTrack(busy, playheadSec, durationSec, placement, selInfo.highestVideoTrack);
+  var placementInfo = resolveValetSpanAndVideoTrack(seq, placement, defaultDur, playheadSec, defaultDur);
+  var durationSec = placementInfo.durationSec;
+  var targetTrack = placementInfo.targetTrack;
   var placed = insertVideoItemAtSpan(seq, item, playheadSec, durationSec, targetTrack);
 
   return {
@@ -2078,12 +2092,33 @@ function handlePasteImage(
   };
 }
 
+function getFlipEffectSpec(isVertical: boolean): {
+  matchName: string;
+  primaryName: string;
+  qeNames: string[];
+  lowerAltNames: string[];
+} {
+  if (isVertical) {
+    return {
+      matchName: 'AE.ADBE Vertical Flip',
+      primaryName: 'Vertical Flip',
+      qeNames: ['Vertical Flip', 'Virar verticalmente', 'Invers\u00e3o vertical'],
+      lowerAltNames: ['vertical flip', 'invers\u00e3o vertical', 'inversao vertical', 'virar verticalmente'],
+    };
+  }
+  return {
+    matchName: 'AE.ADBE Horizontal Flip',
+    primaryName: 'Horizontal Flip',
+    qeNames: ['Horizontal Flip', 'Virar horizontalmente', 'Invers\u00e3o horizontal'],
+    lowerAltNames: ['horizontal flip', 'invers\u00e3o horizontal', 'inversao horizontal', 'virar horizontalmente'],
+  };
+}
+
 function findFlipComponentIndex(clip: any, isVertical: boolean): number {
   if (!clip || !clip.components) return -1;
-  var targetMatch = isVertical ? 'AE.ADBE Vertical Flip' : 'AE.ADBE Horizontal Flip';
-  var altNames = isVertical
-    ? ['vertical flip', 'invers\u00e3o vertical', 'inversao vertical', 'virar verticalmente']
-    : ['horizontal flip', 'invers\u00e3o horizontal', 'inversao horizontal', 'virar horizontalmente'];
+  var spec = getFlipEffectSpec(isVertical);
+  var targetMatch = spec.matchName;
+  var altNames = spec.lowerAltNames;
 
   var count = colLen(clip.components);
   for (var i = 0; i < count; i++) {
@@ -2102,10 +2137,9 @@ function resolveFlipQeEffect(isVertical: boolean): any {
   if (typeof qe === 'undefined' || !qe || !qe.project || typeof qe.project.getVideoEffectByName !== 'function') {
     return null;
   }
-  var matchName = isVertical ? 'AE.ADBE Vertical Flip' : 'AE.ADBE Horizontal Flip';
-  var names = isVertical
-    ? ['Vertical Flip', 'Virar verticalmente', 'Invers\u00e3o vertical']
-    : ['Horizontal Flip', 'Virar horizontalmente', 'Invers\u00e3o horizontal'];
+  var spec = getFlipEffectSpec(isVertical);
+  var matchName = spec.matchName;
+  var names = spec.qeNames;
 
   try {
     var byMatch = qe.project.getVideoEffectByName(matchName, true);
@@ -2184,11 +2218,10 @@ function handleFlip(seq: any, variant: string): Record<string, unknown> {
 
   enableQeSafe();
   var isVertical = variant === 'alt';
-  var matchName = isVertical ? 'AE.ADBE Vertical Flip' : 'AE.ADBE Horizontal Flip';
-  var primaryName = isVertical ? 'Vertical Flip' : 'Horizontal Flip';
-  var fallbackNames = isVertical
-    ? ['Vertical Flip', 'Virar verticalmente', 'Invers\u00e3o vertical']
-    : ['Horizontal Flip', 'Virar horizontalmente', 'Invers\u00e3o horizontal'];
+  var flipSpec = getFlipEffectSpec(isVertical);
+  var matchName = flipSpec.matchName;
+  var primaryName = flipSpec.primaryName;
+  var fallbackNames = flipSpec.qeNames;
   var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
 
   var appliedCount = 0;
@@ -2415,9 +2448,8 @@ function handleCloseGaps(seq: any, variant: string): Record<string, unknown> {
   var assignedIdList: string[] = [];
 
   function registerClipId(cl: any, prefix: string, tIdx: number, cIdx: number): string {
-    for (var i = 0; i < assignedClipList.length; i++) {
-      if (assignedClipList[i] === cl) return assignedIdList[i];
-    }
+    var existingIdx = indexOfDomClip(assignedClipList, cl);
+    if (existingIdx >= 0) return assignedIdList[existingIdx];
     var cid = getClipStableId(cl, prefix, tIdx, cIdx);
     if (clipRefById[cid]) {
       cid = prefix + ':' + tIdx + ':' + cIdx + ':' + assignedClipList.length;
@@ -2429,19 +2461,16 @@ function handleCloseGaps(seq: any, variant: string): Record<string, unknown> {
   }
 
   function lookupClipId(cl: any): string {
-    for (var i = 0; i < assignedClipList.length; i++) {
-      if (assignedClipList[i] === cl) return assignedIdList[i];
-    }
-    return '';
+    var idx = indexOfDomClip(assignedClipList, cl);
+    return idx >= 0 ? assignedIdList[idx] : '';
   }
 
   function isSelectedClip(cl: any): boolean {
     try {
       if (typeof cl.isSelected === 'function' && cl.isSelected()) return true;
     } catch (eIsSel) {}
-    var nid = cl && cl.nodeId ? String(cl.nodeId) : '';
     for (var i = 0; i < selLen; i++) {
-      if (sel[i] === cl || (nid && sel[i] && String(sel[i].nodeId || '') === nid)) {
+      if (isSameDomClip(sel[i], cl)) {
         return true;
       }
     }
@@ -2765,13 +2794,12 @@ function handleStaggerClips(seq: any, opts: Record<string, any>): Record<string,
   var seenClipObjs: any[] = [];
 
   function markSeen(cl: any): void {
-    seenClipObjs.push(cl);
+    if (indexOfDomClip(seenClipObjs, cl) < 0) {
+      seenClipObjs.push(cl);
+    }
   }
   function isSeen(cl: any): boolean {
-    for (var i = 0; i < seenClipObjs.length; i++) {
-      if (seenClipObjs[i] === cl) return true;
-    }
-    return false;
+    return indexOfDomClip(seenClipObjs, cl) >= 0;
   }
 
   for (var v = 0; v < vMatches.length; v++) {
@@ -2800,10 +2828,12 @@ function handleStaggerClips(seq: any, opts: Record<string, any>): Record<string,
         var linked = vc.getLinkedItems() || [];
         for (var li = 0; li < colLen(linked); li++) {
           var lClip = linked[li];
-          if (!lClip || lClip === vc) continue;
+          if (!lClip || isSameDomClip(lClip, vc)) continue;
           markSeen(lClip);
           if (!linkedAudioMap[vid]) linkedAudioMap[vid] = [];
-          linkedAudioMap[vid].push(lClip);
+          if (indexOfDomClip(linkedAudioMap[vid], lClip) < 0) {
+            linkedAudioMap[vid].push(lClip);
+          }
         }
       } catch (eLk) {}
     }
@@ -2816,21 +2846,8 @@ function handleStaggerClips(seq: any, opts: Record<string, any>): Record<string,
     if (!sClip || isSeen(sClip)) continue;
     markSeen(sClip);
 
-    var aTrackIdx = vTrackCount;
-    if (seq.audioTracks) {
-      var sId = sClip.nodeId ? String(sClip.nodeId) : '';
-      for (var a = 0; a < colLen(seq.audioTracks); a++) {
-        var aTr = seq.audioTracks[a];
-        if (!aTr || !aTr.clips) continue;
-        for (var ac = 0; ac < colLen(aTr.clips); ac++) {
-          var cand = aTr.clips[ac];
-          if (cand === sClip || (sId && cand && String(cand.nodeId || '') === sId)) {
-            aTrackIdx = vTrackCount + a;
-            break;
-          }
-        }
-      }
-    }
+    var foundATrack = findTrackClipIndex(seq.audioTracks, sClip);
+    var aTrackIdx = vTrackCount + (foundATrack >= 0 ? foundATrack : 0);
 
     var aid = getClipStableId(sClip, 'a', aTrackIdx, s);
     if (clipById[aid]) aid = 'a:' + aTrackIdx + ':' + s + ':' + staggerInputs.length;
