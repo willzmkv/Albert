@@ -1236,6 +1236,37 @@ function removeTempAudioTrackSafe(tempTrackIndex: number): void {
   } catch (eRem) {}
 }
 
+function removeTempVideoTrackSafe(tempTrackIndex: number): void {
+  try {
+    var qeSeq = getActiveQeSeqSafe();
+    if (qeSeq && typeof qeSeq.removeVideoTrack === 'function') {
+      qeSeq.removeVideoTrack(tempTrackIndex);
+    }
+  } catch (eRemV) {}
+}
+
+function clearScratchTrackClips(trackObj: any): void {
+  if (!trackObj || !trackObj.clips) return;
+  var count = colLen(trackObj.clips);
+  for (var i = count - 1; i >= 0; i--) {
+    var cl = trackObj.clips[i];
+    if (!cl) continue;
+    try {
+      if (typeof cl.unlink === 'function') {
+        cl.unlink();
+      }
+    } catch (eUnlink) {}
+    try {
+      if (typeof cl.remove === 'function') {
+        cl.remove(false, false);
+      }
+    } catch (eRm) {}
+  }
+}
+
+function isExplicitAlbertSyntheticName(name: string): boolean {
+  return /^Albert (Adjustment|Solid)\s+(?:#[0-9a-f]{6}\s+)?\d+x\d+/i.test(trimStr(name));
+}
 function isBinProjectItem(item: any): boolean {
   if (!item) return false;
   var binVal =
@@ -1333,7 +1364,7 @@ function findImportedClipInBin(
           return ch;
         }
       } catch (eMp) {}
-      if (nameHint && String(ch.name || '') === nameHint) {
+      if (nameHint && isExplicitAlbertSyntheticName(nameHint) && String(ch.name || '') === nameHint) {
         return ch;
       }
     }
@@ -1500,7 +1531,7 @@ function deduplicateTrayClipEntries(rawClips: any[]): TrayClipEntry[] {
 function computeBestBaseTrack(
   placement: TrayInsertOptions['trackPlacement'],
   existingTracks: ClipInterval[][],
-  clips: TrayClipEntry[],
+  layoutClips: TrayLayoutClipInput[],
   isAudioMode: boolean,
   anchorSec: number,
   selectedTracks: number[],
@@ -1516,10 +1547,10 @@ function computeBestBaseTrack(
     return 0;
   }
 
-  var relevantClips: TrayClipEntry[] = [];
-  for (var c = 0; c < clips.length; c++) {
-    if (Boolean(clips[c].isAudio) === isAudioMode) {
-      relevantClips.push(clips[c]);
+  var relevantClips: TrayLayoutClipInput[] = [];
+  for (var c = 0; c < layoutClips.length; c++) {
+    if (Boolean(layoutClips[c].isAudio) === isAudioMode) {
+      relevantClips.push(layoutClips[c]);
     }
   }
   if (relevantClips.length === 0) return 0;
@@ -1532,8 +1563,8 @@ function computeBestBaseTrack(
       var trackOverlaps = false;
       for (var rc = 0; rc < relevantClips.length; rc++) {
         var rClip = relevantClips[rc];
-        var offSec = parseNonNegTicks(rClip.startOffsetTicks, 0) / TRAY_TICKS_PER_SEC;
-        var durSec = parseNonNegTicks(rClip.durationTicks, 0) / TRAY_TICKS_PER_SEC;
+        var offSec = typeof rClip.startOffsetSec === 'number' && isFinite(rClip.startOffsetSec) ? Math.max(0, rClip.startOffsetSec) : 0;
+        var durSec = typeof rClip.durationSec === 'number' && isFinite(rClip.durationSec) ? Math.max(0, rClip.durationSec) : 0;
         var cStart = anchorSec + offSec;
         var cEnd = cStart + durSec;
         if (durSec <= TRACK_OVERLAP_EPS) continue;
@@ -1554,20 +1585,8 @@ function computeBestBaseTrack(
   }
 
   // 'first-free': find lowest baseTrack starting at 0 with zero collisions
-  var layoutInputs: TrayLayoutClipInput[] = [];
-  for (var lc = 0; lc < relevantClips.length; lc++) {
-    var rCl = relevantClips[lc];
-    layoutInputs.push({
-      id: rCl.id,
-      isAudio: isAudioMode,
-      startOffsetSec: parseNonNegTicks(rCl.startOffsetTicks, 0) / TRAY_TICKS_PER_SEC,
-      durationSec: parseNonNegTicks(rCl.durationTicks, 0) / TRAY_TICKS_PER_SEC,
-      videoTrackOffset: rCl.videoTrackOffset,
-      audioTrackOffset: rCl.audioTrackOffset,
-    });
-  }
   var freePlan = planSingleMediaPlacementEs3(
-    layoutInputs,
+    relevantClips,
     anchorSec,
     0,
     'stack-up',
@@ -1626,6 +1645,7 @@ function cleanupStrayOppositeMediaPartners(
   placedClip: any,
   entryIsAudio: boolean,
   prevOppositeRefs: any[],
+  protectedPlacedClips: any[],
   seq: any,
 ): void {
   if (!placedClip || typeof placedClip.getLinkedItems !== 'function') return;
@@ -1645,11 +1665,236 @@ function cleanupStrayOppositeMediaPartners(
           break;
         }
       }
-      if (!existedBefore && loc.clip && typeof loc.clip.remove === 'function') {
+      if (existedBefore) continue;
+      var isProtected = false;
+      for (var k = 0; k < protectedPlacedClips.length; k++) {
+        if (isSameDomClip(protectedPlacedClips[k], loc.clip)) {
+          isProtected = true;
+          break;
+        }
+      }
+      if (!isProtected && loc.clip && typeof loc.clip.remove === 'function') {
         loc.clip.remove(false, false);
       }
     }
   } catch (eClean) {}
+}
+
+function computeEntryTimings(
+  entry: TrayClipEntry,
+  anchorTicks: number,
+  trimToSelection: boolean,
+  selectionSpanTicks: number,
+): {
+  startOffsetTicks: number;
+  savedDurationTicks: number;
+  effectiveDurationTicks: number;
+  isTrimmed: boolean;
+  inPointTicks: number;
+  rawOutTicks: number;
+  outPointTicks: number;
+  targetStartTicks: number;
+} {
+  var startOffsetTicks = parseNonNegTicks(entry.startOffsetTicks, 0);
+  var savedDurationTicks = parseNonNegTicks(entry.durationTicks, 0);
+  var effectiveDurationTicks = trimToSelection
+    ? Math.min(savedDurationTicks, Math.max(0, selectionSpanTicks - startOffsetTicks))
+    : savedDurationTicks;
+  var isTrimmed = effectiveDurationTicks < savedDurationTicks;
+
+  var inPointTicks = parseNonNegTicks(entry.inPointTicks, 0);
+  var rawOutTicks = parseNonNegTicks(entry.outPointTicks, inPointTicks + savedDurationTicks);
+  var srcSpanTicks = Math.max(0, rawOutTicks - inPointTicks);
+  var outPointTicks = rawOutTicks;
+  if (isTrimmed) {
+    if (savedDurationTicks > 0 && srcSpanTicks > 0) {
+      outPointTicks = Math.round(inPointTicks + srcSpanTicks * (effectiveDurationTicks / savedDurationTicks));
+    } else {
+      outPointTicks = inPointTicks + effectiveDurationTicks;
+    }
+  } else if (outPointTicks <= inPointTicks && effectiveDurationTicks > 0) {
+    outPointTicks = inPointTicks + effectiveDurationTicks;
+  }
+
+  return {
+    startOffsetTicks: startOffsetTicks,
+    savedDurationTicks: savedDurationTicks,
+    effectiveDurationTicks: effectiveDurationTicks,
+    isTrimmed: isTrimmed,
+    inPointTicks: inPointTicks,
+    rawOutTicks: rawOutTicks,
+    outPointTicks: outPointTicks,
+    targetStartTicks: anchorTicks + startOffsetTicks,
+  };
+}
+
+function findLinkedPartnerOnTrack(
+  placedPrimaryClip: any,
+  partnerTrackObj: any,
+  targetStartTicks: number,
+  prevPartnerCount: number,
+  partnerTrackType: 'video' | 'audio',
+  partnerTrackIdx: number,
+  seq: any,
+): any {
+  if (placedPrimaryClip && typeof placedPrimaryClip.getLinkedItems === 'function') {
+    try {
+      var linked = placedPrimaryClip.getLinkedItems() || [];
+      var lCount = colLen(linked);
+      for (var i = 0; i < lCount; i++) {
+        var lk = linked[i];
+        if (!lk || isSameDomClip(lk, placedPrimaryClip)) continue;
+        var loc = findTrackClipLocation(seq, lk);
+        if (loc.trackType === partnerTrackType && loc.trackIndex === partnerTrackIdx) {
+          return loc.clip;
+        }
+      }
+    } catch (eLk) {}
+  }
+  return findPlacedClipOnTrack(partnerTrackObj, null, targetStartTicks, prevPartnerCount);
+}
+
+function canCoordinateLinkedAvPair(
+  videoEntry: TrayClipEntry,
+  audioEntry: TrayClipEntry,
+  videoTiming: {
+    startOffsetTicks: number;
+    savedDurationTicks: number;
+    inPointTicks: number;
+    rawOutTicks: number;
+  },
+  seq: any,
+): boolean {
+  if (typeof seq.overwriteClip !== 'function') return false;
+  if (videoEntry.kind === 'mogrt' || videoEntry.kind === 'adjustment' || videoEntry.kind === 'solid') {
+    return false;
+  }
+  var vPath = trimStr(videoEntry.mediaPath);
+  var aPath = trimStr(audioEntry.mediaPath);
+  if (vPath && aPath) {
+    if (normalizePath(vPath) !== normalizePath(aPath)) return false;
+  } else if (videoEntry.kind === 'nested' && !vPath && !aPath) {
+    if (trimStr(videoEntry.clipName) !== trimStr(audioEntry.clipName)) return false;
+  } else {
+    return false;
+  }
+
+  var aStartOff = parseNonNegTicks(audioEntry.startOffsetTicks, 0);
+  var aDur = parseNonNegTicks(audioEntry.durationTicks, 0);
+  var aIn = parseNonNegTicks(audioEntry.inPointTicks, 0);
+  var aOut = parseNonNegTicks(audioEntry.outPointTicks, aIn + aDur);
+  return (
+    aStartOff === videoTiming.startOffsetTicks &&
+    aDur === videoTiming.savedDurationTicks &&
+    aIn === videoTiming.inPointTicks &&
+    aOut === videoTiming.rawOutTicks
+  );
+}
+
+function finalizePlacedTrayClip(
+  seq: any,
+  qeSeq: any,
+  placedClip: any,
+  entry: TrayClipEntry,
+  targetTrack: number,
+  targetStartTicks: number,
+  effectiveDurationTicks: number,
+  isTrimmed: boolean,
+  exactCurve: boolean,
+  warnings: string[],
+): void {
+  if (effectiveDurationTicks > 0) {
+    var shouldForceEnd =
+      isTrimmed ||
+      entry.kind === 'mogrt' ||
+      entry.kind === 'adjustment' ||
+      entry.kind === 'solid' ||
+      entry.kind === 'still';
+    if (shouldForceEnd) {
+      try {
+        placedClip.end = makeTimeTicks(targetStartTicks + effectiveDurationTicks);
+      } catch (eEnd) {}
+    }
+  }
+
+  if (entry.enabled === false) {
+    try {
+      if (typeof placedClip.setDisabled === 'function') {
+        placedClip.setDisabled(true);
+      } else {
+        placedClip.disabled = true;
+      }
+    } catch (eDis) {}
+  }
+
+  if (isArrayVal(entry.effects) && entry.effects.length > 0) {
+    var fxTrackType: 'video' | 'audio' = entry.isAudio ? 'audio' : 'video';
+    var fxRes = applyComponentsToHostClip(
+      seq,
+      qeSeq,
+      placedClip,
+      fxTrackType,
+      targetTrack,
+      entry.effects as Array<Record<string, any>>,
+      exactCurve,
+    );
+    if (fxRes && isArrayVal(fxRes.skippedComponents)) {
+      for (var sk = 0; sk < fxRes.skippedComponents.length; sk++) {
+        warnings.push(entry.clipName + ': ' + fxRes.skippedComponents[sk]);
+      }
+    }
+  }
+}
+
+function resolveProjectItemForEntry(
+  proj: any,
+  binSegments: string[],
+  entry: TrayClipEntry,
+  syntheticPathsByKey: Record<string, string> | undefined,
+  seqDims: { width: number; height: number },
+): any {
+  var projectItem: any = null;
+  if (entry.kind === 'adjustment' || entry.kind === 'solid') {
+    var synthPath = resolveSyntheticPrprojPath(entry, syntheticPathsByKey, seqDims);
+    if (synthPath) {
+      projectItem = ensureBinItemWithProjectReuse(
+        proj,
+        binSegments,
+        synthPath,
+        true,
+        entry.clipName,
+      );
+    }
+  } else if (entry.kind === 'nested') {
+    var nestPath = trimStr(entry.mediaPath);
+    if (nestPath) {
+      projectItem = ensureBinItemWithProjectReuse(proj, binSegments, nestPath, false, entry.clipName);
+    }
+    if (!projectItem) {
+      projectItem = findNestedItemByName(proj, proj.rootItem, entry.clipName);
+    }
+  } else {
+    var mediaPath = trimStr(entry.mediaPath);
+    if (mediaPath) {
+      projectItem = ensureBinItemWithProjectReuse(proj, binSegments, mediaPath, false, entry.clipName);
+    }
+  }
+  return projectItem;
+}
+
+function applyProjectItemInOutTicks(projectItem: any, inPointTicks: number, outPointTicks: number): void {
+  try {
+    if (typeof projectItem.clearInPoint === 'function') projectItem.clearInPoint();
+    if (typeof projectItem.clearOutPoint === 'function') projectItem.clearOutPoint();
+  } catch (eClr) {}
+  try {
+    if (typeof projectItem.setInPoint === 'function') {
+      projectItem.setInPoint(String(inPointTicks), 4);
+    }
+    if (typeof projectItem.setOutPoint === 'function') {
+      projectItem.setOutPoint(String(outPointTicks), 4);
+    }
+  } catch (eInOut) {}
 }
 
 function applyTrayModeToSelection(
@@ -1874,30 +2119,13 @@ export function insertTraySelectionAction(rawOpts: unknown): Record<string, unkn
     var existingVideoTracks = collectTrackIntervalsSec(seq.videoTracks);
     var existingAudioTracks = collectTrackIntervalsSec(seq.audioTracks);
 
-    var baseVideoTrack = computeBestBaseTrack(
-      mergedOpts.trackPlacement,
-      existingVideoTracks,
-      activeClips,
-      false,
-      anchorSec,
-      selectedVideoTracks,
-    );
-    var baseAudioTrack = computeBestBaseTrack(
-      mergedOpts.trackPlacement,
-      existingAudioTracks,
-      activeClips,
-      true,
-      anchorSec,
-      selectedAudioTracks,
-    );
-
     var layoutClips: TrayLayoutClipInput[] = [];
     for (var l = 0; l < activeClips.length; l++) {
       var ac = activeClips[l];
       var acOffTk = parseNonNegTicks(ac.startOffsetTicks, 0);
       var acDurTk = parseNonNegTicks(ac.durationTicks, 0);
       if (trimToSelection) {
-        acDurTk = Math.min(acDurTk, selectionSpanTicks - acOffTk);
+        acDurTk = Math.min(acDurTk, Math.max(0, selectionSpanTicks - acOffTk));
       }
       layoutClips.push({
         id: ac.id,
@@ -1909,6 +2137,23 @@ export function insertTraySelectionAction(rawOpts: unknown): Record<string, unkn
         audioTrackOffset: ac.audioTrackOffset,
       });
     }
+
+    var baseVideoTrack = computeBestBaseTrack(
+      mergedOpts.trackPlacement,
+      existingVideoTracks,
+      layoutClips,
+      false,
+      anchorSec,
+      selectedVideoTracks,
+    );
+    var baseAudioTrack = computeBestBaseTrack(
+      mergedOpts.trackPlacement,
+      existingAudioTracks,
+      layoutClips,
+      true,
+      anchorSec,
+      selectedAudioTracks,
+    );
 
     var placementPlan = planTrayTrackPlacementEs3({
       clips: layoutClips,
@@ -1934,51 +2179,50 @@ export function insertTraySelectionAction(rawOpts: unknown): Record<string, unkn
     var syntheticPathsByKey = opts.syntheticPathsByKey || fileSyntheticMap;
     var seqDims = getSeqDimensions(seq);
 
-    // Map linkGroupId -> resolved audio track index for MOGRT / stray audio checks
-    var linkedAudioTrackByGroup: Record<string, number> = {};
-    for (var ag = 0; ag < activeClips.length; ag++) {
-      var agClip = activeClips[ag];
-      if (agClip.isAudio && agClip.linkGroupId && isSafeRecordKey(agClip.linkGroupId)) {
-        var aResolved = placementPlan.resolvedAudioTracks[agClip.id];
-        if (typeof aResolved === 'number') {
-          linkedAudioTrackByGroup[agClip.linkGroupId] = aResolved;
-        }
+    // Process non-audio entries before audio entries so video+audio link groups coordinate regardless of order
+    var orderedClips: TrayClipEntry[] = [];
+    var audioByLinkGroup: Record<string, TrayClipEntry> = {};
+    for (var ov = 0; ov < activeClips.length; ov++) {
+      var vcItem = activeClips[ov];
+      if (!vcItem.isAudio) {
+        orderedClips.push(vcItem);
+      } else if (vcItem.linkGroupId && isSafeRecordKey(vcItem.linkGroupId)) {
+        audioByLinkGroup[vcItem.linkGroupId] = vcItem;
+      }
+    }
+    for (var oa = 0; oa < activeClips.length; oa++) {
+      if (activeClips[oa].isAudio) {
+        orderedClips.push(activeClips[oa]);
       }
     }
 
     var insertedCount = 0;
     var placedClips: any[] = [];
+    var handledClipIds: string[] = [];
 
-    for (var idx = 0; idx < activeClips.length; idx++) {
-      var entry = activeClips[idx];
-      var startOffsetTicks = parseNonNegTicks(entry.startOffsetTicks, 0);
-      var savedDurationTicks = parseNonNegTicks(entry.durationTicks, 0);
-      var effectiveDurationTicks = trimToSelection
-        ? Math.min(savedDurationTicks, Math.max(0, selectionSpanTicks - startOffsetTicks))
-        : savedDurationTicks;
-      var isTrimmed = effectiveDurationTicks < savedDurationTicks;
-
-      var inPointTicks = parseNonNegTicks(entry.inPointTicks, 0);
-      var rawOutTicks = parseNonNegTicks(entry.outPointTicks, inPointTicks + savedDurationTicks);
-      var srcSpanTicks = Math.max(0, rawOutTicks - inPointTicks);
-      var outPointTicks = rawOutTicks;
-      if (isTrimmed) {
-        if (savedDurationTicks > 0 && srcSpanTicks > 0) {
-          outPointTicks = Math.round(inPointTicks + srcSpanTicks * (effectiveDurationTicks / savedDurationTicks));
-        } else {
-          outPointTicks = inPointTicks + effectiveDurationTicks;
-        }
-      } else if (outPointTicks <= inPointTicks && effectiveDurationTicks > 0) {
-        outPointTicks = inPointTicks + effectiveDurationTicks;
+    for (var idx = 0; idx < orderedClips.length; idx++) {
+      var entry = orderedClips[idx];
+      if (indexOfStr(handledClipIds, entry.id) >= 0) {
+        continue;
       }
 
-      var targetStartTicks = anchorTicks + startOffsetTicks;
+      var timing = computeEntryTimings(entry, anchorTicks, trimToSelection, selectionSpanTicks);
+      var targetStartTicks = timing.targetStartTicks;
       var targetTrack = entry.isAudio
         ? placementPlan.resolvedAudioTracks[entry.id]
         : placementPlan.resolvedVideoTracks[entry.id];
       if (typeof targetTrack !== 'number' || !isFinite(targetTrack) || targetTrack < 0) {
         targetTrack = entry.isAudio ? baseAudioTrack : baseVideoTrack;
       }
+
+      var rawLinkedPartner =
+        !entry.isAudio && entry.linkGroupId && isSafeRecordKey(entry.linkGroupId)
+          ? audioByLinkGroup[entry.linkGroupId]
+          : null;
+      var linkedAudioPartner =
+        rawLinkedPartner && indexOfStr(handledClipIds, rawLinkedPartner.id) < 0
+          ? rawLinkedPartner
+          : null;
 
       var placedClip: any = null;
 
@@ -1991,33 +2235,99 @@ export function insertTraySelectionAction(rawOpts: unknown): Record<string, unkn
         }
         var vTrForMgt = seq.videoTracks ? seq.videoTracks[targetTrack] : null;
         var prevMgtCount = vTrForMgt && vTrForMgt.clips ? colLen(vTrForMgt.clips) : 0;
-        var hasLinkedAudio = Boolean(
-          entry.linkGroupId &&
-            isSafeRecordKey(entry.linkGroupId) &&
-            typeof linkedAudioTrackByGroup[entry.linkGroupId] === 'number',
-        );
-        var mgtAudioIdx = hasLinkedAudio ? linkedAudioTrackByGroup[entry.linkGroupId as string] : 0;
+
+        if (linkedAudioPartner) {
+          var mgtAudioIdx = placementPlan.resolvedAudioTracks[linkedAudioPartner.id];
+          if (typeof mgtAudioIdx !== 'number' || !isFinite(mgtAudioIdx) || mgtAudioIdx < 0) {
+            mgtAudioIdx = baseAudioTrack;
+          }
+          var aTrForMgt = seq.audioTracks ? seq.audioTracks[mgtAudioIdx] : null;
+          var prevMgtACount = aTrForMgt && aTrForMgt.clips ? colLen(aTrForMgt.clips) : 0;
+          var rawLinkedMgtClip: any = null;
+          try {
+            rawLinkedMgtClip = seq.importMGT(mogrtPath, String(targetStartTicks), targetTrack, mgtAudioIdx);
+          } catch (eMgtLinked) {
+            rawLinkedMgtClip = null;
+          }
+          placedClip = findPlacedClipOnTrack(vTrForMgt, rawLinkedMgtClip, targetStartTicks, prevMgtCount);
+          if (!placedClip) {
+            skippedClips.push(entry.clipName || entry.id);
+            warnings.push((entry.clipName || entry.id) + ': falha ao importar MOGRT.');
+            continue;
+          }
+          handledClipIds.push(entry.id);
+          handledClipIds.push(linkedAudioPartner.id);
+          finalizePlacedTrayClip(
+            seq,
+            qeSeq,
+            placedClip,
+            entry,
+            targetTrack,
+            targetStartTicks,
+            timing.effectiveDurationTicks,
+            timing.isTrimmed,
+            exactCurve,
+            warnings,
+          );
+          insertedCount += 1;
+          placedClips.push(placedClip);
+
+          var placedMgtAudio = findLinkedPartnerOnTrack(
+            placedClip,
+            aTrForMgt,
+            targetStartTicks,
+            prevMgtACount,
+            'audio',
+            mgtAudioIdx,
+            seq,
+          );
+          if (placedMgtAudio) {
+            var aMgtTiming = computeEntryTimings(
+              linkedAudioPartner,
+              anchorTicks,
+              trimToSelection,
+              selectionSpanTicks,
+            );
+            finalizePlacedTrayClip(
+              seq,
+              qeSeq,
+              placedMgtAudio,
+              linkedAudioPartner,
+              mgtAudioIdx,
+              aMgtTiming.targetStartTicks,
+              aMgtTiming.effectiveDurationTicks,
+              aMgtTiming.isTrimmed,
+              exactCurve,
+              warnings,
+            );
+            insertedCount += 1;
+            placedClips.push(placedMgtAudio);
+          }
+          continue;
+        }
+
         var canTempAudio = Boolean(
-          !hasLinkedAudio &&
-            qeSeq &&
+          qeSeq &&
             typeof qeSeq.addTracks === 'function' &&
             typeof qeSeq.removeAudioTrack === 'function',
         );
 
         var rawMgtClip: any = null;
         if (canTempAudio) {
-          var tempAIdx = seq.audioTracks ? colLen(seq.audioTracks) : 0;
+          var tempMgtAIdx = seq.audioTracks ? colLen(seq.audioTracks) : 0;
           ensureSequenceTracks(seq, 0, 1);
           try {
-            rawMgtClip = seq.importMGT(mogrtPath, String(targetStartTicks), targetTrack, tempAIdx);
+            rawMgtClip = seq.importMGT(mogrtPath, String(targetStartTicks), targetTrack, tempMgtAIdx);
           } catch (eMgtImp) {
-            removeTempAudioTrackSafe(tempAIdx);
+            clearScratchTrackClips(seq.audioTracks ? seq.audioTracks[tempMgtAIdx] : null);
+            removeTempAudioTrackSafe(tempMgtAIdx);
             rawMgtClip = null;
           }
-          removeTempAudioTrackSafe(tempAIdx);
+          clearScratchTrackClips(seq.audioTracks ? seq.audioTracks[tempMgtAIdx] : null);
+          removeTempAudioTrackSafe(tempMgtAIdx);
         } else {
           try {
-            rawMgtClip = seq.importMGT(mogrtPath, String(targetStartTicks), targetTrack, mgtAudioIdx);
+            rawMgtClip = seq.importMGT(mogrtPath, String(targetStartTicks), targetTrack, 0);
           } catch (eMgtDirect) {
             rawMgtClip = null;
           }
@@ -2029,62 +2339,159 @@ export function insertTraySelectionAction(rawOpts: unknown): Record<string, unkn
           warnings.push((entry.clipName || entry.id) + ': falha ao importar MOGRT.');
           continue;
         }
-      } else {
-        var projectItem: any = null;
-        if (entry.kind === 'adjustment' || entry.kind === 'solid') {
-          var synthPath = resolveSyntheticPrprojPath(entry, syntheticPathsByKey, seqDims);
-          if (synthPath) {
-            projectItem = ensureBinItemWithProjectReuse(
-              proj,
-              binSegments,
-              synthPath,
-              true,
-              entry.clipName,
-            );
-          }
-        } else if (entry.kind === 'nested') {
-          var nestPath = trimStr(entry.mediaPath);
-          if (nestPath) {
-            projectItem = ensureBinItemWithProjectReuse(proj, binSegments, nestPath, false, entry.clipName);
-          }
-          if (!projectItem) {
-            projectItem = findNestedItemByName(proj, proj.rootItem, entry.clipName);
-          }
-        } else {
-          var mediaPath = trimStr(entry.mediaPath);
-          if (mediaPath) {
-            projectItem = ensureBinItemWithProjectReuse(proj, binSegments, mediaPath, false, entry.clipName);
-          }
-        }
+        handledClipIds.push(entry.id);
+        finalizePlacedTrayClip(
+          seq,
+          qeSeq,
+          placedClip,
+          entry,
+          targetTrack,
+          targetStartTicks,
+          timing.effectiveDurationTicks,
+          timing.isTrimmed,
+          exactCurve,
+          warnings,
+        );
+        insertedCount += 1;
+        placedClips.push(placedClip);
+        continue;
+      }
 
-        if (!projectItem) {
+      var projectItem = resolveProjectItemForEntry(
+        proj,
+        binSegments,
+        entry,
+        syntheticPathsByKey,
+        seqDims,
+      );
+      if (!projectItem) {
+        skippedClips.push(entry.clipName || entry.id);
+        warnings.push((entry.clipName || entry.id) + ': item de projeto n\u00e3o encontrado ou falha ao importar.');
+        continue;
+      }
+
+      applyProjectItemInOutTicks(projectItem, timing.inPointTicks, timing.outPointTicks);
+      var startTimeObj = makeTimeTicks(targetStartTicks);
+
+      // Coordinated linked A/V pair insertion in a single seq.overwriteClip call
+      if (linkedAudioPartner && canCoordinateLinkedAvPair(entry, linkedAudioPartner, timing, seq)) {
+        var partnerATrack = placementPlan.resolvedAudioTracks[linkedAudioPartner.id];
+        if (typeof partnerATrack !== 'number' || !isFinite(partnerATrack) || partnerATrack < 0) {
+          partnerATrack = baseAudioTrack;
+        }
+        var coordVTrack = seq.videoTracks ? seq.videoTracks[targetTrack] : null;
+        var coordATrack = seq.audioTracks ? seq.audioTracks[partnerATrack] : null;
+        var prevCoordVCount = coordVTrack && coordVTrack.clips ? colLen(coordVTrack.clips) : 0;
+        var prevCoordACount = coordATrack && coordATrack.clips ? colLen(coordATrack.clips) : 0;
+
+        var coordRaw = seq.overwriteClip(projectItem, startTimeObj, targetTrack, partnerATrack);
+        placedClip = findPlacedClipOnTrack(coordVTrack, coordRaw, targetStartTicks, prevCoordVCount);
+        if (!placedClip) {
           skippedClips.push(entry.clipName || entry.id);
-          warnings.push((entry.clipName || entry.id) + ': item de projeto n\u00e3o encontrado ou falha ao importar.');
+          warnings.push((entry.clipName || entry.id) + ': clipe n\u00e3o localizado na trilha ap\u00f3s inser\u00e7\u00e3o.');
           continue;
         }
 
-        try {
-          if (typeof projectItem.clearInPoint === 'function') projectItem.clearInPoint();
-          if (typeof projectItem.clearOutPoint === 'function') projectItem.clearOutPoint();
-        } catch (eClr) {}
-        try {
-          if (typeof projectItem.setInPoint === 'function') {
-            projectItem.setInPoint(String(inPointTicks), 4);
-          }
-          if (typeof projectItem.setOutPoint === 'function') {
-            projectItem.setOutPoint(String(outPointTicks), 4);
-          }
-        } catch (eInOut) {}
+        handledClipIds.push(entry.id);
+        handledClipIds.push(linkedAudioPartner.id);
+        finalizePlacedTrayClip(
+          seq,
+          qeSeq,
+          placedClip,
+          entry,
+          targetTrack,
+          targetStartTicks,
+          timing.effectiveDurationTicks,
+          timing.isTrimmed,
+          exactCurve,
+          warnings,
+        );
+        insertedCount += 1;
+        placedClips.push(placedClip);
 
-        var tracksCol = entry.isAudio ? seq.audioTracks : seq.videoTracks;
-        var trackObj = tracksCol ? tracksCol[targetTrack] : null;
-        var prevTrackCount = trackObj && trackObj.clips ? colLen(trackObj.clips) : 0;
+        var placedPartnerAudio = findLinkedPartnerOnTrack(
+          placedClip,
+          coordATrack,
+          targetStartTicks,
+          prevCoordACount,
+          'audio',
+          partnerATrack,
+          seq,
+        );
+        if (placedPartnerAudio) {
+          var pATiming = computeEntryTimings(
+            linkedAudioPartner,
+            anchorTicks,
+            trimToSelection,
+            selectionSpanTicks,
+          );
+          finalizePlacedTrayClip(
+            seq,
+            qeSeq,
+            placedPartnerAudio,
+            linkedAudioPartner,
+            partnerATrack,
+            pATiming.targetStartTicks,
+            pATiming.effectiveDurationTicks,
+            pATiming.isTrimmed,
+            exactCurve,
+            warnings,
+          );
+          insertedCount += 1;
+          placedClips.push(placedPartnerAudio);
+        }
+        continue;
+      }
+
+      // Standalone single-stream clip (or unaligned split clip)
+      var tracksCol = entry.isAudio ? seq.audioTracks : seq.videoTracks;
+      var trackObj = tracksCol ? tracksCol[targetTrack] : null;
+      var prevTrackCount = trackObj && trackObj.clips ? colLen(trackObj.clips) : 0;
+      var insertedRaw: any = null;
+
+      var canScratchAudio = Boolean(
+        !entry.isAudio &&
+          typeof seq.overwriteClip === 'function' &&
+          qeSeq &&
+          typeof qeSeq.addTracks === 'function' &&
+          typeof qeSeq.removeAudioTrack === 'function',
+      );
+      var canScratchVideo = Boolean(
+        entry.isAudio &&
+          typeof seq.overwriteClip === 'function' &&
+          qeSeq &&
+          typeof qeSeq.addTracks === 'function' &&
+          typeof qeSeq.removeVideoTrack === 'function',
+      );
+
+      if (canScratchAudio) {
+        var tempAIdx = seq.audioTracks ? colLen(seq.audioTracks) : 0;
+        ensureSequenceTracks(seq, 0, 1);
+        try {
+          insertedRaw = seq.overwriteClip(projectItem, startTimeObj, targetTrack, tempAIdx);
+        } catch (eScratchA) {
+          clearScratchTrackClips(seq.audioTracks ? seq.audioTracks[tempAIdx] : null);
+          removeTempAudioTrackSafe(tempAIdx);
+          throw eScratchA;
+        }
+        clearScratchTrackClips(seq.audioTracks ? seq.audioTracks[tempAIdx] : null);
+        removeTempAudioTrackSafe(tempAIdx);
+      } else if (canScratchVideo) {
+        var tempVIdx = seq.videoTracks ? colLen(seq.videoTracks) : 0;
+        ensureSequenceTracks(seq, 1, 0);
+        try {
+          insertedRaw = seq.overwriteClip(projectItem, startTimeObj, tempVIdx, targetTrack);
+        } catch (eScratchV) {
+          clearScratchTrackClips(seq.videoTracks ? seq.videoTracks[tempVIdx] : null);
+          removeTempVideoTrackSafe(tempVIdx);
+          throw eScratchV;
+        }
+        clearScratchTrackClips(seq.videoTracks ? seq.videoTracks[tempVIdx] : null);
+        removeTempVideoTrackSafe(tempVIdx);
+      } else {
         var prevOppositeRefs = snapshotAllTrackClipRefs(
           entry.isAudio ? seq.videoTracks : seq.audioTracks,
         );
-
-        var startTimeObj = makeTimeTicks(targetStartTicks);
-        var insertedRaw: any = null;
         if (trackObj && typeof trackObj.overwriteClip === 'function') {
           insertedRaw = trackObj.overwriteClip(projectItem, String(targetStartTicks));
         } else if (trackObj && typeof trackObj.insertClip === 'function') {
@@ -2100,57 +2507,39 @@ export function insertTraySelectionAction(rawOpts: unknown): Record<string, unkn
         }
 
         placedClip = findPlacedClipOnTrack(trackObj, insertedRaw, targetStartTicks, prevTrackCount);
-        if (!placedClip) {
-          skippedClips.push(entry.clipName || entry.id);
-          warnings.push((entry.clipName || entry.id) + ': clipe n\u00e3o localizado na trilha ap\u00f3s inser\u00e7\u00e3o.');
-          continue;
-        }
-
-        cleanupStrayOppositeMediaPartners(placedClip, entry.isAudio, prevOppositeRefs, seq);
-      }
-
-      if (effectiveDurationTicks > 0) {
-        var shouldForceEnd =
-          isTrimmed ||
-          entry.kind === 'mogrt' ||
-          entry.kind === 'adjustment' ||
-          entry.kind === 'solid' ||
-          entry.kind === 'still';
-        if (shouldForceEnd) {
-          try {
-            placedClip.end = makeTimeTicks(targetStartTicks + effectiveDurationTicks);
-          } catch (eEnd) {}
+        if (placedClip) {
+          cleanupStrayOppositeMediaPartners(
+            placedClip,
+            entry.isAudio,
+            prevOppositeRefs,
+            placedClips,
+            seq,
+          );
         }
       }
 
-      if (entry.enabled === false) {
-        try {
-          if (typeof placedClip.setDisabled === 'function') {
-            placedClip.setDisabled(true);
-          } else {
-            placedClip.disabled = true;
-          }
-        } catch (eDis) {}
+      if (!placedClip) {
+        placedClip = findPlacedClipOnTrack(trackObj, insertedRaw, targetStartTicks, prevTrackCount);
+      }
+      if (!placedClip) {
+        skippedClips.push(entry.clipName || entry.id);
+        warnings.push((entry.clipName || entry.id) + ': clipe n\u00e3o localizado na trilha ap\u00f3s inser\u00e7\u00e3o.');
+        continue;
       }
 
-      if (isArrayVal(entry.effects) && entry.effects.length > 0) {
-        var fxTrackType: 'video' | 'audio' = entry.isAudio ? 'audio' : 'video';
-        var fxRes = applyComponentsToHostClip(
-          seq,
-          qeSeq,
-          placedClip,
-          fxTrackType,
-          targetTrack,
-          entry.effects as Array<Record<string, any>>,
-          exactCurve,
-        );
-        if (fxRes && isArrayVal(fxRes.skippedComponents)) {
-          for (var sk = 0; sk < fxRes.skippedComponents.length; sk++) {
-            warnings.push(entry.clipName + ': ' + fxRes.skippedComponents[sk]);
-          }
-        }
-      }
-
+      handledClipIds.push(entry.id);
+      finalizePlacedTrayClip(
+        seq,
+        qeSeq,
+        placedClip,
+        entry,
+        targetTrack,
+        targetStartTicks,
+        timing.effectiveDurationTicks,
+        timing.isTrimmed,
+        exactCurve,
+        warnings,
+      );
       insertedCount += 1;
       placedClips.push(placedClip);
     }

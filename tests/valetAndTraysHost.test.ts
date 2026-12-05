@@ -2925,4 +2925,667 @@ describe('traysHost pure helpers and Premiere host actions', () => {
     expect(savedTimeRes.ok).toBe(true);
     expect(v0Clips[v0Clips.length - 1].start.ticks).toBe(String(50 * TICKS_PER_SEC));
   });
+
+  it('inserts linked A/V pair in one seq.overwriteClip call without self-overwrite and isolates standalone A/V clips with scratch tracks', () => {
+    const rootItem = {
+      name: 'Root',
+      type: 2,
+      children: withNumItems<any>([
+        {
+          name: 'Dual.mp4',
+          type: 1,
+          getMediaPath: () => 'D:\\Media\\Dual.mp4',
+          setInPoint: () => {},
+          setOutPoint: () => {},
+        },
+        {
+          name: 'StandV.mp4',
+          type: 1,
+          getMediaPath: () => 'D:\\Media\\StandV.mp4',
+          setInPoint: () => {},
+          setOutPoint: () => {},
+        },
+        {
+          name: 'StandA.mp4',
+          type: 1,
+          getMediaPath: () => 'D:\\Media\\StandA.mp4',
+          setInPoint: () => {},
+          setOutPoint: () => {},
+        },
+      ]),
+    };
+
+    const existingV0 = { nodeId: 'ex-v0', name: 'ExistingVideo.mp4', start: makeMockTime(10), end: makeMockTime(14) };
+    const existingA0 = { nodeId: 'ex-a0', name: 'ExistingAudio.wav', start: makeMockTime(10), end: makeMockTime(14) };
+
+    const videoTracks = withNumTracks<any>([
+      { clips: withNumItems<any>([existingV0]) },
+      { clips: withNumItems<any>([]) },
+    ]);
+    const audioTracks = withNumTracks<any>([
+      { clips: withNumItems<any>([existingA0]) },
+      { clips: withNumItems<any>([]) },
+    ]);
+
+    const overwriteCalls: Array<{ name: string; ticks: string; vIdx: number; aIdx: number }> = [];
+    const removedScratchAudioTracks: number[] = [];
+    const removedScratchVideoTracks: number[] = [];
+    const glowVal = makeProp(0);
+    const volVal = makeProp(0);
+    let nextPlaced = 1;
+
+    function overwriteIntoTrack(trackArr: any[], item: any, startTicks: string, mediaType: string) {
+      // Simulate real Premiere overwrite behavior: remove any clip overlapping [start, start+2s)
+      const sTk = Number(startTicks);
+      const eTk = sTk + 2 * TICKS_PER_SEC;
+      for (let i = trackArr.length - 1; i >= 0; i--) {
+        const c = trackArr[i];
+        const cs = Number(c.start.ticks);
+        const ce = Number(c.end.ticks);
+        if (sTk < ce && cs < eTk) {
+          trackArr.splice(i, 1);
+        }
+      }
+      const placed: any = {
+        nodeId: `ov-${nextPlaced++}`,
+        name: item.name,
+        mediaType,
+        start: { ticks: startTicks, seconds: sTk / TICKS_PER_SEC },
+        end: { ticks: String(eTk), seconds: eTk / TICKS_PER_SEC },
+        components: withNumItems<any>(
+          mediaType === 'Audio'
+            ? [{ matchName: 'ADBE Volume', displayName: 'Volume', properties: withNumItems([Object.assign(volVal, { displayName: 'Level' })]) }]
+            : [],
+        ),
+        remove: () => {
+          const idx = trackArr.indexOf(placed);
+          if (idx >= 0) trackArr.splice(idx, 1);
+        },
+      };
+      trackArr.push(placed);
+      return placed;
+    }
+
+    const seq: any = {
+      sequenceID: 'seq-av',
+      getPlayerPosition: () => makeMockTime(10),
+      getSelection: () => [],
+      setSelection: () => {},
+      videoTracks,
+      audioTracks,
+      overwriteClip: (item: any, timeObj: any, vIdx: number, aIdx: number) => {
+        overwriteCalls.push({ name: item.name, ticks: String(timeObj.ticks), vIdx, aIdx });
+        const vClip = overwriteIntoTrack(videoTracks[vIdx].clips, item, String(timeObj.ticks), 'Video');
+        overwriteIntoTrack(audioTracks[aIdx].clips, item, String(timeObj.ticks), 'Audio');
+        return vClip;
+      },
+    };
+
+    const qeSeq: any = {
+      addTracks: (v: number, _vi: number, a: number) => {
+        for (let i = 0; i < v; i++) videoTracks.push({ clips: withNumItems<any>([]) });
+        for (let i = 0; i < a; i++) audioTracks.push({ clips: withNumItems<any>([]) });
+      },
+      removeAudioTrack: (idx: number) => {
+        removedScratchAudioTracks.push(idx);
+        audioTracks.splice(idx, 1);
+      },
+      removeVideoTrack: (idx: number) => {
+        removedScratchVideoTracks.push(idx);
+        videoTracks.splice(idx, 1);
+      },
+      getVideoTrackAt: (vIdx: number) => {
+        const tr = videoTracks[vIdx];
+        if (!tr) return null;
+        return {
+          numItems: tr.clips.length,
+          getItemAt: (cIdx: number) => {
+            const dc = tr.clips[cIdx];
+            return dc
+              ? {
+                  name: dc.name,
+                  start: dc.start,
+                  addVideoEffect: (fx: { name: string; matchName: string }) => {
+                    dc.components.push({
+                      displayName: fx.name,
+                      matchName: fx.matchName,
+                      properties: withNumItems([Object.assign(glowVal, { displayName: 'Brightness' })]),
+                    });
+                  },
+                }
+              : null;
+          },
+        };
+      },
+      getAudioTrackAt: () => null,
+    };
+
+    installMockGlobals({
+      app: { enableQE: () => {}, project: { rootItem, activeSequence: seq } },
+      qe: {
+        project: {
+          getActiveSequence: () => qeSeq,
+          getVideoEffectByName: (n: string) =>
+            n === 'AE.S_Glow' || n === 'S_Glow' ? { name: 'S_Glow', matchName: 'AE.S_Glow' } : null,
+          getVideoEffectList: (byMatch?: boolean) => (byMatch ? ['AE.S_Glow'] : ['S_Glow']),
+        },
+      },
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    });
+
+    // 1. Linked A/V pair (even with audio listed before video!) stacks onto V1/A1 in ONE overwriteClip call
+    const linkedRes = insertTraySelectionAction({
+      options: { collisionMode: 'stack-up', trackPlacement: 'relative' },
+      tray: {
+        id: 'tray-linked-av',
+        name: 'Linked AV',
+        clips: [
+          {
+            id: 'a1',
+            linkGroupId: 'link-1',
+            clipName: 'Dual.mp4',
+            kind: 'audio',
+            isAudio: true,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mediaPath: 'D:\\Media\\Dual.mp4',
+            effects: [
+              {
+                effectName: 'Volume',
+                matchName: 'ADBE Volume',
+                isAudio: true,
+                properties: [{ paramIndex: 0, displayName: 'Level', kind: 'number', value: -4 }],
+              },
+            ],
+          },
+          {
+            id: 'v1',
+            linkGroupId: 'link-1',
+            clipName: 'Dual.mp4',
+            kind: 'video',
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mediaPath: 'D:\\Media\\Dual.mp4',
+            effects: [
+              {
+                effectName: 'S_Glow',
+                matchName: 'AE.S_Glow',
+                isAudio: false,
+                properties: [{ paramIndex: 0, displayName: 'Brightness', kind: 'number', value: 2.8 }],
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    expect(linkedRes).toEqual({
+      ok: true,
+      mode: 'insert',
+      insertedCount: 2,
+      skippedClips: [],
+      warnings: [],
+    });
+    expect(overwriteCalls).toEqual([
+      { name: 'Dual.mp4', ticks: String(10 * TICKS_PER_SEC), vIdx: 1, aIdx: 1 },
+    ]);
+    expect(videoTracks[1].clips).toHaveLength(1);
+    expect(audioTracks[1].clips).toHaveLength(1);
+    expect(glowVal.getValue()).toBe(2.8);
+    expect(volVal.getValue()).toBe(-4);
+
+    // 2. Standalone video-only clip stacks onto V2 using a temporary scratch audio track (never clobbering A0 or A1!)
+    overwriteCalls.length = 0;
+    const standVRes = insertTraySelectionAction({
+      options: { collisionMode: 'stack-up', trackPlacement: 'relative' },
+      tray: {
+        id: 'tray-stand-v',
+        name: 'Standalone V',
+        clips: [
+          {
+            id: 'sv-only',
+            clipName: 'StandV.mp4',
+            kind: 'video',
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mediaPath: 'D:\\Media\\StandV.mp4',
+            effects: [],
+          },
+        ],
+      },
+    });
+    expect(standVRes.ok).toBe(true);
+    expect(overwriteCalls).toEqual([
+      { name: 'StandV.mp4', ticks: String(10 * TICKS_PER_SEC), vIdx: 2, aIdx: 2 },
+    ]);
+    expect(removedScratchAudioTracks).toEqual([2]);
+    expect(audioTracks).toHaveLength(2);
+    expect(audioTracks[0].clips[0].nodeId).toBe('ex-a0');
+    expect(audioTracks[1].clips).toHaveLength(1);
+
+    // 3. Standalone audio-only clip stacks onto A2 using a temporary scratch video track (never clobbering V0/V1/V2!)
+    overwriteCalls.length = 0;
+    const standARes = insertTraySelectionAction({
+      options: { collisionMode: 'stack-up', trackPlacement: 'relative' },
+      tray: {
+        id: 'tray-stand-a',
+        name: 'Standalone A',
+        clips: [
+          {
+            id: 'sa-only',
+            clipName: 'StandA.mp4',
+            kind: 'audio',
+            isAudio: true,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mediaPath: 'D:\\Media\\StandA.mp4',
+            effects: [],
+          },
+        ],
+      },
+    });
+    expect(standARes.ok).toBe(true);
+    expect(overwriteCalls).toEqual([
+      { name: 'StandA.mp4', ticks: String(10 * TICKS_PER_SEC), vIdx: 3, aIdx: 2 },
+    ]);
+    expect(removedScratchVideoTracks).toEqual([3]);
+    expect(videoTracks).toHaveLength(3);
+    expect(videoTracks[0].clips[0].nodeId).toBe('ex-v0');
+    expect(videoTracks[1].clips).toHaveLength(1);
+    expect(videoTracks[2].clips).toHaveLength(1);
+  });
+
+  it('inserts MOGRT with linked audio entry once via importMGT and applies effects to both without skipping audio', () => {
+    const glowProp = makeProp(0);
+    const volProp = makeProp(0);
+    const videoTracks = withNumTracks<any>([{ clips: withNumItems<any>([]) }]);
+    const audioTracks = withNumTracks<any>([
+      { clips: withNumItems<any>([{ nodeId: 'busy-a0', start: makeMockTime(0), end: makeMockTime(5) }]) },
+      { clips: withNumItems<any>([]) },
+    ]);
+    const importMgtCalls: Array<{ path: string; ticks: string; vIdx: number; aIdx: number }> = [];
+
+    const seq = {
+      sequenceID: 'seq-mgt-av',
+      getPlayerPosition: () => makeMockTime(1),
+      getSelection: () => [],
+      setSelection: () => {},
+      videoTracks,
+      audioTracks,
+      importMGT: (mPath: string, ticks: string, vIdx: number, aIdx: number) => {
+        importMgtCalls.push({ path: mPath, ticks, vIdx, aIdx });
+        const vClip: any = {
+          nodeId: 'mgt-v',
+          name: 'Callout.mogrt',
+          mediaType: 'Video',
+          start: { ticks, seconds: Number(ticks) / TICKS_PER_SEC },
+          end: makeMockTime(Number(ticks) / TICKS_PER_SEC + 3),
+          components: withNumItems<any>([]),
+        };
+        const aClip: any = {
+          nodeId: 'mgt-a',
+          name: 'Callout.mogrt',
+          mediaType: 'Audio',
+          start: { ticks, seconds: Number(ticks) / TICKS_PER_SEC },
+          end: makeMockTime(Number(ticks) / TICKS_PER_SEC + 3),
+          components: withNumItems<any>([
+            { matchName: 'ADBE Volume', displayName: 'Volume', properties: withNumItems([Object.assign(volProp, { displayName: 'Level' })]) },
+          ]),
+        };
+        vClip.getLinkedItems = () => [vClip, aClip];
+        aClip.getLinkedItems = () => [vClip, aClip];
+        videoTracks[vIdx].clips.push(vClip);
+        audioTracks[aIdx].clips.push(aClip);
+        return vClip;
+      },
+    };
+
+    const qeSeq = {
+      getVideoTrackAt: (vIdx: number) => ({
+        numItems: videoTracks[vIdx].clips.length,
+        getItemAt: (cIdx: number) => {
+          const dc = videoTracks[vIdx].clips[cIdx];
+          return dc
+            ? {
+                name: dc.name,
+                start: dc.start,
+                addVideoEffect: (fx: { name: string; matchName: string }) => {
+                  dc.components.push({
+                    displayName: fx.name,
+                    matchName: fx.matchName,
+                    properties: withNumItems([Object.assign(glowProp, { displayName: 'Brightness' })]),
+                  });
+                },
+              }
+            : null;
+        },
+      }),
+      getAudioTrackAt: () => null,
+    };
+
+    installMockGlobals({
+      app: { enableQE: () => {}, project: { rootItem: { name: 'Root', type: 2, children: withNumItems([]) }, activeSequence: seq } },
+      qe: {
+        project: {
+          getActiveSequence: () => qeSeq,
+          getVideoEffectByName: (n: string) =>
+            n === 'AE.S_Glow' || n === 'S_Glow' ? { name: 'S_Glow', matchName: 'AE.S_Glow' } : null,
+          getVideoEffectList: (byMatch?: boolean) => (byMatch ? ['AE.S_Glow'] : ['S_Glow']),
+        },
+      },
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+    });
+
+    const mgtRes = insertTraySelectionAction({
+      options: { collisionMode: 'stack-up', trackPlacement: 'relative' },
+      tray: {
+        id: 'tray-mgt-av',
+        name: 'MOGRT + Audio',
+        clips: [
+          {
+            id: 'mgt-1',
+            linkGroupId: 'link-1',
+            clipName: 'Callout.mogrt',
+            kind: 'mogrt',
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: String(3 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(3 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: 'D:\\Mogrts\\Callout.mogrt',
+            effects: [
+              {
+                effectName: 'S_Glow',
+                matchName: 'AE.S_Glow',
+                isAudio: false,
+                properties: [{ paramIndex: 0, displayName: 'Brightness', kind: 'number', value: 1.9 }],
+              },
+            ],
+          },
+          {
+            id: 'mgt-a1',
+            linkGroupId: 'link-1',
+            clipName: 'Callout.mogrt',
+            kind: 'audio',
+            isAudio: true,
+            startOffsetTicks: '0',
+            durationTicks: String(3 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(3 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            effects: [
+              {
+                effectName: 'Volume',
+                matchName: 'ADBE Volume',
+                isAudio: true,
+                properties: [{ paramIndex: 0, displayName: 'Level', kind: 'number', value: -7 }],
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    expect(mgtRes).toEqual({
+      ok: true,
+      mode: 'insert',
+      insertedCount: 2,
+      skippedClips: [],
+      warnings: [],
+    });
+    expect(importMgtCalls).toEqual([
+      { path: 'D:\\Mogrts\\Callout.mogrt', ticks: String(1 * TICKS_PER_SEC), vIdx: 0, aIdx: 1 },
+    ]);
+    expect(glowProp.getValue()).toBe(1.9);
+    expect(volProp.getValue()).toBe(-7);
+  });
+
+  it('applies trim-to-selection before computeBestBaseTrack and avoids generic Color Matte synthetic bin collisions', () => {
+    function createBinObj(name: string) {
+      const ch = withNumItems<any>([]);
+      return {
+        name,
+        type: 2,
+        children: ch,
+        createBin: (sub: string) => {
+          const b = createBinObj(sub);
+          ch.push(b);
+          return b;
+        },
+      };
+    }
+
+    const rootItem = createBinObj('Root');
+    const importedPaths: string[] = [];
+
+    // Selection guide on A0 [10s, 12s) -> 2s span!
+    // V0 is FREE during [10s, 12s), and has an obstacle ONLY at [12s, 15s) (after trimmed selection end!).
+    const selGuide = {
+      nodeId: 'guide',
+      name: 'Guide',
+      mediaType: 'Audio',
+      start: makeMockTime(10),
+      end: makeMockTime(12),
+    };
+    const laterObstacle = { nodeId: 'obs', name: 'Later.mp4', start: makeMockTime(12), end: makeMockTime(15) };
+    const v0Clips = withNumItems<any>([laterObstacle]);
+    const v1Clips = withNumItems<any>([]);
+    const v2Clips = withNumItems<any>([]);
+
+    const videoTracks = withNumTracks<any>([
+      {
+        clips: v0Clips,
+        overwriteClip: (item: any, startTicks: string) => {
+          const pl = {
+            nodeId: `v0-${v0Clips.length}`,
+            name: item.name,
+            projectItem: item,
+            start: { ticks: startTicks, seconds: Number(startTicks) / TICKS_PER_SEC },
+            end: { ticks: startTicks, seconds: Number(startTicks) / TICKS_PER_SEC },
+          };
+          v0Clips.push(pl);
+          return pl;
+        },
+      },
+      {
+        clips: v1Clips,
+        overwriteClip: (item: any, startTicks: string) => {
+          const pl = {
+            nodeId: `v1-${v1Clips.length}`,
+            name: item.name,
+            projectItem: item,
+            start: { ticks: startTicks, seconds: Number(startTicks) / TICKS_PER_SEC },
+            end: { ticks: startTicks, seconds: Number(startTicks) / TICKS_PER_SEC },
+          };
+          v1Clips.push(pl);
+          return pl;
+        },
+      },
+      {
+        clips: v2Clips,
+        overwriteClip: (item: any, startTicks: string) => {
+          const pl = {
+            nodeId: `v2-${v2Clips.length}`,
+            name: item.name,
+            projectItem: item,
+            start: { ticks: startTicks, seconds: Number(startTicks) / TICKS_PER_SEC },
+            end: { ticks: startTicks, seconds: Number(startTicks) / TICKS_PER_SEC },
+          };
+          v2Clips.push(pl);
+          return pl;
+        },
+      },
+    ]);
+
+    const seq = {
+      sequenceID: 'seq-trim-solid',
+      frameSizeHorizontal: 1920,
+      frameSizeVertical: 1080,
+      getPlayerPosition: () => makeMockTime(10),
+      getSelection: () => [selGuide],
+      setSelection: () => {},
+      videoTracks,
+      audioTracks: withNumTracks([{ clips: withNumItems([selGuide]) }]),
+    };
+
+    installMockGlobals({
+      app: {
+        enableQE: () => {},
+        project: {
+          rootItem,
+          activeSequence: seq,
+          importFiles: (paths: string[], _sup: boolean, bin: any) => {
+            for (const p of paths) {
+              importedPaths.push(p);
+              const subBin = createBinObj(path.basename(p));
+              // Both solids produce generic Premiere item name 'Color Matte' and FourCC '1129270354'!
+              subBin.children.push({
+                name: 'Color Matte',
+                type: 1,
+                sourcePathTag: p,
+                getMediaPath: () => '1129270354',
+              });
+              bin.children.push(subBin);
+            }
+            return true;
+          },
+        },
+      },
+      qe: { project: { getActiveSequence: () => null } },
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    });
+
+    // 1. Trimmed 4s -> 2s clip with 'top' placement must land on V0 (index 0), NOT falsely elevated by [12, 15)!
+    const trimTopRes = insertTraySelectionAction({
+      options: {
+        alignAt: 'playhead',
+        durationMode: 'trim-to-selection',
+        trackPlacement: 'top',
+        collisionMode: 'stack-up',
+      },
+      syntheticPathsByKey: {
+        'solid:#ff0000:1920:1080': 'C:\\Cache\\solid-1920x1080-30-ff0000.prproj',
+        'solid:#0000ff:1920:1080': 'C:\\Cache\\solid-1920x1080-30-0000ff.prproj',
+      },
+      tray: {
+        id: 'tray-trim-solids',
+        name: 'Two Color Mattes',
+        clips: [
+          {
+            id: 's-red',
+            clipName: 'Color Matte',
+            kind: 'solid',
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: String(4 * TICKS_PER_SEC), // Trims down to 2s [10, 12) -> no overlap with [12, 15)!
+            inPointTicks: '0',
+            outPointTicks: String(4 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            syntheticSpec: { kind: 'solid', colorHex: '#FF0000', width: 1920, height: 1080 },
+            effects: [],
+          },
+          {
+            id: 's-blue',
+            clipName: 'Color Matte',
+            kind: 'solid',
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: String(4 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(4 * TICKS_PER_SEC),
+            videoTrackOffset: 2, // V2 (index 2)
+            audioTrackOffset: 0,
+            syntheticSpec: { kind: 'solid', colorHex: '#0000FF', width: 1920, height: 1080 },
+            effects: [],
+          },
+        ],
+      },
+    });
+
+    expect(trimTopRes).toEqual({
+      ok: true,
+      mode: 'insert',
+      insertedCount: 2,
+      skippedClips: [],
+      warnings: [],
+    });
+    // s-red landed on V0 (index 0) because 4s was trimmed to 2s before computeBestBaseTrack('top')!
+    const redPlaced = v0Clips.find((c: any) => c.projectItem?.sourcePathTag?.includes('ff0000'));
+    expect(redPlaced).toBeTruthy();
+    expect(redPlaced.end.ticks).toBe(String(12 * TICKS_PER_SEC));
+    // Both distinct synthetic .prproj files were imported (Blue did NOT reuse Red via generic 'Color Matte' nameHint!)
+    expect(importedPaths).toEqual([
+      'C:\\Cache\\solid-1920x1080-30-ff0000.prproj',
+      'C:\\Cache\\solid-1920x1080-30-0000ff.prproj',
+    ]);
+
+    // 2. Verify 'first-free' + 'trim-to-selection' lands on V1 even with [12, 15) obstacle on V1,
+    // AND Blue solid reuses its own sub-bin item without re-importing or picking Red!
+    v1Clips.push({ nodeId: 'obs-v1', name: 'LaterV1.mp4', start: makeMockTime(12), end: makeMockTime(15) });
+    const trimFirstFreeRes = insertTraySelectionAction({
+      options: {
+        alignAt: 'playhead',
+        durationMode: 'trim-to-selection',
+        trackPlacement: 'first-free',
+        collisionMode: 'stack-up',
+      },
+      syntheticPathsByKey: {
+        'solid:#0000ff:1920:1080': 'C:\\Cache\\solid-1920x1080-30-0000ff.prproj',
+      },
+      tray: {
+        id: 'tray-trim-ff',
+        name: 'Blue Again',
+        clips: [
+          {
+            id: 's-blue-2',
+            clipName: 'Color Matte',
+            kind: 'solid',
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: String(4 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(4 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            syntheticSpec: { kind: 'solid', colorHex: '#0000FF', width: 1920, height: 1080 },
+            effects: [],
+          },
+        ],
+      },
+    });
+    expect(trimFirstFreeRes.ok).toBe(true);
+    const blueReusedPlaced = v1Clips.find((c: any) => c.projectItem?.sourcePathTag?.includes('0000ff'));
+    expect(blueReusedPlaced).toBeTruthy();
+    expect(importedPaths).toHaveLength(2);
+  });
 });
