@@ -38,7 +38,11 @@ import type {
   FolioScope,
   FolioSequenceInfo,
 } from '../../shared/types';
-import { PLATES_FOLDER_NAME } from '../../shared/types';
+import {
+  CURRENT_MOGRT_DEFINITION_SCHEMA_VERSION,
+  MogrtControlType,
+  PLATES_FOLDER_NAME,
+} from '../../shared/types';
 import {
   DEFAULT_CONCIERGE_COMMAND_SHORTCUT,
   DEFAULT_CONCIERGE_SHORTCUT,
@@ -66,7 +70,7 @@ import { filterAssets, scanLibraries } from '../../node/libraryScanner';
 import { PreviewGenerator } from '../../node/previewGenerator';
 import { createBricksTempFile, removeBricksTempFileSafe } from '../../node/bricksBuilder';
 import { listSystemFonts } from '../../node/fontEnumerator';
-import { parseMogrtFile } from '../../node/mogrtParser';
+import { parseAegraphicFile, parseMogrtFile } from '../../node/mogrtParser';
 import { loadAllPremierePresets } from '../../node/prfpsetParser';
 import { getNodeModule, isNodeAvailable } from '../../node/fsBridge';
 import {
@@ -1680,24 +1684,94 @@ function getBackend(): { cfg: ConfigStore; prev: PreviewGenerator } | null {
   return { cfg: storeBackend, prev: previewGen };
 }
 
+const MEDIA_UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
+
+function normalizeMogrtMatchName(raw: string): string {
+  return String(raw ?? '')
+    .replace(/^.*[\\\/]/, '')
+    .replace(/\s+\d+x\d+$/, '')
+    .replace(/\.aegraphic$/i, '')
+    .replace(/\.mogrt$/i, '')
+    .replace(/\s+(?:\(\d+\)|copy(?:\s+\d+)?|c[oó]pia(?:\s+\d+)?)$/i, '')
+    .trim()
+    .toLowerCase();
+}
+
+function extractMediaUuid(mediaPath: string): string | null {
+  const m = MEDIA_UUID_RE.exec(String(mediaPath ?? ''));
+  return m ? m[1].toLowerCase() : null;
+}
+
+function isDefinitionStale(def: MogrtDefinition): boolean {
+  if ((def.schemaVersion ?? 1) < CURRENT_MOGRT_DEFINITION_SCHEMA_VERSION) {
+    return true;
+  }
+  return def.controls.some(
+    (c) => c.type === MogrtControlType.Dropdown && (!c.options || c.options.length === 0),
+  );
+}
+
 function resolveDefinitionForClip(
   clip: RawSelectedClipInfo,
   defs: Record<string, MogrtDefinition>,
 ): MogrtDefinition | null {
-  const cleanName = clip.projectItemName
+  const mediaUuid = extractMediaUuid(clip.mediaPath);
+  const allDefs = Object.values(defs);
+
+  if (mediaUuid) {
+    for (const def of allDefs) {
+      if (
+        def.capsuleId.trim().toLowerCase() === mediaUuid ||
+        def.key.trim().toLowerCase() === mediaUuid
+      ) {
+        return def;
+      }
+    }
+  }
+
+  const rawProjClean = clip.projectItemName
     .replace(/\s+\d+x\d+$/, '')
     .replace(/\.aegraphic$/i, '')
     .replace(/\.mogrt$/i, '')
     .trim()
     .toLowerCase();
+  const cleanProjNorm = normalizeMogrtMatchName(clip.projectItemName);
   const clipBase = clip.clipName.trim().toLowerCase();
+  const clipNorm = normalizeMogrtMatchName(clip.clipName);
 
-  for (const def of Object.values(defs)) {
+  for (const def of allDefs) {
     const defName = def.capsuleName.trim().toLowerCase();
-    if (defName === cleanName || defName === clipBase) {
+    const defStem = normalizeMogrtMatchName(def.sourcePath);
+    if (
+      defName === rawProjClean ||
+      defName === clipBase ||
+      (cleanProjNorm && (defName === cleanProjNorm || defStem === cleanProjNorm)) ||
+      (clipNorm && (defName === clipNorm || defStem === clipNorm))
+    ) {
       return def;
     }
   }
+
+  // Structural param-signature fallback for renamed copies
+  if (clip.params.length >= 2) {
+    const paramNames = new Set(clip.params.map((p) => p.displayName.trim().toLowerCase()));
+    let bestDef: MogrtDefinition | null = null;
+    let bestOverlap = 0;
+    for (const def of allDefs) {
+      const nonGroup = def.controls.filter((c) => c.type !== MogrtControlType.Group);
+      if (nonGroup.length === 0) continue;
+      let matches = 0;
+      for (const ctrl of nonGroup) {
+        if (paramNames.has(ctrl.name.trim().toLowerCase())) matches++;
+      }
+      if (matches >= 2 && matches / paramNames.size >= 0.75 && matches > bestOverlap) {
+        bestOverlap = matches;
+        bestDef = def;
+      }
+    }
+    if (bestDef) return bestDef;
+  }
+
   return null;
 }
 
@@ -2658,31 +2732,68 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       const raw = await hostApi.getSelectionState();
       let defs = get().definitions;
 
-      // Lazy on-demand MOGRT enrichment if not yet parsed during fast folder scan
+      // Lazy on-demand MOGRT enrichment (and refresh stale v1 / empty-option dropdown definitions)
       const backend = getBackend();
       if (backend && raw.editableClips.length > 0) {
+        const fsMod = isNodeAvailable() ? getNodeModule('fs') : null;
         const newlyParsed: MogrtDefinition[] = [];
         for (const clip of raw.editableClips) {
-          if (resolveDefinitionForClip(clip, defs)) continue;
-          const base = clip.projectItemName
-            .replace(/\s+\d+x\d+$/, '')
-            .replace(/\.aegraphic$/i, '')
-            .replace(/\.mogrt$/i, '')
-            .trim()
-            .toLowerCase();
-          const clipNameLow = clip.clipName.trim().toLowerCase();
-          const candidate = get().items.find(
-            (i) =>
-              i.kind === 'mogrt' &&
-              (i.name.trim().toLowerCase() === base || i.name.trim().toLowerCase() === clipNameLow),
-          );
-          if (candidate) {
+          const existing = resolveDefinitionForClip(clip, defs);
+          if (existing && !isDefinitionStale(existing)) continue;
+
+          let parsedDef: MogrtDefinition | null = null;
+          if (existing?.sourcePath && fsMod && fsMod.existsSync(existing.sourcePath)) {
             try {
-              const def = await parseMogrtFile(candidate.path);
-              newlyParsed.push(def);
+              parsedDef = existing.sourcePath.toLowerCase().endsWith('.aegraphic')
+                ? await parseAegraphicFile(existing.sourcePath)
+                : await parseMogrtFile(existing.sourcePath);
+            } catch {
+              parsedDef = null;
+            }
+          }
+
+          if (!parsedDef) {
+            const mediaUuid = extractMediaUuid(clip.mediaPath);
+            const base = clip.projectItemName
+              .replace(/\s+\d+x\d+$/, '')
+              .replace(/\.aegraphic$/i, '')
+              .replace(/\.mogrt$/i, '')
+              .trim()
+              .toLowerCase();
+            const normBase = normalizeMogrtMatchName(clip.projectItemName);
+            const clipNameLow = clip.clipName.trim().toLowerCase();
+            const normClip = normalizeMogrtMatchName(clip.clipName);
+            const candidate = get().items.find((i) => {
+              if (i.kind !== 'mogrt') return false;
+              if (mediaUuid && i.capsuleId?.trim().toLowerCase() === mediaUuid) return true;
+              const itemName = i.name.trim().toLowerCase();
+              const capName = i.capsuleName?.trim().toLowerCase() ?? '';
+              return (
+                itemName === base ||
+                itemName === clipNameLow ||
+                (normBase && (itemName === normBase || capName === normBase)) ||
+                (normClip && (itemName === normClip || capName === normClip))
+              );
+            });
+            if (candidate) {
+              try {
+                parsedDef = await parseMogrtFile(candidate.path);
+              } catch {
+                // fallback to .aegraphic below
+              }
+            }
+          }
+
+          if (!parsedDef && clip.mediaPath && /\.aegraphic$/i.test(clip.mediaPath) && fsMod && fsMod.existsSync(clip.mediaPath)) {
+            try {
+              parsedDef = await parseAegraphicFile(clip.mediaPath);
             } catch {
               // fallback to raw MGT params
             }
+          }
+
+          if (parsedDef) {
+            newlyParsed.push(parsedDef);
           }
         }
         if (newlyParsed.length > 0) {
@@ -2775,7 +2886,20 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
 
   applyPreset: async (preset) => {
     try {
-      await hostApi.applyPreset({ valuesByParamName: preset.valuesByParamName });
+      const dropdownParamNames: string[] = [];
+      const collectDropdowns = (nodes: EnrichedPropertyNode[]) => {
+        for (const n of nodes) {
+          if (n.kind === 'property' && n.controlType === MogrtControlType.Dropdown) {
+            dropdownParamNames.push(n.rawDisplayName ?? n.name);
+          }
+          if (n.children.length > 0) collectDropdowns(n.children);
+        }
+      };
+      collectDropdowns(get().propertyTree);
+      await hostApi.applyPreset({
+        valuesByParamName: preset.valuesByParamName,
+        ...(dropdownParamNames.length > 0 ? { dropdownParamNames } : {}),
+      });
       await get().refreshSelection();
     } catch (err) {
       set({ errorMessage: err instanceof Error ? err.message : String(err) });

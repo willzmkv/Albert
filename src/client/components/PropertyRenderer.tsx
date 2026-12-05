@@ -189,24 +189,53 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
     );
   }
 
-  if (node.controlType === MogrtControlType.Dropdown && node.options) {
+  if (node.controlType === MogrtControlType.Dropdown) {
+    const opts = node.options ?? [];
+    const currentVal = Math.max(1, Math.round(Number(node.value ?? 1) || 1));
+    if (opts.length > 0) {
+      const hasCurrent = currentVal >= 1 && currentVal <= opts.length;
+      return (
+        <div className="prop-row">
+          <div className="prop-row-head">
+            <span className="prop-label">{node.name}</span>
+            {resetBtn}
+          </div>
+          <select
+            className="prop-select"
+            value={currentVal}
+            onChange={(e) => updatePropertyValue(node, 'dropdown', Number(e.target.value))}
+          >
+            {!hasCurrent && (
+              <option value={currentVal}>{`Opção ${currentVal}`}</option>
+            )}
+            {opts.map((opt, idx) => (
+              <option key={idx} value={idx + 1}>
+                {opt}
+              </option>
+            ))}
+          </select>
+        </div>
+      );
+    }
     return (
       <div className="prop-row">
         <div className="prop-row-head">
-          <span className="prop-label">{node.name}</span>
-          {resetBtn}
+          <span className="prop-label">{node.name} (opção)</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <input
+              type="number"
+              className="prop-input num-box"
+              min={1}
+              step={1}
+              value={currentVal}
+              onChange={(e) => {
+                const n = parseInt(e.target.value, 10);
+                if (Number.isFinite(n) && n >= 1) updatePropertyValue(node, 'dropdown', n);
+              }}
+            />
+            {resetBtn}
+          </div>
         </div>
-        <select
-          className="prop-select"
-          value={Number(node.value ?? 1)}
-          onChange={(e) => updatePropertyValue(node, 'dropdown', Number(e.target.value))}
-        >
-          {node.options.map((opt, idx) => (
-            <option key={idx} value={idx + 1}>
-              {opt}
-            </option>
-          ))}
-        </select>
       </div>
     );
   }

@@ -46,9 +46,9 @@ function decodeParamValue(
         bold: dec.bold,
         italic: dec.italic,
         variant: dec.variant,
-        canEditFont: ctrl?.canEditFont ?? dec.canEditFont,
-        canEditSize: ctrl?.canEditFontSize ?? dec.canEditSize,
-        canEditStyle: ctrl?.canEditFontStyle ?? dec.canEditStyle,
+        canEditFont: Boolean(ctrl?.canEditFont || dec.canEditFont),
+        canEditSize: Boolean(ctrl?.canEditFontSize || dec.canEditSize),
+        canEditStyle: Boolean(ctrl?.canEditFontStyle || dec.canEditStyle),
       };
       return val;
     } catch {
@@ -71,15 +71,53 @@ function decodeParamValue(
   return param.value;
 }
 
+function matchControlToParam(
+  ctrl: MogrtControlDef,
+  clip: RawSelectedClipInfo,
+  usedParamIndices: Set<number>,
+  directAligned: boolean,
+): RawClipParam | undefined {
+  if (directAligned) {
+    const direct = clip.params[ctrl.index];
+    if (direct && !usedParamIndices.has(direct.index)) {
+      usedParamIndices.add(direct.index);
+      return direct;
+    }
+  }
+  const exact = clip.params.find(
+    (p) => !usedParamIndices.has(p.index) && p.displayName === ctrl.name,
+  );
+  if (exact) {
+    usedParamIndices.add(exact.index);
+    return exact;
+  }
+  const lowName = ctrl.name.trim().toLowerCase();
+  const fuzzy = clip.params.find(
+    (p) => !usedParamIndices.has(p.index) && p.displayName.trim().toLowerCase() === lowName,
+  );
+  if (fuzzy) {
+    usedParamIndices.add(fuzzy.index);
+    return fuzzy;
+  }
+  return undefined;
+}
+
 function buildSingleClipNodes(
   clip: RawSelectedClipInfo,
   def: MogrtDefinition | null,
 ): EnrichedPropertyNode[] {
-  const hasMatchingControls = Boolean(def && def.controls.length === clip.params.length);
+  if (def && def.controls.length > 0) {
+    const directAligned =
+      def.controls.length === clip.params.length &&
+      def.controls.every(
+        (ctrl) =>
+          ctrl.type === MogrtControlType.Group ||
+          clip.params[ctrl.index]?.displayName === ctrl.name,
+      );
 
-  if (hasMatchingControls && def) {
     const nodeById = new Map<string, EnrichedPropertyNode>();
     const childIdSet = new Set<string>();
+    const usedParamIndices = new Set<number>();
 
     for (const ctrl of def.controls) {
       if (ctrl.type === MogrtControlType.Group && ctrl.childrenIds) {
@@ -88,9 +126,6 @@ function buildSingleClipNodes(
     }
 
     for (const ctrl of def.controls) {
-      const param = clip.params[ctrl.index];
-      if (!param) continue;
-
       if (ctrl.type === MogrtControlType.Group) {
         nodeById.set(ctrl.id, {
           id: `grp-${ctrl.id}`,
@@ -98,26 +133,43 @@ function buildSingleClipNodes(
           kind: 'group',
           children: [],
         });
-      } else {
-        nodeById.set(ctrl.id, {
-          id: `prop-${ctrl.index}-${ctrl.name}`,
-          name: ctrl.name,
-          kind: 'property',
-          controlType: ctrl.type,
-          paramIndex: ctrl.index,
-          rawDisplayName: param.displayName,
-          value: decodeParamValue(param, ctrl, clip, def),
-          defaultValue: ctrl.defaultValue,
-          sliderMin: ctrl.sliderMin,
-          sliderMax: ctrl.sliderMax,
-          options: ctrl.options,
-          comment: ctrl.comment,
-          graphicWidth: def.width,
-          graphicHeight: def.height,
-          isDuration: ctrl.isDuration,
-          children: [],
-        });
+        continue;
       }
+
+      const param = matchControlToParam(ctrl, clip, usedParamIndices, directAligned);
+      if (!param) {
+        if (ctrl.type === MogrtControlType.Comment || ctrl.type === MogrtControlType.Media) {
+          nodeById.set(ctrl.id, {
+            id: `prop-${ctrl.index}-${ctrl.name}`,
+            name: ctrl.name,
+            kind: 'property',
+            controlType: ctrl.type,
+            value: ctrl.defaultValue,
+            comment: ctrl.comment,
+            children: [],
+          });
+        }
+        continue;
+      }
+
+      nodeById.set(ctrl.id, {
+        id: `prop-${param.index}-${ctrl.name}`,
+        name: ctrl.name,
+        kind: 'property',
+        controlType: ctrl.type,
+        paramIndex: param.index,
+        rawDisplayName: param.displayName,
+        value: decodeParamValue(param, ctrl, clip, def),
+        defaultValue: ctrl.defaultValue,
+        sliderMin: ctrl.sliderMin,
+        sliderMax: ctrl.sliderMax,
+        options: ctrl.options,
+        comment: ctrl.comment,
+        graphicWidth: def.width,
+        graphicHeight: def.height,
+        isDuration: ctrl.isDuration,
+        children: [],
+      });
     }
 
     for (const ctrl of def.controls) {
@@ -138,7 +190,31 @@ function buildSingleClipNodes(
         if (node) roots.push(node);
       }
     }
-    return roots;
+
+    for (const param of clip.params) {
+      if (usedParamIndices.has(param.index)) continue;
+      if (def.controls.some((c) => c.type === MogrtControlType.Group && c.name === param.displayName)) {
+        continue;
+      }
+      const inferred = inferControlType(param);
+      roots.push({
+        id: `prop-${param.index}-${param.displayName}`,
+        name: param.displayName,
+        kind: 'property',
+        controlType: inferred,
+        paramIndex: param.index,
+        rawDisplayName: param.displayName,
+        value: decodeParamValue(param, undefined, clip, def),
+        graphicWidth: def.width,
+        graphicHeight: def.height,
+        isDuration: param.displayName === 'Duration',
+        children: [],
+      });
+    }
+
+    if (roots.length > 0) {
+      return roots;
+    }
   }
 
   return clip.params.map((param) => {

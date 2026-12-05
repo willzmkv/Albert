@@ -219,8 +219,17 @@ export function setPropertyValueAction(opts: {
   return { ok: true };
 }
 
+function containsNameEs3(arr: string[] | undefined, target: string): boolean {
+  if (!arr || !arr.length) return false;
+  for (var i = 0; i < arr.length; i++) {
+    if (arr[i] === target) return true;
+  }
+  return false;
+}
+
 export function applyPresetAction(opts: {
   valuesByParamName: Record<string, unknown>;
+  dropdownParamNames?: string[];
   graphicWidth?: number;
   graphicHeight?: number;
 }): { ok: boolean } {
@@ -241,6 +250,8 @@ export function applyPresetAction(opts: {
           prop.setColorValue(rgba[0], rgba[1], rgba[2], rgba[3], true);
         } else if (checkIsTextJson(prop.getValue()) && val && typeof val === 'object') {
           prop.setValue(encodeTextParamJson(String(prop.getValue()), val as TextPatch), true);
+        } else if (containsNameEs3(opts.dropdownParamNames, name) && typeof val === 'number') {
+          prop.setValue(dropdownToPremiere(Number(val)), true);
         } else {
           prop.setValue(val, true);
         }

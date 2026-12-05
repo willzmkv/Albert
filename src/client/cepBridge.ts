@@ -560,8 +560,10 @@ export const hostApi = {
     graphicWidth?: number;
     graphicHeight?: number;
   }) => callJsx<{ ok: boolean }>('setPropertyValue', payload),
-  applyPreset: (payload: { valuesByParamName: Record<string, unknown> }) =>
-    callJsx<{ ok: boolean }>('applyPreset', payload),
+  applyPreset: (payload: {
+    valuesByParamName: Record<string, unknown>;
+    dropdownParamNames?: string[];
+  }) => callJsx<{ ok: boolean }>('applyPreset', payload),
   applyPalette: (payload: { colors: number[][] }) => callJsx<{ ok: boolean }>('applyPalette', payload),
   insertMogrt: (payload: InsertMogrtPayload & { durationSeconds?: number }) =>
     callJsx<{ ok: boolean; clipNodeId: string | null }>('insertMogrt', payload),

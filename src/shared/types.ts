@@ -103,7 +103,10 @@ export interface MogrtControlDef {
   isDuration?: boolean;
 }
 
+export const CURRENT_MOGRT_DEFINITION_SCHEMA_VERSION = 2;
+
 export interface MogrtDefinition {
+  schemaVersion?: number;
   key: string;
   capsuleId: string;
   capsuleName: string;

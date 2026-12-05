@@ -210,6 +210,99 @@ describe('selectionEnricher', () => {
     const tree = buildEnrichedPropertyTree(raw, () => null);
     expect(tree[0].children.map((n) => n.name)).toEqual(['Opacity']);
   });
+
+  it('preserves Dropdown options and Groups even when Premiere omits Group items (length mismatch)', () => {
+    const def: MogrtDefinition = {
+      schemaVersion: 2,
+      key: 'cap-diolinux-resp',
+      capsuleId: 'cap-diolinux-resp',
+      capsuleName: 'Diolinux Responde',
+      sourcePath: 'G:\\MOGRT\\Diolinux Responde.mogrt',
+      width: 1920,
+      height: 1080,
+      durationSeconds: 5,
+      frameRate: 30,
+      hasAudio: false,
+      usedFonts: [],
+      hasThumbPng: false,
+      hasThumbMp4: false,
+      controls: [
+        {
+          id: 'grp-badge',
+          index: 0,
+          type: MogrtControlType.Group,
+          name: 'Grupo Badge',
+          defaultValue: null,
+          childrenIds: ['dd-badge'],
+        },
+        {
+          id: 'dd-badge',
+          index: 1,
+          type: MogrtControlType.Dropdown,
+          name: 'Badge do Membro',
+          defaultValue: 1,
+          options: ['Novo membro', '1 mês', '2 meses'],
+        },
+        {
+          id: 'sl-max',
+          index: 2,
+          type: MogrtControlType.Slider,
+          name: 'Fonte Maxima',
+          defaultValue: 72,
+          sliderMin: 10,
+          sliderMax: 150,
+        },
+      ],
+    };
+
+    // Premiere omits Group container from mgt.properties -> length 2 vs def.controls length 3
+    const raw: RawSelectionState = {
+      hasSequence: true,
+      sequenceId: 'seq-1',
+      sequenceName: 'Main',
+      sequenceWidth: 1920,
+      sequenceHeight: 1080,
+      frameRate: 30,
+      totalSelectedClips: 1,
+      truncatedCount: 0,
+      editableClips: [
+        {
+          clipNodeId: 'clip-1',
+          clipName: 'Diolinux Responde',
+          mediaPath: 'C:\\Temp\\Diolinux Responde.aegraphic',
+          projectItemName: 'Diolinux Responde.aegraphic',
+          startSeconds: 0,
+          endSeconds: 5,
+          durationSeconds: 5,
+          trackIndex: 0,
+          clipIndex: 0,
+          params: [
+            { index: 0, displayName: 'Badge do Membro', value: 2, isColor: false, isTextJson: false },
+            { index: 1, displayName: 'Fonte Maxima', value: 75, isColor: false, isTextJson: false },
+          ],
+        },
+      ],
+    };
+
+    const tree = buildEnrichedPropertyTree(raw, () => def);
+    const group = tree[0].children.find((n) => n.kind === 'group' && n.name === 'Grupo Badge');
+    expect(group).toBeTruthy();
+    expect(group!.children[0]).toMatchObject({
+      name: 'Badge do Membro',
+      controlType: MogrtControlType.Dropdown,
+      paramIndex: 0,
+      value: 3, // 0-based 2 -> 1-based 3 ('2 meses')
+      options: ['Novo membro', '1 mês', '2 meses'],
+    });
+    const slider = tree[0].children.find((n) => n.name === 'Fonte Maxima');
+    expect(slider).toMatchObject({
+      controlType: MogrtControlType.Slider,
+      paramIndex: 1,
+      sliderMin: 10,
+      sliderMax: 150,
+      value: 75,
+    });
+  });
 });
 
 describe('useAlbertStore curves integration', () => {
@@ -3820,6 +3913,173 @@ describe('useAlbertStore Etapa 3 Transform, Curve Meta, Presets & Preview', () =
         folioTrashToast: null,
         folioProjectState: null,
       });
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('refreshes stale Dropdown definitions with empty options and resolves .aegraphic fallback when unindexed', async () => {
+    const os = await import('node:os');
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const JSZip = (await import('jszip')).default;
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'albert-dd-'));
+
+    const prevCep = (globalThis as Record<string, unknown>).__adobe_cep__;
+    const prevAppData = process.env.LOCALAPPDATA;
+    process.env.LOCALAPPDATA = tmpDir;
+
+    try {
+      // Write a real .mogrt with menucontent
+      const mogrtPath = path.join(tmpDir, 'BadgeTest.mogrt');
+      const mZip = new JSZip();
+      mZip.file(
+        'definition.json',
+        JSON.stringify({
+          capsuleID: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+          capsuleName: 'BadgeTest',
+          clientControls: [
+            {
+              id: 'dd1',
+              type: 13,
+              uiName: { strDB: [{ localeString: 'en_US', str: 'Badge do Membro' }] },
+              value: 2,
+              menucontent: [
+                { strDB: [{ localeString: 'en_US', str: 'Novo membro' }] },
+                { strDB: [{ localeString: 'en_US', str: '1 mês' }] },
+                { strDB: [{ localeString: 'en_US', str: '2 meses' }] },
+              ],
+            },
+          ],
+        }),
+      );
+      fs.writeFileSync(mogrtPath, await mZip.generateAsync({ type: 'nodebuffer' }));
+
+      // Stale v1 cached definition with options: []
+      const staleDef: MogrtDefinition = {
+        key: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+        capsuleId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+        capsuleName: 'BadgeTest',
+        sourcePath: mogrtPath,
+        width: 1920,
+        height: 1080,
+        durationSeconds: 4,
+        frameRate: 30,
+        hasAudio: false,
+        usedFonts: [],
+        hasThumbPng: false,
+        hasThumbMp4: false,
+        controls: [
+          {
+            id: 'dd1',
+            index: 0,
+            type: MogrtControlType.Dropdown,
+            name: 'Badge do Membro',
+            defaultValue: 1,
+            options: [],
+          },
+        ],
+      };
+
+      const selSpy = vi.spyOn(cepBridge.hostApi, 'getSelectionState').mockResolvedValue({
+        hasSequence: true,
+        sequenceId: 'seq-1',
+        sequenceName: 'Main',
+        sequenceWidth: 1920,
+        sequenceHeight: 1080,
+        frameRate: 30,
+        totalSelectedClips: 1,
+        truncatedCount: 0,
+        editableClips: [
+          {
+            clipNodeId: 'clip-dd',
+            clipName: 'Renamed Timeline Clip',
+            mediaPath: path.join(
+              tmpDir,
+              'Motion Graphics Template Media',
+              'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+              'BadgeTest (Copy).aegraphic',
+            ),
+            projectItemName: 'BadgeTest (Copy).aegraphic',
+            startSeconds: 0,
+            endSeconds: 4,
+            durationSeconds: 4,
+            trackIndex: 0,
+            clipIndex: 0,
+            params: [
+              { index: 0, displayName: 'Badge do Membro', value: 2, isColor: false, isTextJson: false },
+            ],
+          },
+        ],
+      });
+
+      (globalThis as Record<string, unknown>).__adobe_cep__ = { evalScript: () => {} };
+      useAlbertStore.setState({
+        definitions: { [staleDef.capsuleId]: staleDef },
+        items: [],
+      });
+
+      await useAlbertStore.getState().refreshSelection();
+      const ddNode = useAlbertStore
+        .getState()
+        .propertyTree[0]?.children.find((c) => c.name === 'Badge do Membro');
+      expect(ddNode?.controlType).toBe(MogrtControlType.Dropdown);
+      expect(ddNode?.options).toEqual(['Novo membro', '1 mês', '2 meses']);
+      expect(ddNode?.value).toBe(3);
+
+      // 2. Completely unindexed MOGRT whose .aegraphic exists on disk: fallback parses CCtl dropdowns directly
+      const aeDir = path.join(
+        tmpDir,
+        'Motion Graphics Template Media',
+        'bbbbbbbb-cccc-dddd-eeee-ffffffffffff',
+      );
+      fs.mkdirSync(aeDir, { recursive: true });
+      const aePath = path.join(aeDir, 'UnindexedBadge.aegraphic');
+      const outerSample =
+        'G:\\(a)Premiere - MOGRT - Organizados (06-04)\\MOGRT\\YouTube Comments\\Pergunta de Membro - Diolinux.mogrt';
+      if (fs.existsSync(outerSample)) {
+        const outerZip = await JSZip.loadAsync(fs.readFileSync(outerSample));
+        fs.writeFileSync(aePath, await outerZip.file('project.aegraphic')!.async('nodebuffer'));
+        selSpy.mockResolvedValueOnce({
+          hasSequence: true,
+          sequenceId: 'seq-1',
+          sequenceName: 'Main',
+          sequenceWidth: 1920,
+          sequenceHeight: 1080,
+          frameRate: 30,
+          totalSelectedClips: 1,
+          truncatedCount: 0,
+          editableClips: [
+            {
+              clipNodeId: 'clip-unindexed',
+              clipName: 'Custom Renamed',
+              mediaPath: aePath,
+              projectItemName: 'UnindexedBadge.aegraphic',
+              startSeconds: 0,
+              endSeconds: 4,
+              durationSeconds: 4,
+              trackIndex: 0,
+              clipIndex: 0,
+              params: [
+                { index: 0, displayName: 'Badge do Membro', value: 2, isColor: false, isTextJson: false },
+              ],
+            },
+          ],
+        });
+        useAlbertStore.setState({ definitions: {}, items: [] });
+        await useAlbertStore.getState().refreshSelection();
+        const unindexedNode = useAlbertStore
+          .getState()
+          .propertyTree[0]?.children.find((c) => c.name === 'Badge do Membro');
+        expect(unindexedNode?.controlType).toBe(MogrtControlType.Dropdown);
+        expect(unindexedNode?.options?.slice(0, 3)).toEqual(['Novo membro', '1 mês', '2 meses']);
+        expect(unindexedNode?.value).toBe(3);
+      }
+
+      selSpy.mockRestore();
+    } finally {
+      (globalThis as Record<string, unknown>).__adobe_cep__ = prevCep;
+      process.env.LOCALAPPDATA = prevAppData;
+      useAlbertStore.setState({ definitions: {}, propertyTree: [], selectionRaw: null });
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
