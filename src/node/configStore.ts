@@ -4,19 +4,23 @@ import {
   DEFAULT_CONCIERGE_SHORTCUT,
   resolveEffectiveShortcut,
 } from '../shared/shortcuts';
-import type {
-  AlbertConfig,
-  AssetItem,
-  ConciergeUsageMap,
-  CurveSegmentMetaRecord,
-  EffectStackPreset,
-  EtiquettePrefs,
-  FolderNode,
-  LibraryRootConfig,
-  MogrtDefinition,
-  PaletteRecord,
-  PresetRecord,
-  SavedCurvePreset,
+import {
+  DEFAULT_UPDATER_ALLOWED_HOSTS,
+  DEFAULT_UPDATER_MANIFEST_URL,
+  type AlbertConfig,
+  type AssetItem,
+  type ConciergeUsageMap,
+  type CurveSegmentMetaRecord,
+  type EffectStackPreset,
+  type EtiquettePrefs,
+  type FolderNode,
+  type LibraryRootConfig,
+  type MogrtDefinition,
+  type PaletteRecord,
+  type PresetRecord,
+  type SavedCurvePreset,
+  type UpdaterConfig,
+  type ValetInsertPlacement,
 } from '../shared/types';
 
 export interface CachedLibraryIndex {
@@ -68,6 +72,17 @@ function normalizePathKey(p: string): string {
 }
 
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const VALID_VALET_INSERT_PLACEMENTS = new Set<ValetInsertPlacement>([
+  'above-selection',
+  'top',
+  'first-free',
+]);
+const DEFAULT_VALET_INSERT_PLACEMENT: ValetInsertPlacement = 'above-selection';
+const DEFAULT_VALET_STAGGER_FRAMES = 3;
+const MIN_VALET_STAGGER_FRAMES = 1;
+const MAX_VALET_STAGGER_FRAMES = 120;
+const ALLOWED_HOST_PATTERN =
+  /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
@@ -77,6 +92,117 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 function isSafeRecordKey(key: unknown): key is string {
   return typeof key === 'string' && key.length > 0 && !UNSAFE_OBJECT_KEYS.has(key);
+}
+
+function sanitizeOptionalTrimmedString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function sanitizeValetInsertPlacement(value: unknown): ValetInsertPlacement {
+  return typeof value === 'string' &&
+    VALID_VALET_INSERT_PLACEMENTS.has(value as ValetInsertPlacement)
+    ? (value as ValetInsertPlacement)
+    : DEFAULT_VALET_INSERT_PLACEMENT;
+}
+
+function sanitizeValetStaggerFrames(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return DEFAULT_VALET_STAGGER_FRAMES;
+  }
+  const rounded = Math.round(value);
+  if (rounded < MIN_VALET_STAGGER_FRAMES) return MIN_VALET_STAGGER_FRAMES;
+  if (rounded > MAX_VALET_STAGGER_FRAMES) return MAX_VALET_STAGGER_FRAMES;
+  return rounded;
+}
+
+function sanitizeAllowedHosts(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [...DEFAULT_UPDATER_ALLOWED_HOSTS];
+  }
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== 'string') continue;
+    const host = entry.trim().toLowerCase();
+    if (!host || !ALLOWED_HOST_PATTERN.test(host) || seen.has(host)) continue;
+    seen.add(host);
+    cleaned.push(host);
+  }
+  return cleaned.length > 0 ? cleaned : [...DEFAULT_UPDATER_ALLOWED_HOSTS];
+}
+
+function sanitizeUpdaterConfig(value: unknown): UpdaterConfig {
+  if (!isPlainObject(value)) {
+    return {
+      manifestUrl: DEFAULT_UPDATER_MANIFEST_URL,
+      allowedHosts: [...DEFAULT_UPDATER_ALLOWED_HOSTS],
+      autoCheckOnStartup: true,
+    };
+  }
+  const manifestUrl =
+    typeof value.manifestUrl === 'string'
+      ? value.manifestUrl.trim()
+      : DEFAULT_UPDATER_MANIFEST_URL;
+  const out: UpdaterConfig = {
+    manifestUrl,
+    allowedHosts: sanitizeAllowedHosts(value.allowedHosts),
+    autoCheckOnStartup:
+      typeof value.autoCheckOnStartup === 'boolean' ? value.autoCheckOnStartup : true,
+  };
+  const lastCheckedAt = sanitizeOptionalTrimmedString(value.lastCheckedAt);
+  if (lastCheckedAt !== undefined) {
+    out.lastCheckedAt = lastCheckedAt;
+  }
+  const lastSkippedVersion = sanitizeOptionalTrimmedString(value.lastSkippedVersion);
+  if (lastSkippedVersion !== undefined) {
+    out.lastSkippedVersion = lastSkippedVersion;
+  }
+  return out;
+}
+
+function sanitizeConfig(raw: unknown, defaults: AlbertConfig): AlbertConfig {
+  if (!isPlainObject(raw)) {
+    return defaults;
+  }
+
+  const merged: AlbertConfig = { ...defaults };
+  for (const [k, v] of Object.entries(raw)) {
+    if (isSafeRecordKey(k)) {
+      (merged as unknown as Record<string, unknown>)[k] = v;
+    }
+  }
+
+  merged.libraries = Array.isArray(raw.libraries) ? raw.libraries : defaults.libraries;
+  merged.conciergeShortcut = resolveEffectiveShortcut(
+    merged.conciergeShortcut,
+    DEFAULT_CONCIERGE_SHORTCUT,
+  );
+  merged.conciergeCommandShortcut = resolveEffectiveShortcut(
+    merged.conciergeCommandShortcut,
+    DEFAULT_CONCIERGE_COMMAND_SHORTCUT,
+  );
+
+  merged.valetInsertPlacement = sanitizeValetInsertPlacement(raw.valetInsertPlacement);
+  merged.valetStaggerFrames = sanitizeValetStaggerFrames(raw.valetStaggerFrames);
+
+  const activeValetProfileId = sanitizeOptionalTrimmedString(raw.activeValetProfileId);
+  if (activeValetProfileId !== undefined) {
+    merged.activeValetProfileId = activeValetProfileId;
+  } else {
+    delete merged.activeValetProfileId;
+  }
+
+  const valetTextMogrtPath = sanitizeOptionalTrimmedString(raw.valetTextMogrtPath);
+  if (valetTextMogrtPath !== undefined) {
+    merged.valetTextMogrtPath = valetTextMogrtPath;
+  } else {
+    delete merged.valetTextMogrtPath;
+  }
+
+  merged.updater = sanitizeUpdaterConfig(raw.updater);
+  return merged;
 }
 
 function isValidSavedCurvePreset(value: unknown): value is SavedCurvePreset {
@@ -187,22 +313,13 @@ export class ConfigStore {
       return defaults;
     }
     try {
-      const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<AlbertConfig>;
+      const raw: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
       const defaults = this.buildDefaultConfig();
-      const merged: AlbertConfig = {
-        ...defaults,
-        ...raw,
-        libraries: Array.isArray(raw.libraries) ? raw.libraries : this.buildDefaultLibraries(),
-      };
-      merged.conciergeShortcut = resolveEffectiveShortcut(
-        merged.conciergeShortcut,
-        DEFAULT_CONCIERGE_SHORTCUT,
-      );
-      merged.conciergeCommandShortcut = resolveEffectiveShortcut(
-        merged.conciergeCommandShortcut,
-        DEFAULT_CONCIERGE_COMMAND_SHORTCUT,
-      );
-      return merged;
+      if (!isPlainObject(raw)) {
+        this.saveConfig(defaults);
+        return defaults;
+      }
+      return sanitizeConfig(raw, defaults);
     } catch {
       const defaults = this.buildDefaultConfig();
       this.saveConfig(defaults);
@@ -211,7 +328,8 @@ export class ConfigStore {
   }
 
   public saveConfig(config: AlbertConfig): void {
-    this.writeJson('config.json', config);
+    const defaults = this.buildDefaultConfig();
+    this.writeJson('config.json', sanitizeConfig(config, defaults));
   }
 
   public addLibraryFolder(folderPath: string, customName?: string): AlbertConfig {
@@ -543,6 +661,13 @@ export class ConfigStore {
       conciergeExactCurve: false,
       conciergeShortcut: DEFAULT_CONCIERGE_SHORTCUT,
       conciergeCommandShortcut: DEFAULT_CONCIERGE_COMMAND_SHORTCUT,
+      valetInsertPlacement: DEFAULT_VALET_INSERT_PLACEMENT,
+      valetStaggerFrames: DEFAULT_VALET_STAGGER_FRAMES,
+      updater: {
+        manifestUrl: DEFAULT_UPDATER_MANIFEST_URL,
+        allowedHosts: [...DEFAULT_UPDATER_ALLOWED_HOSTS],
+        autoCheckOnStartup: true,
+      },
     };
   }
 

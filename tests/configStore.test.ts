@@ -11,7 +11,12 @@ import type {
   PresetRecord,
   SavedCurvePreset,
 } from '../src/shared/types';
-import { MogrtControlType } from '../src/shared/types';
+import {
+  DEFAULT_UPDATER_ALLOWED_HOSTS,
+  DEFAULT_UPDATER_MANIFEST_URL,
+  MogrtControlType,
+  type ValetInsertPlacement,
+} from '../src/shared/types';
 
 describe('ConfigStore', () => {
   let tmpDir: string;
@@ -398,5 +403,154 @@ describe('ConfigStore', () => {
     const savedPrefs = store.saveEtiquettePrefs(prefs);
     expect(savedPrefs).toEqual(prefs);
     expect(store.getEtiquettePrefs()).toEqual(prefs);
+  });
+
+  it('creates default Valet and Updater config values without mutating shared constants', () => {
+    const store = new ConfigStore({
+      dataDir: path.join(tmpDir, 'data'),
+      defaultLibraryCandidates: [],
+    });
+
+    const cfg = store.loadConfig();
+    expect(cfg.valetInsertPlacement).toBe('above-selection' satisfies ValetInsertPlacement);
+    expect(cfg.valetStaggerFrames).toBe(3);
+    expect(cfg.valetTextMogrtPath).toBeUndefined();
+    expect(cfg.activeValetProfileId).toBeUndefined();
+    expect(cfg.updater).toEqual({
+      manifestUrl: DEFAULT_UPDATER_MANIFEST_URL,
+      allowedHosts: ['github.com', '*.githubusercontent.com'],
+      autoCheckOnStartup: true,
+    });
+
+    // Mutating returned allowedHosts must not mutate DEFAULT_UPDATER_ALLOWED_HOSTS
+    cfg.updater?.allowedHosts.push('evil.example.com');
+    expect(DEFAULT_UPDATER_ALLOWED_HOSTS).toEqual(['github.com', '*.githubusercontent.com']);
+  });
+
+  it('sanitizes corrupt Valet and Updater config fields to safe defaults on load', () => {
+    const dataDir = path.join(tmpDir, 'data');
+    const store = new ConfigStore({
+      dataDir,
+      defaultLibraryCandidates: [],
+    });
+
+    fs.writeFileSync(
+      path.join(dataDir, 'config.json'),
+      JSON.stringify({
+        libraries: [],
+        bricksEnabled: false,
+        ffmpegPath: '',
+        ffprobePath: '',
+        transitionCutMode: false,
+        includeAudioOnInsert: true,
+        keepTextsOnReplace: true,
+        keepColorsOnReplace: true,
+        valetInsertPlacement: 'invalid-placement',
+        valetStaggerFrames: 999,
+        valetTextMogrtPath: '   ',
+        activeValetProfileId: 123,
+        updater: {
+          manifestUrl: 42,
+          allowedHosts: ['', '   ', 'https://bad/path', 'bad host', '*', 123],
+          autoCheckOnStartup: 'nope',
+          lastCheckedAt: '   ',
+          lastSkippedVersion: null,
+        },
+      }),
+      'utf8',
+    );
+
+    const loadedHigh = store.loadConfig();
+    expect(loadedHigh.valetInsertPlacement).toBe('above-selection');
+    expect(loadedHigh.valetStaggerFrames).toBe(120);
+    expect(loadedHigh.valetTextMogrtPath).toBeUndefined();
+    expect(loadedHigh.activeValetProfileId).toBeUndefined();
+    expect(loadedHigh.updater).toEqual({
+      manifestUrl: DEFAULT_UPDATER_MANIFEST_URL,
+      allowedHosts: ['github.com', '*.githubusercontent.com'],
+      autoCheckOnStartup: true,
+    });
+
+    // Lower clamp & non-finite fallback & non-object updater
+    fs.writeFileSync(
+      path.join(dataDir, 'config.json'),
+      JSON.stringify({
+        libraries: [],
+        valetStaggerFrames: 0,
+        updater: 'corrupted',
+      }),
+      'utf8',
+    );
+    expect(store.loadConfig().valetStaggerFrames).toBe(1);
+    expect(store.loadConfig().updater).toEqual({
+      manifestUrl: DEFAULT_UPDATER_MANIFEST_URL,
+      allowedHosts: ['github.com', '*.githubusercontent.com'],
+      autoCheckOnStartup: true,
+    });
+
+    fs.writeFileSync(
+      path.join(dataDir, 'config.json'),
+      JSON.stringify({
+        libraries: [],
+        valetStaggerFrames: 'not-a-number',
+        updater: {
+          allowedHosts: 'not-an-array',
+        },
+      }),
+      'utf8',
+    );
+    expect(store.loadConfig().valetStaggerFrames).toBe(3);
+    expect(store.loadConfig().updater?.allowedHosts).toEqual([
+      'github.com',
+      '*.githubusercontent.com',
+    ]);
+  });
+
+  it('preserves intentional Valet and Updater config values including empty manifestUrl and custom hosts', () => {
+    const dataDir = path.join(tmpDir, 'data');
+    const store = new ConfigStore({
+      dataDir,
+      defaultLibraryCandidates: [],
+    });
+
+    const initial = store.loadConfig();
+    store.saveConfig({
+      ...initial,
+      activeValetProfileId: '  custom-profile  ',
+      valetInsertPlacement: 'first-free',
+      valetTextMogrtPath: '  D:\\Assets\\Title.mogrt  ',
+      valetStaggerFrames: 7.4,
+      updater: {
+        manifestUrl: '',
+        allowedHosts: ['  GitHub.COM ', '*.Example.ORG  ', 'github.com', '   '],
+        autoCheckOnStartup: false,
+        lastCheckedAt: ' 2026-12-05T01:02:03.000Z ',
+        lastSkippedVersion: ' 1.2.3 ',
+      },
+    });
+
+    const reloaded = new ConfigStore({
+      dataDir,
+      defaultLibraryCandidates: [],
+    }).loadConfig();
+
+    expect(reloaded.activeValetProfileId).toBe('custom-profile');
+    expect(reloaded.valetInsertPlacement).toBe('first-free');
+    expect(reloaded.valetTextMogrtPath).toBe('D:\\Assets\\Title.mogrt');
+    expect(reloaded.valetStaggerFrames).toBe(7);
+    expect(reloaded.updater).toEqual({
+      manifestUrl: '',
+      allowedHosts: ['github.com', '*.example.org'],
+      autoCheckOnStartup: false,
+      lastCheckedAt: '2026-12-05T01:02:03.000Z',
+      lastSkippedVersion: '1.2.3',
+    });
+
+    // Also preserve 'top' placement
+    store.saveConfig({
+      ...reloaded,
+      valetInsertPlacement: 'top',
+    });
+    expect(store.loadConfig().valetInsertPlacement).toBe('top');
   });
 });

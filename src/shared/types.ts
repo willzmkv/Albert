@@ -225,6 +225,11 @@ export interface AlbertConfig {
   conciergeExactCurve?: boolean;
   conciergeShortcut?: string;
   conciergeCommandShortcut?: string;
+  activeValetProfileId?: string;
+  valetInsertPlacement?: ValetInsertPlacement;
+  valetTextMogrtPath?: string;
+  valetStaggerFrames?: number;
+  updater?: UpdaterConfig;
 }
 
 export interface InsertMogrtPayload {
@@ -640,3 +645,184 @@ export interface CurveSegmentMetaRecord {
   segments: Record<string, CurveSegmentMetaSpec>;
   updatedAt: string;
 }
+
+// ============================================================================
+// Valet, Trays & Auto-Updater
+// ============================================================================
+
+export type AlbertHostKind = 'PPRO' | 'AEFT';
+
+export type ValetModifierPage = 'normal' | 'alt' | 'shift';
+export type ValetInsertPlacement = 'above-selection' | 'top' | 'first-free';
+
+export type ValetToolId =
+  | 'new-seq'
+  | 'adj-layer'
+  | 'solid'
+  | 'text-mogrt'
+  | 'nest'
+  | 'freeze-frame'
+  | 'paste-image'
+  | 'flip'
+  | 'remove-ease'
+  | 'fill-frame'
+  | 'close-gaps'
+  | 'marker'
+  | 'anchor-center'
+  | 'stagger-clips';
+
+export type ValetSlotAction =
+  | {
+      kind: 'tool';
+      toolId: ValetToolId;
+      variant?: 'default' | 'alt' | 'shift';
+      colorHex?: string;
+      frames?: number;
+    }
+  | { kind: 'effect'; effectName: string; isAudio?: boolean }
+  | {
+      kind: 'prfpset';
+      presetId: string;
+      presetPath: string;
+      presetName: string;
+      anchorType?: 'in' | 'out' | 'scale';
+      curveMode?: 'baked' | 'exact';
+    }
+  | { kind: 'plate'; plateId: string }
+  | { kind: 'mogrt'; assetPath: string; durationSec?: number }
+  | { kind: 'tray'; trayId: string; mode?: 'insert' | 'apply' };
+
+export interface ValetButtonSlot {
+  label?: string;
+  iconType: 'lucide' | 'badge';
+  iconValue: string;
+  accentColor?: string;
+  action: ValetSlotAction;
+}
+
+export interface ValetButtonDef {
+  id: string;
+  order: number;
+  normal: ValetButtonSlot;
+  alt?: ValetButtonSlot;
+  shift?: ValetButtonSlot;
+}
+
+export interface ValetProfile {
+  id: string;
+  name: string;
+  host: AlbertHostKind;
+  columns?: number;
+  buttons: ValetButtonDef[];
+  updatedAt: string;
+}
+
+export type TrayClipKind =
+  | 'video'
+  | 'audio'
+  | 'nested'
+  | 'adjustment'
+  | 'mogrt'
+  | 'still'
+  | 'solid';
+
+export interface TrayClipEffectSnapshot {
+  effectName: string;
+  matchName: string;
+  isAudio?: boolean;
+  enabled?: boolean;
+  properties: EffectPresetParamSnapshot[];
+}
+
+export interface TrayClipEntry {
+  id: string;
+  linkGroupId?: string;
+  clipName: string;
+  kind: TrayClipKind;
+  isAudio: boolean;
+  startOffsetTicks: string;
+  durationTicks: string;
+  inPointTicks: string;
+  outPointTicks: string;
+  videoTrackOffset: number;
+  audioTrackOffset: number;
+  mediaPath?: string;
+  mogrtPath?: string;
+  syntheticSpec?: {
+    kind: 'adjustment' | 'solid';
+    colorHex?: string;
+    width?: number;
+    height?: number;
+  };
+  speed?: number;
+  enabled?: boolean;
+  effects: TrayClipEffectSnapshot[];
+}
+
+export interface TrayInsertOptions {
+  action: 'insert' | 'apply';
+  alignAt: 'playhead' | 'selection-start' | 'selection-center' | 'saved-time';
+  durationMode: 'saved' | 'trim-to-selection';
+  trackPlacement: 'relative' | 'top' | 'first-free';
+  collisionMode: 'stack-up' | 'overwrite';
+}
+
+export interface TrayItem {
+  id: string;
+  name: string;
+  folder: string;
+  host: AlbertHostKind;
+  createdAt: string;
+  updatedAt: string;
+  totalDurationTicks: string;
+  videoClipCount: number;
+  audioClipCount: number;
+  savedStartTicks: string;
+  defaultInsertOptions: TrayInsertOptions;
+  clips: TrayClipEntry[];
+}
+
+export interface TrayProfile {
+  id: string;
+  name: string;
+  host: AlbertHostKind;
+  items: TrayItem[];
+  updatedAt: string;
+}
+
+export interface UpdaterConfig {
+  manifestUrl: string;
+  allowedHosts: string[];
+  autoCheckOnStartup: boolean;
+  lastCheckedAt?: string;
+  lastSkippedVersion?: string;
+}
+
+export interface UpdaterManifest {
+  version: string;
+  releasedAt: string;
+  notes: string[];
+  minHostVersion?: string;
+  packageUrl: string;
+  sha256: string;
+}
+
+export interface UpdaterStateSnapshot {
+  currentVersion: string;
+  checking: boolean;
+  downloading: boolean;
+  availableManifest: UpdaterManifest | null;
+  pendingResult: {
+    status: 'pending' | 'installed' | 'failed';
+    version?: string;
+    message?: string;
+  } | null;
+  lastError: string | null;
+}
+
+export const DEFAULT_UPDATER_MANIFEST_URL =
+  'https://github.com/willzmkv/Albert/releases/latest/download/albert-update.json';
+export const DEFAULT_UPDATER_ALLOWED_HOSTS: string[] = [
+  'github.com',
+  '*.githubusercontent.com',
+];
