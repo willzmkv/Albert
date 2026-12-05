@@ -435,6 +435,17 @@ describe('ValetStore', () => {
     expect(overwritten.name).toBe('Studio v2');
     expect(store.loadProfiles().filter((p) => p.id === 'importado-studio')).toHaveLength(1);
 
+    // Reject explicit invalid targetProfileId (prototype pollution, blank, whitespace)
+    expect(() =>
+      store.importProfileJson(exportedRaw, { targetProfileId: '__proto__' }),
+    ).toThrow();
+    expect(() =>
+      store.importProfileJson(exportedRaw, { targetProfileId: '   ' }),
+    ).toThrow();
+    expect(() =>
+      store.importProfileJson(exportedRaw, { targetProfileId: 'has space' }),
+    ).toThrow();
+
     // Reject malformed / wrong schema / prototype-pollution payloads
     expect(() => store.importProfileJson('not-json')).toThrow();
     expect(() => store.importProfileJson('[]')).toThrow();
@@ -610,5 +621,9 @@ describe('ValetStore', () => {
     ).toBeNull();
     expect(sanitizeValetProfile({ id: 'p', name: 'P', host: 'INVALID', buttons: [] })).toBeNull();
     expect(sanitizeValetProfile({ id: 'p', name: 'AE', host: 'AEFT', columns: 4, buttons: [] })?.host).toBe('AEFT');
+    expect(sanitizeValetProfile({ id: 'p', name: 'CMax', host: 'PPRO', columns: 99, buttons: [] })?.columns).toBe(16);
+    expect(sanitizeValetProfile({ id: 'p', name: 'CMin', host: 'PPRO', columns: -3, buttons: [] })?.columns).toBe(0);
+    expect(store.createProfile('Clamped Columns', { columns: 99 }).columns).toBe(16);
+    expect(store.createProfile('Clamped Min', { columns: -3 }).columns).toBe(0);
   });
 });

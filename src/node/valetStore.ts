@@ -19,7 +19,7 @@ const MAX_BADGE_CHARS = 5;
 const BADGE_FALLBACK = 'FX';
 const MIN_TOOL_FRAMES = 1;
 const MAX_TOOL_FRAMES = 120;
-const MAX_COLUMNS = 24;
+const MAX_COLUMNS = 16;
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -870,7 +870,13 @@ export class ValetStore {
     const rawName = sanitizeRequiredString(opts?.name) ?? sourceName;
 
     const profiles = this.loadProfiles();
-    const explicitTargetId = sanitizeTargetProfileId(opts?.targetProfileId);
+    let explicitTargetId: string | undefined;
+    if (opts?.targetProfileId !== undefined) {
+      explicitTargetId = sanitizeTargetProfileId(opts.targetProfileId);
+      if (!explicitTargetId) {
+        throw new Error('targetProfileId do perfil Valet invalido.');
+      }
+    }
     const assignedId = explicitTargetId ?? generateUniqueProfileId(rawName, profiles);
 
     const sanitized = sanitizeValetProfile({
