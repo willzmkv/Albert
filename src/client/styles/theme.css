@@ -5561,3 +5561,767 @@ textarea {
   font-size: 10.5px;
   color: #f6c453;
 }
+
+/* ============================================================================
+   Valet, Trays, Slot Editor & Updater
+   ============================================================================ */
+
+.updater-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  background: rgba(61, 139, 255, 0.16);
+  border-bottom: 1px solid rgba(61, 139, 255, 0.45);
+  font-size: 11px;
+  color: #d7e6ff;
+}
+
+.updater-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.valet-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  user-select: none;
+}
+
+.valet-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: #1b1b1e;
+}
+
+.valet-panel.is-ribbon .valet-toolbar {
+  padding: 3px 6px;
+  gap: 4px;
+}
+
+.valet-subview-tabs,
+.trays-scope-toggle {
+  display: inline-flex;
+  align-items: center;
+  background: #141416;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.valet-subtab,
+.trays-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.valet-subtab.active,
+.trays-pill-btn.active {
+  background: rgba(61, 139, 255, 0.22);
+  color: #fff;
+}
+
+.valet-toolbar-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.valet-mod-badge {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.valet-mod-badge.mod-alt {
+  background: rgba(246, 196, 83, 0.22);
+  border: 1px solid rgba(246, 196, 83, 0.7);
+  color: #ffe29a;
+}
+
+.valet-mod-badge.mod-shift {
+  background: rgba(46, 196, 182, 0.22);
+  border: 1px solid rgba(46, 196, 182, 0.7);
+  color: #9ff5ec;
+}
+
+.valet-select,
+.valet-input {
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #141416;
+  color: var(--text-primary);
+  font-size: 11px;
+}
+
+.valet-profile-select {
+  max-width: 132px;
+}
+
+.valet-cols-select {
+  width: 68px;
+}
+
+.valet-btn-primary,
+.valet-btn-secondary,
+.valet-btn-danger-sm {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.valet-btn-primary {
+  border: 1px solid var(--accent);
+  background: rgba(61, 139, 255, 0.25);
+  color: #fff;
+}
+
+.valet-btn-primary:hover {
+  background: rgba(61, 139, 255, 0.38);
+}
+
+.valet-btn-secondary {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #232327;
+  color: var(--text-primary);
+}
+
+.valet-btn-secondary:hover {
+  border-color: rgba(255, 255, 255, 0.28);
+  background: #2b2b31;
+}
+
+.valet-btn-danger-sm {
+  border: 1px solid rgba(239, 93, 108, 0.45);
+  background: rgba(239, 93, 108, 0.16);
+  color: #ffadb6;
+}
+
+.valet-buttons-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.valet-panel.is-ribbon .valet-buttons-body {
+  padding: 4px;
+}
+
+.valet-feedback {
+  padding: 5px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+}
+
+.valet-feedback.error {
+  background: rgba(239, 93, 108, 0.16);
+  border: 1px solid rgba(239, 93, 108, 0.45);
+  color: #ffb8c0;
+}
+
+.valet-feedback.ok {
+  background: rgba(46, 196, 182, 0.14);
+  border: 1px solid rgba(46, 196, 182, 0.35);
+  color: #9ff5ec;
+}
+
+.valet-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(78px, 1fr));
+  gap: 6px;
+}
+
+.valet-grid-ribbon {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.valet-btn-cell {
+  position: relative;
+}
+
+.valet-btn-cell.is-dragging {
+  opacity: 0.45;
+}
+
+.valet-btn-cell.is-drag-over {
+  outline: 2px solid var(--accent);
+  border-radius: 6px;
+}
+
+.valet-btn-tile {
+  position: relative;
+  width: 100%;
+  min-height: 58px;
+  padding: 7px 5px 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #202024;
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.valet-btn-tile:hover {
+  background: #28282e;
+  border-color: rgba(61, 139, 255, 0.45);
+}
+
+.valet-btn-tile.mod-alt {
+  background: rgba(246, 196, 83, 0.08);
+}
+
+.valet-btn-tile.mod-shift {
+  background: rgba(46, 196, 182, 0.08);
+}
+
+.valet-grid-ribbon .valet-btn-tile {
+  width: 30px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0;
+}
+
+.valet-btn-tile.preview {
+  width: 90px;
+  flex-shrink: 0;
+  cursor: default;
+}
+
+.valet-btn-icon-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #cfe0ff;
+}
+
+.valet-slot-sigla {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.valet-btn-label {
+  font-size: 10.5px;
+  line-height: 1.2;
+  text-align: center;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.valet-btn-mods-dots {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: flex;
+  gap: 2px;
+}
+
+.valet-btn-mods-dots .dot-alt,
+.valet-btn-mods-dots .dot-shift {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+}
+
+.valet-btn-mods-dots .dot-alt {
+  background: #f6c453;
+}
+
+.valet-btn-mods-dots .dot-shift {
+  background: #2ec4b6;
+}
+
+.valet-edit-overlay {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  display: flex;
+  gap: 2px;
+}
+
+.valet-mini-edit,
+.valet-mini-del {
+  width: 17px;
+  height: 17px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(15, 15, 18, 0.9);
+  color: #ddd;
+  cursor: pointer;
+}
+
+.valet-mini-del:hover {
+  color: #ff8e99;
+  border-color: rgba(239, 93, 108, 0.7);
+}
+
+/* Trays SubView */
+
+.trays-subview {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px;
+  overflow: auto;
+}
+
+.trays-top-row,
+.trays-profile-row,
+.trays-inline-form,
+.trays-capture-bar,
+.trays-filter-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.trays-top-row {
+  justify-content: space-between;
+}
+
+.trays-folder-input {
+  width: 90px;
+}
+
+.trays-search-wrap {
+  flex: 1;
+  min-width: 140px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #141416;
+  color: var(--text-secondary);
+}
+
+.trays-search-input {
+  flex: 1;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--text-primary);
+  font-size: 11px;
+}
+
+.trays-folder-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.trays-folder-chip {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: #1a1a1d;
+  color: var(--text-secondary);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.trays-folder-chip.active {
+  border-color: var(--accent);
+  color: #fff;
+  background: rgba(61, 139, 255, 0.22);
+}
+
+.trays-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.trays-empty-banner,
+.trays-empty-state {
+  padding: 14px 10px;
+  border-radius: 6px;
+  border: 1px dashed rgba(255, 255, 255, 0.14);
+  background: #1a1a1d;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  text-align: center;
+}
+
+.tray-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: #1e1e22;
+}
+
+.tray-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.tray-card-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tray-card-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.tray-folder-tag,
+.tray-kind-badge,
+.valet-picker-tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text-secondary);
+}
+
+.tray-card-head-actions {
+  display: flex;
+  gap: 3px;
+}
+
+.tray-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+.tray-kind-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.tray-card-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.trays-opts-toggle {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.trays-opts-toggle:hover {
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+}
+
+.tray-options-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.tray-opt-field,
+.valet-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+/* Valet Slot Editor Modal */
+
+.valet-editor-modal {
+  width: min(500px, 94vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.valet-page-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 8px 14px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.valet-page-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 5px 5px 0 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.valet-page-tab.active {
+  background: #232327;
+  border-color: var(--border-subtle);
+  color: #fff;
+}
+
+.valet-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.valet-editor-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: auto;
+  padding: 12px 14px;
+}
+
+.valet-optional-empty {
+  padding: 20px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.valet-page-remove-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.valet-editor-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.valet-editor-fields-col {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.valet-row-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.valet-icon-picker-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.valet-icon-choice {
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #171719;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.valet-icon-choice.active {
+  border-color: var(--accent);
+  background: rgba(61, 139, 255, 0.22);
+  color: #fff;
+}
+
+.valet-swatch-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+.valet-color-swatch {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: #232327;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.valet-color-swatch.active {
+  outline: 2px solid #fff;
+  outline-offset: 1px;
+}
+
+.valet-color-input {
+  width: 100%;
+  height: 24px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #141416;
+  border-radius: 4px;
+  padding: 1px;
+}
+
+.valet-action-config {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.valet-action-hint {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+.valet-picker-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.valet-picker-list {
+  max-height: 170px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: #151517;
+}
+
+.valet-picker-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.valet-picker-item:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.valet-picker-item.active {
+  background: rgba(61, 139, 255, 0.22);
+  border-color: rgba(61, 139, 255, 0.5);
+}
+
+.modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.settings-updater-card {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(61, 139, 255, 0.35);
+  background: rgba(61, 139, 255, 0.1);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}

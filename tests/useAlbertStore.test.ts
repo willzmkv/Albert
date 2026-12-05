@@ -12,6 +12,9 @@ import {
   type SavedCurvePreset,
 } from '../src/shared/types';
 import { bakeCurveSegment, CURVE_PRESETS, TICKS_PER_SECOND } from '../src/shared/curvesMath';
+import * as clipboardImageBridge from '../src/node/clipboardImageBridge';
+import * as valetPrprojBuilder from '../src/node/valetPrprojBuilder';
+import * as updaterStore from '../src/node/updaterStore';
 import { makeCurveSegmentKey, reconcileParamKeyframesWithCurveMeta } from '../src/shared/curvesTransform';
 import { buildEnrichedPropertyTree } from '../src/client/state/selectionEnricher';
 import * as cepBridge from '../src/client/cepBridge';
@@ -4080,6 +4083,237 @@ describe('useAlbertStore Etapa 3 Transform, Curve Meta, Presets & Preview', () =
       (globalThis as Record<string, unknown>).__adobe_cep__ = prevCep;
       process.env.LOCALAPPDATA = prevAppData;
       useAlbertStore.setState({ definitions: {}, propertyTree: [], selectionRaw: null });
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('forwards dropdownParamNames from enriched propertyTree when applying Edit presets', async () => {
+    const prevCep = (globalThis as Record<string, unknown>).__adobe_cep__;
+    const applyPresetSpy = vi.spyOn(cepBridge.hostApi, 'applyPreset').mockResolvedValue({ ok: true });
+    const refreshSelSpy = vi
+      .spyOn(useAlbertStore.getState(), 'refreshSelection')
+      .mockResolvedValue();
+
+    try {
+      (globalThis as Record<string, unknown>).__adobe_cep__ = { evalScript: () => {} };
+      useAlbertStore.setState({
+        propertyTree: [
+          {
+            id: 'node-badge',
+            kind: 'property',
+            name: 'Badge do Membro',
+            rawDisplayName: 'Badge do Membro',
+            paramIndex: 0,
+            controlType: MogrtControlType.Dropdown,
+            options: ['Novo membro', '1 mês', '2 meses'],
+            value: 3,
+            children: [],
+          },
+          {
+            id: 'node-size',
+            kind: 'property',
+            name: 'Fonte Max',
+            paramIndex: 1,
+            controlType: MogrtControlType.Slider,
+            value: 72,
+            children: [],
+          },
+        ],
+      });
+
+      await useAlbertStore.getState().applyPreset({
+        id: 'preset-dd-1',
+        name: 'Membro 2 meses',
+        templateKey: 'cap-diolinux',
+        createdAt: new Date().toISOString(),
+        valuesByParamName: { 'Badge do Membro': 2, 'Fonte Max': 64 },
+      });
+
+      expect(applyPresetSpy).toHaveBeenCalledTimes(1);
+      expect(applyPresetSpy).toHaveBeenCalledWith({
+        valuesByParamName: { 'Badge do Membro': 2, 'Fonte Max': 64 },
+        dropdownParamNames: ['Badge do Membro'],
+      });
+    } finally {
+      applyPresetSpy.mockRestore();
+      refreshSelSpy.mockRestore();
+      (globalThis as Record<string, unknown>).__adobe_cep__ = prevCep;
+      useAlbertStore.setState({ propertyTree: [] });
+    }
+  });
+});
+
+describe('useAlbertStore Etapa 4 Valet, Trays & Updater Actions', () => {
+  it('loads/creates/edits Valet profiles and runs adj-layer, freeze-frame shift, and tray actions', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'albert-valet-store-'));
+    const prevAppData = process.env.LOCALAPPDATA;
+    const prevCep = (globalThis as Record<string, unknown>).__adobe_cep__;
+    process.env.LOCALAPPDATA = tmpDir;
+
+    const snapSpy = vi.spyOn(cepBridge.hostApi, 'getSequenceSnapshotInfo').mockResolvedValue({
+      hasProject: true,
+      hasSequence: true,
+      sequenceID: 'seq-valet-1',
+      sequenceName: 'Main 1080p',
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      pixelAspectNum: 1,
+      pixelAspectDen: 1,
+      playheadTicks: '0',
+      playheadSeconds: 0,
+      hasSelection: true,
+      selectedCount: 1,
+      projectPath: path.join(tmpDir, 'ProjetoTeste.prproj'),
+    });
+    const execToolSpy = vi.spyOn(cepBridge.hostApi, 'executeValetTool').mockResolvedValue({
+      ok: true,
+      toolId: 'adj-layer',
+      data: { trackIndex: 1 },
+    });
+    const ensureSynthSpy = vi.spyOn(valetPrprojBuilder, 'ensureSyntheticMediaPrprojFile');
+    const copyClipSpy = vi
+      .spyOn(clipboardImageBridge, 'copyPngToClipboard')
+      .mockResolvedValue({ ok: true });
+    const insertTraySpy = vi.spyOn(cepBridge.hostApi, 'insertTraySelection').mockResolvedValue({
+      ok: true,
+      mode: 'insert',
+      insertedCount: 1,
+    });
+
+    try {
+      (globalThis as Record<string, unknown>).__adobe_cep__ = { evalScript: () => {} };
+      const st = useAlbertStore.getState();
+      st.loadValetProfiles();
+      expect(useAlbertStore.getState().valetProfiles.length).toBeGreaterThan(0);
+
+      const customProfile = st.createValetProfile('Youtube Cut');
+      expect(customProfile?.name).toBe('Youtube Cut');
+
+      st.upsertValetButton({
+        id: 'btn-custom-1',
+        order: 0,
+        normal: {
+          label: 'Ajuste',
+          iconType: 'lucide',
+          iconValue: 'Layers',
+          action: { kind: 'tool', toolId: 'adj-layer' },
+        },
+        shift: {
+          label: 'Congelar Clip',
+          iconType: 'badge',
+          iconValue: 'FRZ',
+          action: { kind: 'tool', toolId: 'freeze-frame', variant: 'shift' },
+        },
+      });
+      expect(
+        useAlbertStore
+          .getState()
+          .valetProfiles.find((p) => p.id === customProfile!.id)
+          ?.buttons.some((b) => b.id === 'btn-custom-1'),
+      ).toBe(true);
+
+      await st.runValetSlotAction({ kind: 'tool', toolId: 'adj-layer' }, 'Ajuste');
+      expect(ensureSynthSpy).toHaveBeenCalledTimes(1);
+      expect(execToolSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          toolId: 'adj-layer',
+          syntheticPrprojPath: expect.stringContaining('.prproj'),
+        }),
+      );
+
+      const exportedPng = path.join(tmpDir, 'freeze.png');
+      fs.writeFileSync(exportedPng, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+      execToolSpy.mockResolvedValueOnce({
+        ok: true,
+        toolId: 'freeze-frame',
+        data: { pngPath: exportedPng, clipboardOnly: true },
+      });
+      await st.runValetSlotAction({ kind: 'tool', toolId: 'freeze-frame', variant: 'shift' });
+      expect(copyClipSpy).toHaveBeenCalledWith(exportedPng);
+
+      // Trays capture + insert + duplicate + delete
+      const captureSpy = vi.spyOn(cepBridge.hostApi, 'captureTraySelection').mockResolvedValue({
+        ok: true,
+        capture: {
+          id: 'tray-intro-1',
+          name: 'Tray Intro',
+          folder: 'Intros',
+          host: 'PPRO',
+          totalDurationTicks: String(TICKS_PER_SECOND * 2),
+          videoClipCount: 1,
+          audioClipCount: 0,
+          savedStartTicks: '0',
+          defaultInsertOptions: {
+            action: 'insert',
+            alignAt: 'playhead',
+            durationMode: 'saved',
+            trackPlacement: 'relative',
+            collisionMode: 'stack-up',
+          },
+          clips: [
+            {
+              id: 'clip-1',
+              clipName: 'Ajuste',
+              kind: 'adjustment',
+              isAudio: false,
+              startOffsetTicks: '0',
+              durationTicks: String(TICKS_PER_SECOND * 2),
+              inPointTicks: '0',
+              outPointTicks: String(TICKS_PER_SECOND * 2),
+              videoTrackOffset: 0,
+              audioTrackOffset: 0,
+              syntheticSpec: { kind: 'adjustment', width: 1920, height: 1080 },
+              effects: [],
+            },
+          ],
+        },
+      });
+
+      const captured = await st.captureTrayFromTimeline({ name: 'Tray Intro', folder: 'Intros' });
+      expect(captured?.id).toBe('tray-intro-1');
+      expect(useAlbertStore.getState().traysItems.some((t) => t.id === 'tray-intro-1')).toBe(true);
+
+      await st.runValetSlotAction({ kind: 'tray', trayId: 'tray-intro-1', mode: 'insert' });
+      expect(insertTraySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          syntheticPathsByKey: expect.objectContaining({
+            'clip-1': expect.stringContaining('.prproj'),
+          }),
+        }),
+      );
+
+      st.duplicateTrayItem('tray-intro-1');
+      expect(useAlbertStore.getState().traysItems.length).toBeGreaterThanOrEqual(2);
+      st.deleteTrayItem('tray-intro-1');
+      expect(useAlbertStore.getState().traysItems.some((t) => t.id === 'tray-intro-1')).toBe(false);
+
+      // Updater store state check
+      const checkSpy = vi.spyOn(updaterStore, 'checkRemoteManifest').mockResolvedValue({
+        hasUpdate: true,
+        currentVersion: '1.0.0',
+        manifest: {
+          version: '1.1.0',
+          releasedAt: '2026-12-05T12:00:00Z',
+          notes: ['Novo Valet'],
+          packageUrl: 'https://github.com/willzmkv/Albert/releases/download/v1.1.0/Albert-1.1.0.zip',
+          sha256: 'a'.repeat(64),
+        },
+      });
+      await st.checkForAlbertUpdates();
+      expect(useAlbertStore.getState().updaterState.availableManifest?.version).toBe('1.1.0');
+      st.dismissUpdaterBanner();
+      expect(useAlbertStore.getState().updaterState.availableManifest).toBeNull();
+      checkSpy.mockRestore();
+      captureSpy.mockRestore();
+    } finally {
+      snapSpy.mockRestore();
+      execToolSpy.mockRestore();
+      ensureSynthSpy.mockRestore();
+      copyClipSpy.mockRestore();
+      insertTraySpy.mockRestore();
+      (globalThis as Record<string, unknown>).__adobe_cep__ = prevCep;
+      process.env.LOCALAPPDATA = prevAppData;
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

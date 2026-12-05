@@ -15,6 +15,7 @@ import {
   Sparkles,
   Star,
   Wand2,
+  Wrench,
   X,
 } from 'lucide-react';
 import { useAlbertStore } from '../state/useAlbertStore';
@@ -180,6 +181,15 @@ export const TopBar: React.FC = () => {
         >
           <NotebookPen size={13} />
           <span className="tab-label">Folio</span>
+        </button>
+        <button
+          type="button"
+          title="Valet (Ações rápidas, Macros & Trays) — clique para focar ou Alt+Clique para dividir à direita"
+          className={`tab-btn ${activeTab === 'valet' ? 'active' : openModules.has('valet') ? 'in-pane' : ''}`}
+          onClick={(e) => handleModuleClick(e, 'valet')}
+        >
+          <Wrench size={13} />
+          <span className="tab-label">Valet</span>
         </button>
       </div>
 

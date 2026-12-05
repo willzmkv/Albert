@@ -14,6 +14,7 @@ import {
   Sliders,
   SlidersHorizontal,
   Wand2,
+  Wrench,
   X,
 } from 'lucide-react';
 import { useAlbertStore } from '../state/useAlbertStore';
@@ -39,6 +40,7 @@ import { CurvesPanel } from './CurvesPanel';
 import { EffectsPanel } from './EffectsPanel';
 import { EtiquettePanel } from './EtiquettePanel';
 import { FolioPanel } from './FolioPanel';
+import { ValetPanel } from './ValetPanel';
 
 const blockHtml5DragProps = {
   draggable: false as const,
@@ -55,6 +57,7 @@ function ModuleIcon({ module }: { module: WorkspaceModuleId }) {
   if (module === 'curves') return <Activity size={11} />;
   if (module === 'etiquette') return <AudioLines size={11} />;
   if (module === 'folio') return <NotebookPen size={11} />;
+  if (module === 'valet') return <Wrench size={11} />;
   return <Wand2 size={11} />;
 }
 
@@ -94,6 +97,7 @@ const MODULE_CHOICES: ReadonlyArray<{ id: WorkspaceModuleId; label: string }> = 
   { id: 'curves', label: 'Curves' },
   { id: 'etiquette', label: 'Etiquette' },
   { id: 'folio', label: 'Folio' },
+  { id: 'valet', label: 'Valet' },
 ];
 
 export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
@@ -508,6 +512,9 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
         )}
         {activeSpec?.module === 'folio' && (
           <FolioPanel key={activeSpec.id} isVisibleInWorkspace={isVisible} />
+        )}
+        {activeSpec?.module === 'valet' && (
+          <ValetPanel key={activeSpec.id} isVisibleInWorkspace={isVisible} />
         )}
 
         {hoverDropZone && (

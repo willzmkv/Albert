@@ -15,6 +15,8 @@ import {
   focusAdjacentGroup,
   getGroupOrder,
   getPaneTitleForTab,
+  isWorkspaceModuleId,
+  MODULE_DEFAULT_TITLES,
   moveTab,
   normalizeWorkspaceState,
   resizeSplitByDirection,
@@ -453,5 +455,32 @@ describe('workspaceTree', () => {
     expect(normalized.tabsById['tab-safe'].isolated).toBe(true);
     expect(normalized.tabsById['tab-legacy']).toEqual({ id: 'tab-legacy', module: 'controls' });
     expect(findGroup(normalized.root, 'g-1')!.tabIds).toEqual(['tab-safe']);
+  });
+
+  it('registers valet as a valid dockable WorkspaceModuleId and command target', () => {
+    expect(isWorkspaceModuleId('valet')).toBe(true);
+    expect(MODULE_DEFAULT_TITLES.valet).toBe('Valet');
+
+    const ws = createSinglePaneWorkspace('valet');
+    const [grp] = getGroupOrder(ws.root);
+    expect(ws.tabsById[grp.activeTabId].module).toBe('valet');
+
+    expect(parseWorkspaceCommand('split r valet')).toEqual({
+      type: 'split',
+      direction: 'horizontal',
+      placement: 'after',
+      module: 'valet',
+    });
+    expect(parseWorkspaceCommand('tab valet')).toEqual({
+      type: 'open-tab',
+      module: 'valet',
+    });
+    expect(parseWorkspaceCommand('split l trays')).toEqual({
+      type: 'split',
+      direction: 'horizontal',
+      placement: 'before',
+      module: 'valet',
+    });
+    expect(BUILTIN_WORKSPACE_COMMANDS.some((c) => c.commandText.includes('valet'))).toBe(true);
   });
 });

@@ -351,4 +351,60 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
       clearInternalEffectDrag();
     }
   });
+
+  it('renders dockable ValetPanel (Botões + Trays) and ValetSlotEditorModal cleanly via SSR', () => {
+    const prevWs = useAlbertStore.getState().workspace;
+    const prevSub = useAlbertStore.getState().valetSubView;
+    const prevEd = useAlbertStore.getState().valetEditorOpen;
+    const prevProfiles = useAlbertStore.getState().valetProfiles;
+    const prevActive = useAlbertStore.getState().activeValetProfileId;
+
+    try {
+      useAlbertStore.setState({
+        workspace: createSinglePaneWorkspace('valet'),
+        valetSubView: 'buttons',
+        valetEditorOpen: false,
+        valetProfiles: [
+          {
+            id: 'default',
+            name: 'Padrão',
+            host: 'PPRO',
+            columns: 4,
+            buttons: [
+              {
+                id: 'b1',
+                order: 0,
+                normal: {
+                  label: 'Ajuste',
+                  iconType: 'lucide',
+                  iconValue: 'Layers',
+                  action: { kind: 'tool', toolId: 'adj-layer' },
+                },
+              },
+            ],
+            updatedAt: new Date().toISOString(),
+          },
+        ],
+        activeValetProfileId: 'default',
+      });
+      const buttonsHtml = renderToStaticMarkup(React.createElement(App));
+      expect(buttonsHtml).toContain('valet-panel');
+      expect(buttonsHtml).toContain('Ajuste');
+      expect(buttonsHtml).not.toContain('draggable="true"');
+
+      useAlbertStore.setState({ valetSubView: 'trays', valetEditorOpen: true });
+      const traysAndModalHtml = renderToStaticMarkup(React.createElement(App));
+      expect(traysAndModalHtml).toContain('trays-subview');
+      expect(traysAndModalHtml).toContain('Capturar Seleção da Timeline');
+      expect(traysAndModalHtml).toContain('valet-editor-modal');
+    } finally {
+      useAlbertStore.setState({
+        workspace: prevWs,
+        valetSubView: prevSub,
+        valetEditorOpen: prevEd,
+        valetProfiles: prevProfiles,
+        activeValetProfileId: prevActive,
+      });
+    }
+  });
 });

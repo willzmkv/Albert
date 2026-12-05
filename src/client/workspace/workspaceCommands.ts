@@ -153,6 +153,12 @@ export const BUILTIN_WORKSPACE_COMMANDS: readonly CommandPaletteSuggestion[] = [
     hint: 'notas',
   },
   {
+    id: 'cmd-split-valet',
+    label: 'Abrir Valet à direita (Ferramentas & Trays)',
+    commandText: 'split r valet',
+    hint: 'barra',
+  },
+  {
     id: 'cmd-preset-etq-folio',
     label: 'Layout: Etiquette + Folio',
     commandText: 'preset etiquette+folio',
@@ -226,6 +232,16 @@ function parseModuleToken(raw?: string): {
     modPart === 'md'
   ) {
     mod = 'folio';
+  } else if (
+    modPart === 'valet' ||
+    modPart === 'v' ||
+    modPart === 'toolbar' ||
+    modPart === 'tools' ||
+    modPart === 'trays' ||
+    modPart === 'tray' ||
+    modPart === 'bandejas'
+  ) {
+    mod = 'valet';
   }
   if (!mod) return null;
 

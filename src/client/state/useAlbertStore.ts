@@ -37,9 +37,20 @@ import type {
   FolioProjectState,
   FolioScope,
   FolioSequenceInfo,
+  TrayInsertOptions,
+  TrayItem,
+  TrayProfile,
+  UpdaterConfig,
+  UpdaterStateSnapshot,
+  ValetButtonDef,
+  ValetButtonSlot,
+  ValetProfile,
+  ValetSlotAction,
 } from '../../shared/types';
 import {
   CURRENT_MOGRT_DEFINITION_SCHEMA_VERSION,
+  DEFAULT_UPDATER_ALLOWED_HOSTS,
+  DEFAULT_UPDATER_MANIFEST_URL,
   MogrtControlType,
   PLATES_FOLDER_NAME,
 } from '../../shared/types';
@@ -65,7 +76,23 @@ import {
   type ReconcilableKeyframe,
   type TransformControlId,
 } from '../../shared/curvesTransform';
-import { ConfigStore } from '../../node/configStore';
+import { ConfigStore, getDefaultDataDir } from '../../node/configStore';
+import { ValetStore } from '../../node/valetStore';
+import { TrayStore, type TrayScope } from '../../node/trayStore';
+import { ensureSyntheticMediaPrprojFile } from '../../node/valetPrprojBuilder';
+import {
+  copyPngToClipboard,
+  readClipboardImageToPng,
+  resolvePortableFreezePngPath,
+} from '../../node/clipboardImageBridge';
+import {
+  armDetachedSwap,
+  checkRemoteManifest,
+  downloadAndStageUpdate,
+  readInstalledAlbertVersion,
+  readPendingUpdaterResult,
+  stageUpdateFromPackage,
+} from '../../node/updaterStore';
 import { filterAssets, scanLibraries } from '../../node/libraryScanner';
 import { PreviewGenerator } from '../../node/previewGenerator';
 import { createBricksTempFile, removeBricksTempFileSafe } from '../../node/bricksBuilder';
@@ -606,6 +633,79 @@ interface AlbertStoreState {
     viewport?: { width: number; height: number },
   ) => boolean;
   registerClipEffectsSync: () => () => void;
+
+  valetProfiles: ValetProfile[];
+  activeValetProfileId: string;
+  valetSubView: 'buttons' | 'trays';
+  valetEditMode: boolean;
+  valetEditorOpen: boolean;
+  valetEditingButton: ValetButtonDef | null;
+  valetPrefillSlot: ValetButtonSlot | null;
+  valetBusy: boolean;
+  valetStatus: string | null;
+  valetError: string | null;
+
+  traysScope: TrayScope;
+  traysProjectPath: string | null;
+  traysProjectName: string | null;
+  traysProfiles: TrayProfile[];
+  activeTraysProfileId: string;
+  traysItems: TrayItem[];
+  traysBusy: boolean;
+  traysStatus: string | null;
+  traysError: string | null;
+
+  updaterState: UpdaterStateSnapshot;
+  updaterStagedDir: string | null;
+  updaterStagedVersion: string | null;
+
+  setValetSubView: (view: 'buttons' | 'trays') => void;
+  setValetEditMode: (enabled: boolean) => void;
+  loadValetProfiles: () => void;
+  setActiveValetProfile: (profileId: string) => void;
+  createValetProfile: (
+    name: string,
+    opts?: { copyFromProfileId?: string; columns?: number },
+  ) => ValetProfile | null;
+  deleteValetProfile: (profileId: string) => void;
+  setValetProfileColumns: (profileId: string, columns: number) => void;
+  upsertValetButton: (button: ValetButtonDef) => void;
+  removeValetButton: (buttonId: string) => void;
+  reorderValetButtons: (orderedIds: string[]) => void;
+  importValetProfileFromFile: (filePath?: string) => Promise<void>;
+  exportValetProfileToFile: (profileId: string, outPath: string) => void;
+  openValetSlotEditor: (opts?: {
+    button?: ValetButtonDef | null;
+    prefillSlot?: ValetButtonSlot | null;
+  }) => void;
+  closeValetSlotEditor: () => void;
+  runValetSlotAction: (action: ValetSlotAction, slotLabel?: string) => Promise<void>;
+
+  refreshTrays: (opts?: { scope?: TrayScope; preserveActive?: boolean }) => Promise<void>;
+  setTraysScope: (scope: TrayScope) => Promise<void>;
+  setActiveTraysProfile: (profileId: string) => void;
+  createTraysProfile: (name: string) => TrayProfile | null;
+  deleteTraysProfile: (profileId: string) => void;
+  captureTrayFromTimeline: (opts?: {
+    name?: string;
+    folder?: string;
+    includeEffects?: boolean;
+    defaultInsertOptions?: Partial<TrayInsertOptions>;
+  }) => Promise<TrayItem | null>;
+  insertTrayItem: (tray: TrayItem, opts?: Partial<TrayInsertOptions>) => Promise<void>;
+  updateTrayItem: (item: TrayItem) => void;
+  duplicateTrayItem: (itemId: string) => void;
+  deleteTrayItem: (itemId: string) => void;
+  importTraysProfileFromFile: (filePath?: string) => Promise<void>;
+  exportTraysProfileToFile: (profileId: string, outPath: string) => void;
+
+  updateUpdaterConfig: (patch: Partial<UpdaterConfig>) => void;
+  checkForAlbertUpdates: () => Promise<void>;
+  downloadAndStageAlbertUpdate: () => Promise<void>;
+  armAlbertUpdateInstall: () => Promise<void>;
+  installLocalUpdatePackage: (zipPath?: string) => Promise<void>;
+  dismissUpdaterBanner: () => void;
+  refreshPendingUpdaterStatus: () => void;
 }
 
 let storeBackend: ConfigStore | null = null;
@@ -1670,8 +1770,10 @@ function buildEffectStackPreset(
 
 function getBackend(): { cfg: ConfigStore; prev: PreviewGenerator } | null {
   if (!isNodeAvailable()) return null;
-  if (!storeBackend) {
-    storeBackend = new ConfigStore();
+  const expectedDataDir = getDefaultDataDir();
+  if (!storeBackend || storeBackend.dataDir !== expectedDataDir) {
+    storeBackend = new ConfigStore({ dataDir: expectedDataDir });
+    previewGen = null;
   }
   const cfgObj = storeBackend.loadConfig();
   if (!previewGen) {
@@ -1682,6 +1784,35 @@ function getBackend(): { cfg: ConfigStore; prev: PreviewGenerator } | null {
     });
   }
   return { cfg: storeBackend, prev: previewGen };
+}
+
+function getValetStore(): ValetStore | null {
+  if (!isNodeAvailable()) return null;
+  return new ValetStore({ dataDir: getDefaultDataDir() });
+}
+
+function getTrayStore(): TrayStore | null {
+  if (!isNodeAvailable()) return null;
+  return new TrayStore({ generalDataDir: getDefaultDataDir() });
+}
+
+function resolveExtensionRootDir(): string | undefined {
+  const cep = (globalThis as { __adobe_cep__?: { getSystemPath?: (type: string) => string } })
+    .__adobe_cep__;
+  const cepExt = cep?.getSystemPath?.('extension');
+  if (typeof cepExt === 'string' && cepExt.trim()) return cepExt.trim();
+  if (!isNodeAvailable()) return undefined;
+  try {
+    const fs = getNodeModule('fs');
+    const path = getNodeModule('path');
+    const cwd = process.cwd();
+    if (fs.existsSync(path.join(cwd, 'CSXS', 'manifest.xml'))) {
+      return cwd;
+    }
+  } catch {
+    // ignore
+  }
+  return undefined;
 }
 
 const MEDIA_UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
@@ -1821,6 +1952,14 @@ const DEFAULT_CONFIG: AlbertConfig = {
   conciergeExactCurve: false,
   conciergeShortcut: DEFAULT_CONCIERGE_SHORTCUT,
   conciergeCommandShortcut: DEFAULT_CONCIERGE_COMMAND_SHORTCUT,
+  valetInsertPlacement: 'above-selection',
+  valetTextMogrtPath: '',
+  valetStaggerFrames: 3,
+  updater: {
+    manifestUrl: DEFAULT_UPDATER_MANIFEST_URL,
+    allowedHosts: [...DEFAULT_UPDATER_ALLOWED_HOSTS],
+    autoCheckOnStartup: false,
+  },
 };
 
 export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
@@ -1858,6 +1997,38 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   folioTrashToast: null,
   folioStatus: null,
   folioError: null,
+
+  valetProfiles: [],
+  activeValetProfileId: 'default',
+  valetSubView: 'buttons',
+  valetEditMode: false,
+  valetEditorOpen: false,
+  valetEditingButton: null,
+  valetPrefillSlot: null,
+  valetBusy: false,
+  valetStatus: null,
+  valetError: null,
+
+  traysScope: 'general',
+  traysProjectPath: null,
+  traysProjectName: null,
+  traysProfiles: [],
+  activeTraysProfileId: 'default-trays',
+  traysItems: [],
+  traysBusy: false,
+  traysStatus: null,
+  traysError: null,
+
+  updaterState: {
+    currentVersion: '1.0.0',
+    checking: false,
+    downloading: false,
+    availableManifest: null,
+    pendingResult: null,
+    lastError: null,
+  },
+  updaterStagedDir: null,
+  updaterStagedVersion: null,
 
   config: DEFAULT_CONFIG,
   tree: [],
@@ -1955,6 +2126,31 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
           return {};
         }
       })();
+      const valetProfiles = (() => {
+        try {
+          return new ValetStore({ dataDir: backend.cfg.dataDir }).loadProfiles();
+        } catch {
+          return [];
+        }
+      })();
+      const activeValetProfileId =
+        valetProfiles.find((p) => p.id === config.activeValetProfileId)?.id ??
+        valetProfiles[0]?.id ??
+        'default';
+      const installedVersion = (() => {
+        try {
+          return readInstalledAlbertVersion(resolveExtensionRootDir());
+        } catch {
+          return '1.0.0';
+        }
+      })();
+      const pendingUpdaterResult = (() => {
+        try {
+          return readPendingUpdaterResult(backend.cfg.dataDir);
+        } catch {
+          return null;
+        }
+      })();
 
       const cachedItems = cachedIndex?.items ?? [];
       const cachedTree = cachedIndex?.tree ?? [];
@@ -1990,6 +2186,13 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         expandedFolders,
         curvePresets,
         curveMetaByClip,
+        valetProfiles,
+        activeValetProfileId,
+        updaterState: {
+          ...get().updaterState,
+          currentVersion: installedVersion,
+          pendingResult: pendingUpdaterResult,
+        },
         statusMessage:
           cachedItems.length > 0 ? `${cachedItems.length} itens (atualizando...)` : 'Indexando pastas...',
       });
@@ -2030,6 +2233,9 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       get().refreshClipEffects().catch(() => {});
       get().refreshEtiquetteState().catch(() => {});
       get().refreshFolioWorkspace().catch(() => {});
+      if (get().traysScope === 'project') {
+        get().refreshTrays({ scope: 'project', preserveActive: true }).catch(() => {});
+      }
     });
 
     // Run host queries concurrently when host script initialized; never block disk scans on host errors
@@ -2041,9 +2247,15 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         get().refreshClipEffects(),
         get().refreshEtiquetteState(),
         get().refreshFolioWorkspace(),
+        get().refreshTrays(),
       ]);
+    } else {
+      void get().refreshTrays();
     }
     void get().refreshLibraries();
+    if (get().config.updater?.autoCheckOnStartup) {
+      void get().checkForAlbertUpdates();
+    }
   },
 
   refreshLibraries: async () => {
@@ -5139,5 +5351,876 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       set({ folioError: err instanceof Error ? err.message : String(err) });
       return false;
     }
+  },
+
+  setValetSubView: (view) => set({ valetSubView: view }),
+
+  setValetEditMode: (enabled) => set({ valetEditMode: enabled }),
+
+  loadValetProfiles: () => {
+    const store = getValetStore();
+    if (!store) return;
+    const profiles = store.loadProfiles();
+    const cfgActive = get().config.activeValetProfileId;
+    const currentActive = get().activeValetProfileId;
+    const activeId =
+      profiles.find((p) => p.id === currentActive)?.id ??
+      profiles.find((p) => p.id === cfgActive)?.id ??
+      profiles[0]?.id ??
+      'default';
+    set({ valetProfiles: profiles, activeValetProfileId: activeId, valetError: null });
+  },
+
+  setActiveValetProfile: (profileId) => {
+    const found = get().valetProfiles.find((p) => p.id === profileId);
+    if (!found) return;
+    set({ activeValetProfileId: found.id, valetError: null });
+    get().updateConfig({ activeValetProfileId: found.id });
+  },
+
+  createValetProfile: (name, opts) => {
+    const store = getValetStore();
+    if (!store) return null;
+    try {
+      const created = store.createProfile(name, opts);
+      const profiles = store.loadProfiles();
+      set({
+        valetProfiles: profiles,
+        activeValetProfileId: created.id,
+        valetStatus: `Perfil Valet "${created.name}" criado.`,
+        valetError: null,
+      });
+      get().updateConfig({ activeValetProfileId: created.id });
+      return created;
+    } catch (err) {
+      set({ valetError: err instanceof Error ? err.message : String(err) });
+      return null;
+    }
+  },
+
+  deleteValetProfile: (profileId) => {
+    const store = getValetStore();
+    if (!store) return;
+    try {
+      const profiles = store.deleteProfile(profileId);
+      const nextActive =
+        profiles.find((p) => p.id === get().activeValetProfileId)?.id ?? profiles[0]?.id ?? 'default';
+      set({ valetProfiles: profiles, activeValetProfileId: nextActive, valetError: null });
+      get().updateConfig({ activeValetProfileId: nextActive });
+    } catch (err) {
+      set({ valetError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  setValetProfileColumns: (profileId, columns) => {
+    const store = getValetStore();
+    if (!store) return;
+    const existing = get().valetProfiles.find((p) => p.id === profileId);
+    if (!existing) return;
+    try {
+      store.upsertProfile({ ...existing, columns });
+      set({ valetProfiles: store.loadProfiles(), valetError: null });
+    } catch (err) {
+      set({ valetError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  upsertValetButton: (button) => {
+    const store = getValetStore();
+    if (!store) return;
+    try {
+      const profileId = get().activeValetProfileId || get().valetProfiles[0]?.id || 'default';
+      store.upsertButton(profileId, button);
+      set({
+        valetProfiles: store.loadProfiles(),
+        valetStatus: `Botão "${button.normal.label || button.normal.iconValue}" salvo.`,
+        valetError: null,
+      });
+    } catch (err) {
+      set({ valetError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  removeValetButton: (buttonId) => {
+    const store = getValetStore();
+    if (!store) return;
+    try {
+      const profileId = get().activeValetProfileId;
+      if (!profileId) return;
+      store.removeButton(profileId, buttonId);
+      set({ valetProfiles: store.loadProfiles(), valetError: null });
+    } catch (err) {
+      set({ valetError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  reorderValetButtons: (orderedIds) => {
+    const store = getValetStore();
+    if (!store) return;
+    try {
+      const profileId = get().activeValetProfileId;
+      if (!profileId) return;
+      store.reorderButtons(profileId, orderedIds);
+      set({ valetProfiles: store.loadProfiles(), valetError: null });
+    } catch (err) {
+      set({ valetError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  importValetProfileFromFile: async (filePath) => {
+    const store = getValetStore();
+    if (!store) return;
+    try {
+      let chosen = filePath;
+      if (!chosen) {
+        const picked = pickLocalFilesDialog('Importar Perfil Valet (.json)', ['json'], false);
+        chosen = picked[0];
+      }
+      if (!chosen) return;
+      const fs = getNodeModule('fs');
+      const rawJson = fs.readFileSync(chosen, 'utf8');
+      const imported = store.importProfileJson(rawJson);
+      set({
+        valetProfiles: store.loadProfiles(),
+        activeValetProfileId: imported.id,
+        valetStatus: `Perfil "${imported.name}" importado.`,
+        valetError: null,
+      });
+    } catch (err) {
+      set({ valetError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  exportValetProfileToFile: (profileId, outPath) => {
+    const store = getValetStore();
+    if (!store) return;
+    try {
+      const fs = getNodeModule('fs');
+      const json = store.exportProfileJson(profileId);
+      fs.writeFileSync(outPath, json, 'utf8');
+      set({ valetStatus: `Perfil exportado em ${outPath}`, valetError: null });
+    } catch (err) {
+      set({ valetError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  openValetSlotEditor: (opts) =>
+    set({
+      valetEditorOpen: true,
+      valetEditingButton: opts?.button ?? null,
+      valetPrefillSlot: opts?.prefillSlot ?? null,
+    }),
+
+  closeValetSlotEditor: () =>
+    set({
+      valetEditorOpen: false,
+      valetEditingButton: null,
+      valetPrefillSlot: null,
+    }),
+
+  runValetSlotAction: async (action, slotLabel) => {
+    const placement = get().config.valetInsertPlacement ?? 'above-selection';
+    const dataDir = getBackend()?.cfg.dataDir || getDefaultDataDir();
+    const cacheDir = getBackend()?.cfg.getCacheDir() || `${dataDir}/cache`;
+    set({ valetBusy: true, valetError: null });
+    try {
+      if (action.kind === 'tool') {
+        if (action.toolId === 'adj-layer' || action.toolId === 'solid') {
+          const snap = await hostApi.getSequenceSnapshotInfo();
+          if (!snap.hasSequence) {
+            throw new Error('Abra uma sequência ativa no Premiere Pro.');
+          }
+          const syntheticPrprojPath = ensureSyntheticMediaPrprojFile(cacheDir, {
+            kind: action.toolId === 'adj-layer' ? 'adjustment' : 'solid',
+            width: snap.width || 1920,
+            height: snap.height || 1080,
+            frameRate: snap.frameRate || 30,
+            pixelAspectRatio: {
+              num: snap.pixelAspectNum || 1,
+              den: snap.pixelAspectDen || 1,
+            },
+            colorHex: action.colorHex || '#000000',
+            name: slotLabel || (action.toolId === 'adj-layer' ? 'Camada de Ajuste' : 'Sólido'),
+          });
+          const res = await hostApi.executeValetTool({
+            toolId: action.toolId,
+            variant: action.variant,
+            placement,
+            syntheticPrprojPath,
+            colorHex: action.colorHex,
+            itemName: slotLabel,
+          });
+          if (!res.ok) throw new Error(res.message || 'Falha ao inserir mídia sintética.');
+        } else if (action.toolId === 'freeze-frame') {
+          const snap = await hostApi.getSequenceSnapshotInfo();
+          if (!snap.hasSequence) {
+            throw new Error('Abra uma sequência ativa no Premiere Pro.');
+          }
+          const outputPath = resolvePortableFreezePngPath(snap.projectPath || '', cacheDir);
+          const res = await hostApi.executeValetTool({
+            toolId: 'freeze-frame',
+            variant: action.variant ?? 'default',
+            placement,
+            outputPath,
+          });
+          if (!res.ok) throw new Error(res.message || 'Falha ao congelar frame.');
+          if (action.variant === 'shift' && res.data?.pngPath) {
+            const clipCopy = await copyPngToClipboard(String(res.data.pngPath));
+            if (!clipCopy.ok) {
+              throw new Error(clipCopy.error || 'Falha ao copiar frame congelado.');
+            }
+            set({ valetStatus: 'Frame copiado para a área de transferência.' });
+          }
+        } else if (action.toolId === 'paste-image') {
+          const snap = await hostApi.getSequenceSnapshotInfo();
+          if (!snap.hasSequence) {
+            throw new Error('Abra uma sequência ativa no Premiere Pro.');
+          }
+          const clipRead = await readClipboardImageToPng(snap.projectPath || '', cacheDir);
+          if (!clipRead.ok || !clipRead.pngPath) {
+            throw new Error(clipRead.error || 'Nenhuma imagem encontrada na área de transferência.');
+          }
+          const res = await hostApi.executeValetTool({
+            toolId: 'paste-image',
+            placement,
+            pngPath: clipRead.pngPath,
+          });
+          if (!res.ok) throw new Error(res.message || 'Falha ao colar imagem.');
+        } else if (action.toolId === 'text-mogrt') {
+          const res = await hostApi.executeValetTool({
+            toolId: 'text-mogrt',
+            variant: action.variant,
+            placement,
+            mogrtPath: get().config.valetTextMogrtPath || '',
+          });
+          if (!res.ok) throw new Error(res.message || 'Configure o MOGRT de texto em Configurações.');
+        } else if (action.toolId === 'stagger-clips') {
+          const res = await hostApi.executeValetTool({
+            toolId: 'stagger-clips',
+            variant: action.variant,
+            frames: action.frames ?? get().config.valetStaggerFrames ?? 3,
+          });
+          if (!res.ok) throw new Error(res.message || 'Falha ao escalonar clipes.');
+        } else if (action.toolId === 'marker') {
+          const res = await hostApi.executeValetTool({
+            toolId: 'marker',
+            variant: action.variant,
+            colorIndex: 0,
+            markerName: slotLabel || undefined,
+          });
+          if (!res.ok) throw new Error(res.message || 'Falha ao criar marcador.');
+        } else {
+          const res = await hostApi.executeValetTool({
+            toolId: action.toolId,
+            variant: action.variant,
+            placement,
+            frames: action.frames,
+            colorHex: action.colorHex,
+          });
+          if (!res.ok) throw new Error(res.message || `Falha em ${action.toolId}.`);
+        }
+        void get().refreshClipEffects();
+        void get().refreshAnimatedProperties();
+      } else if (action.kind === 'effect') {
+        await get().applyInstalledEffect(
+          action.effectName,
+          action.isAudio ? 'audioEffect' : 'videoEffect',
+        );
+      } else if (action.kind === 'prfpset') {
+        const lowerPath = action.presetPath.toLowerCase();
+        const found = get().premiereEffectPresets.find(
+          (p) =>
+            p.id === action.presetId ||
+            (p.sourceFile && p.sourceFile.toLowerCase() === lowerPath) ||
+            p.name.toLowerCase() === action.presetName.toLowerCase(),
+        );
+        if (!found) {
+          throw new Error(`Preset .prfpset não encontrado: ${action.presetName}`);
+        }
+        const edge = get().transitionEdge;
+        await hostApi.applyEffectStackPreset({
+          components: found.components,
+          ...(edge !== 'auto' ? { transitionEdge: edge } : {}),
+          ...(action.curveMode === 'exact' ? { exactCurve: true } : {}),
+        });
+        void get().refreshClipEffects();
+      } else if (action.kind === 'plate') {
+        const found = get().albertEffectPresets.find((p) => p.id === action.plateId);
+        if (!found) {
+          throw new Error(`Plate não encontrado: ${action.plateId}`);
+        }
+        await get().applyEffectStackPreset(found);
+      } else if (action.kind === 'mogrt') {
+        const lowerPath = action.assetPath.toLowerCase();
+        const foundItem = get().items.find((it) => it.path.toLowerCase() === lowerPath);
+        const pathMod = getNodeModule('path');
+        const fileName = pathMod.basename(action.assetPath);
+        const assetItem: AssetItem = foundItem ?? {
+          id: `valet-mogrt-${action.assetPath}`,
+          name: slotLabel || pathMod.basename(action.assetPath, '.mogrt'),
+          fileName,
+          ext: pathMod.extname(action.assetPath) || '.mogrt',
+          kind: 'mogrt',
+          path: action.assetPath,
+          rootId: 'valet',
+          folderPath: pathMod.dirname(action.assetPath),
+          relativeFolder: '',
+          sizeBytes: 0,
+          mtimeMs: 0,
+          durationSeconds: action.durationSec,
+        };
+        await get().insertAsset(assetItem);
+      } else if (action.kind === 'tray') {
+        let trayItem = get().traysItems.find((t) => t.id === action.trayId);
+        if (!trayItem) {
+          const ts = getTrayStore();
+          if (ts) {
+            for (const sc of ['general', 'project'] as TrayScope[]) {
+              const profs = ts.listProfiles(sc, get().traysProjectPath, get().traysProjectName);
+              for (const pr of profs) {
+                const hit = pr.items.find((it) => it.id === action.trayId);
+                if (hit) {
+                  trayItem = hit;
+                  break;
+                }
+              }
+              if (trayItem) break;
+            }
+          }
+        }
+        if (!trayItem) {
+          throw new Error(`Tray não encontrado: ${action.trayId}`);
+        }
+        await get().insertTrayItem(trayItem, action.mode ? { action: action.mode } : undefined);
+      }
+
+      if (slotLabel) {
+        set((s) => ({ valetStatus: s.valetStatus || `${slotLabel} executado.` }));
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ valetError: msg, errorMessage: msg });
+    } finally {
+      set({ valetBusy: false });
+    }
+  },
+
+  refreshTrays: async (opts) => {
+    const store = getTrayStore();
+    if (!store) return;
+    const scope = opts?.scope ?? get().traysScope;
+    const preserveActive = opts?.preserveActive ?? true;
+    try {
+      let projectPath = get().traysProjectPath;
+      let projectName = get().traysProjectName;
+      if (isRunningInCep()) {
+        try {
+          const snap = await hostApi.getSequenceSnapshotInfo();
+          if (snap.projectPath) {
+            projectPath = snap.projectPath;
+            const pathMod = getNodeModule('path');
+            projectName = pathMod.basename(snap.projectPath, pathMod.extname(snap.projectPath));
+          }
+        } catch {
+          // keep last known project path
+        }
+      }
+      const profiles = store.listProfiles(scope, projectPath, projectName);
+      const currentActive = preserveActive ? get().activeTraysProfileId : '';
+      const activeProfile =
+        profiles.find((p) => p.id === currentActive) ?? profiles[0] ?? null;
+      set({
+        traysScope: scope,
+        traysProjectPath: projectPath,
+        traysProjectName: projectName,
+        traysProfiles: profiles,
+        activeTraysProfileId: activeProfile?.id ?? '',
+        traysItems: activeProfile?.items ?? [],
+        traysError: null,
+      });
+    } catch (err) {
+      set({ traysError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  setTraysScope: async (scope) => {
+    set({ traysScope: scope });
+    await get().refreshTrays({ scope, preserveActive: false });
+  },
+
+  setActiveTraysProfile: (profileId) => {
+    const found = get().traysProfiles.find((p) => p.id === profileId);
+    if (!found) return;
+    set({ activeTraysProfileId: found.id, traysItems: found.items, traysError: null });
+  },
+
+  createTraysProfile: (name) => {
+    const store = getTrayStore();
+    if (!store) return null;
+    try {
+      const { traysScope, traysProjectPath, traysProjectName } = get();
+      const created = store.createProfile(traysScope, traysProjectPath, traysProjectName, name);
+      const profiles = store.listProfiles(traysScope, traysProjectPath, traysProjectName);
+      set({
+        traysProfiles: profiles,
+        activeTraysProfileId: created.id,
+        traysItems: created.items,
+        traysStatus: `Perfil de Trays "${created.name}" criado.`,
+        traysError: null,
+      });
+      return created;
+    } catch (err) {
+      set({ traysError: err instanceof Error ? err.message : String(err) });
+      return null;
+    }
+  },
+
+  deleteTraysProfile: (profileId) => {
+    const store = getTrayStore();
+    if (!store) return;
+    try {
+      const { traysScope, traysProjectPath, traysProjectName } = get();
+      const profiles = store.deleteProfile(traysScope, traysProjectPath, traysProjectName, profileId);
+      const activeProfile =
+        profiles.find((p) => p.id === get().activeTraysProfileId) ?? profiles[0] ?? null;
+      set({
+        traysProfiles: profiles,
+        activeTraysProfileId: activeProfile?.id ?? '',
+        traysItems: activeProfile?.items ?? [],
+        traysError: null,
+      });
+    } catch (err) {
+      set({ traysError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  captureTrayFromTimeline: async (opts) => {
+    const store = getTrayStore();
+    if (!store) return null;
+    set({ traysBusy: true, traysError: null });
+    try {
+      const res = await hostApi.captureTraySelection(opts);
+      if (!res.ok || !res.capture) {
+        throw new Error(res.message || 'Falha ao capturar seleção para Tray.');
+      }
+      const nowIso = new Date().toISOString();
+      const item: TrayItem = {
+        ...res.capture,
+        createdAt: res.capture.createdAt || nowIso,
+        updatedAt: res.capture.updatedAt || nowIso,
+      };
+      const { traysScope, traysProjectPath, traysProjectName } = get();
+      const profilesBefore =
+        get().traysProfiles.length > 0
+          ? get().traysProfiles
+          : store.listProfiles(traysScope, traysProjectPath, traysProjectName);
+      const profileId =
+        profilesBefore.find((p) => p.id === get().activeTraysProfileId)?.id ??
+        profilesBefore[0]?.id;
+      if (!profileId) {
+        throw new Error('Nenhum perfil de Tray disponível para salvar.');
+      }
+      const updatedProfile = store.upsertTrayItem(
+        traysScope,
+        traysProjectPath,
+        traysProjectName,
+        profileId,
+        item,
+      );
+      const profiles = store.listProfiles(traysScope, traysProjectPath, traysProjectName);
+      set({
+        traysProfiles: profiles,
+        activeTraysProfileId: updatedProfile.id,
+        traysItems: updatedProfile.items,
+        traysStatus: `Tray "${item.name}" salvo (${item.clips.length} clipe(s)).`,
+        traysError: null,
+      });
+      return item;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ traysError: msg });
+      return null;
+    } finally {
+      set({ traysBusy: false });
+    }
+  },
+
+  insertTrayItem: async (tray, opts) => {
+    const dataDir = getBackend()?.cfg.dataDir || getDefaultDataDir();
+    const cacheDir = getBackend()?.cfg.getCacheDir() || `${dataDir}/cache`;
+    set({ traysBusy: true, traysError: null });
+    try {
+      const syntheticClips = tray.clips.filter(
+        (c) => c.kind === 'adjustment' || c.kind === 'solid',
+      );
+      const syntheticPathsByKey: Record<string, string> = {};
+      if (syntheticClips.length > 0) {
+        const snap = await hostApi.getSequenceSnapshotInfo();
+        for (const clip of syntheticClips) {
+          const spec = clip.syntheticSpec;
+          const kind =
+            clip.kind === 'adjustment' || spec?.kind === 'adjustment' ? 'adjustment' : 'solid';
+          const builtPath = ensureSyntheticMediaPrprojFile(cacheDir, {
+            kind,
+            width: spec?.width || snap.width || 1920,
+            height: spec?.height || snap.height || 1080,
+            frameRate: snap.frameRate || 30,
+            pixelAspectRatio: {
+              num: snap.pixelAspectNum || 1,
+              den: snap.pixelAspectDen || 1,
+            },
+            colorHex: spec?.colorHex || '#000000',
+            name: clip.clipName || (kind === 'adjustment' ? 'Camada de Ajuste' : 'Sólido'),
+          });
+          syntheticPathsByKey[clip.id] = builtPath;
+        }
+      }
+
+      const mergedOpts: TrayInsertOptions = {
+        ...tray.defaultInsertOptions,
+        ...opts,
+      };
+      const res = await hostApi.insertTraySelection({
+        tray,
+        options: mergedOpts,
+        ...(Object.keys(syntheticPathsByKey).length > 0 ? { syntheticPathsByKey } : {}),
+        exactCurve: get().config.conciergeExactCurve,
+      });
+      if (!res.ok) {
+        throw new Error(res.message || `Falha ao aplicar Tray "${tray.name}".`);
+      }
+      set({
+        traysStatus:
+          mergedOpts.action === 'apply'
+            ? `Efeitos de "${tray.name}" aplicados (${res.appliedClips ?? 0} clipe(s)).`
+            : `Tray "${tray.name}" inserido (${res.insertedCount ?? 0} clipe(s)).`,
+        traysError: null,
+      });
+      void get().refreshClipEffects();
+      void get().refreshAnimatedProperties();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ traysError: msg, errorMessage: msg });
+    } finally {
+      set({ traysBusy: false });
+    }
+  },
+
+  updateTrayItem: (item) => {
+    const store = getTrayStore();
+    if (!store) return;
+    try {
+      const { traysScope, traysProjectPath, traysProjectName, activeTraysProfileId } = get();
+      const updated = store.upsertTrayItem(
+        traysScope,
+        traysProjectPath,
+        traysProjectName,
+        activeTraysProfileId,
+        item,
+      );
+      const profiles = store.listProfiles(traysScope, traysProjectPath, traysProjectName);
+      set({
+        traysProfiles: profiles,
+        traysItems: updated.items,
+        traysError: null,
+      });
+    } catch (err) {
+      set({ traysError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  duplicateTrayItem: (itemId) => {
+    const store = getTrayStore();
+    if (!store) return;
+    try {
+      const { traysScope, traysProjectPath, traysProjectName, activeTraysProfileId } = get();
+      const updated = store.duplicateTrayItem(
+        traysScope,
+        traysProjectPath,
+        traysProjectName,
+        activeTraysProfileId,
+        itemId,
+      );
+      const profiles = store.listProfiles(traysScope, traysProjectPath, traysProjectName);
+      set({
+        traysProfiles: profiles,
+        traysItems: updated.items,
+        traysError: null,
+      });
+    } catch (err) {
+      set({ traysError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  deleteTrayItem: (itemId) => {
+    const store = getTrayStore();
+    if (!store) return;
+    try {
+      const { traysScope, traysProjectPath, traysProjectName, activeTraysProfileId } = get();
+      const updated = store.removeTrayItem(
+        traysScope,
+        traysProjectPath,
+        traysProjectName,
+        activeTraysProfileId,
+        itemId,
+      );
+      const profiles = store.listProfiles(traysScope, traysProjectPath, traysProjectName);
+      set({
+        traysProfiles: profiles,
+        traysItems: updated.items,
+        traysError: null,
+      });
+    } catch (err) {
+      set({ traysError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  importTraysProfileFromFile: async (filePath) => {
+    const store = getTrayStore();
+    if (!store) return;
+    try {
+      let chosen = filePath;
+      if (!chosen) {
+        const picked = pickLocalFilesDialog('Importar Perfil de Trays (.json)', ['json'], false);
+        chosen = picked[0];
+      }
+      if (!chosen) return;
+      const fs = getNodeModule('fs');
+      const rawJson = fs.readFileSync(chosen, 'utf8');
+      const { traysScope, traysProjectPath, traysProjectName } = get();
+      const imported = store.importTrayProfileJson(
+        traysScope,
+        traysProjectPath,
+        traysProjectName,
+        rawJson,
+      );
+      const profiles = store.listProfiles(traysScope, traysProjectPath, traysProjectName);
+      set({
+        traysProfiles: profiles,
+        activeTraysProfileId: imported.id,
+        traysItems: imported.items,
+        traysStatus: `Perfil "${imported.name}" importado.`,
+        traysError: null,
+      });
+    } catch (err) {
+      set({ traysError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  exportTraysProfileToFile: (profileId, outPath) => {
+    const store = getTrayStore();
+    if (!store) return;
+    try {
+      const fs = getNodeModule('fs');
+      const { traysScope, traysProjectPath, traysProjectName } = get();
+      const json = store.exportTrayProfileJson(
+        traysScope,
+        traysProjectPath,
+        traysProjectName,
+        profileId,
+      );
+      fs.writeFileSync(outPath, json, 'utf8');
+      set({ traysStatus: `Perfil de Trays exportado em ${outPath}`, traysError: null });
+    } catch (err) {
+      set({ traysError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  updateUpdaterConfig: (patch) => {
+    const cur = get().config.updater ?? {
+      manifestUrl: DEFAULT_UPDATER_MANIFEST_URL,
+      allowedHosts: [...DEFAULT_UPDATER_ALLOWED_HOSTS],
+      autoCheckOnStartup: false,
+    };
+    get().updateConfig({ updater: { ...cur, ...patch } });
+  },
+
+  checkForAlbertUpdates: async () => {
+    if (!isNodeAvailable()) return;
+    const cfg = get().config.updater ?? {
+      manifestUrl: DEFAULT_UPDATER_MANIFEST_URL,
+      allowedHosts: [...DEFAULT_UPDATER_ALLOWED_HOSTS],
+      autoCheckOnStartup: false,
+    };
+    const currentVersion = readInstalledAlbertVersion(resolveExtensionRootDir());
+    set((s) => ({
+      updaterState: {
+        ...s.updaterState,
+        currentVersion,
+        checking: true,
+        lastError: null,
+      },
+    }));
+    try {
+      const res = await checkRemoteManifest(cfg, currentVersion);
+      get().updateUpdaterConfig({ lastCheckedAt: new Date().toISOString() });
+      set((s) => ({
+        updaterState: {
+          ...s.updaterState,
+          currentVersion: res.currentVersion,
+          checking: false,
+          availableManifest: res.hasUpdate ? res.manifest : null,
+          lastError: null,
+        },
+        statusMessage: res.hasUpdate
+          ? `Nova versão disponível: v${res.manifest.version}`
+          : `Albert está atualizado (v${res.currentVersion}).`,
+      }));
+    } catch (err) {
+      set((s) => ({
+        updaterState: {
+          ...s.updaterState,
+          checking: false,
+          availableManifest: null,
+          lastError: err instanceof Error ? err.message : String(err),
+        },
+      }));
+    }
+  },
+
+  downloadAndStageAlbertUpdate: async () => {
+    const manifest = get().updaterState.availableManifest;
+    if (!manifest || !isNodeAvailable()) return;
+    const cfg = get().config.updater ?? {
+      manifestUrl: DEFAULT_UPDATER_MANIFEST_URL,
+      allowedHosts: [...DEFAULT_UPDATER_ALLOWED_HOSTS],
+      autoCheckOnStartup: false,
+    };
+    set((s) => ({
+      updaterState: { ...s.updaterState, downloading: true, lastError: null },
+    }));
+    try {
+      const staged = await downloadAndStageUpdate(manifest, cfg, {
+        dataDir: getBackend()?.cfg.dataDir || getDefaultDataDir(),
+      });
+      set((s) => ({
+        updaterStagedDir: staged.stagedDir,
+        updaterStagedVersion: staged.version,
+        updaterState: { ...s.updaterState, downloading: false, lastError: null },
+        statusMessage: `Atualização v${staged.version} pronta para instalação.`,
+      }));
+    } catch (err) {
+      set((s) => ({
+        updaterState: {
+          ...s.updaterState,
+          downloading: false,
+          lastError: err instanceof Error ? err.message : String(err),
+        },
+      }));
+    }
+  },
+
+  armAlbertUpdateInstall: async () => {
+    const stagedDir = get().updaterStagedDir;
+    const version = get().updaterStagedVersion;
+    if (!stagedDir || !version || !isNodeAvailable()) return;
+    const extRoot = resolveExtensionRootDir();
+    if (!extRoot) {
+      set((s) => ({
+        updaterState: {
+          ...s.updaterState,
+          lastError: 'Diretório da extensão CEP não identificado para troca automática.',
+        },
+      }));
+      return;
+    }
+    try {
+      armDetachedSwap({
+        stagedDir,
+        version,
+        targetDir: extRoot,
+        extRootDir: extRoot,
+        dataDir: getBackend()?.cfg.dataDir || getDefaultDataDir(),
+      });
+      set((s) => ({
+        updaterState: {
+          ...s.updaterState,
+          pendingResult: { status: 'pending', version },
+          lastError: null,
+        },
+        statusMessage: `Atualização v${version} armada: será instalada ao fechar o Premiere Pro.`,
+      }));
+    } catch (err) {
+      set((s) => ({
+        updaterState: {
+          ...s.updaterState,
+          lastError: err instanceof Error ? err.message : String(err),
+        },
+      }));
+    }
+  },
+
+  installLocalUpdatePackage: async (zipPath) => {
+    if (!isNodeAvailable()) return;
+    let chosen = zipPath;
+    if (!chosen) {
+      const picked = pickLocalFilesDialog(
+        'Selecionar pacote do Albert (.zip / .zxp)',
+        ['zip', 'zxp'],
+        false,
+      );
+      chosen = picked[0];
+    }
+    if (!chosen) return;
+    set((s) => ({
+      updaterState: { ...s.updaterState, downloading: true, lastError: null },
+    }));
+    try {
+      const dataDir = getBackend()?.cfg.dataDir || getDefaultDataDir();
+      const staged = await stageUpdateFromPackage(chosen, { dataDir });
+      const extRoot = resolveExtensionRootDir();
+      if (extRoot) {
+        armDetachedSwap({
+          stagedDir: staged.stagedDir,
+          version: staged.version,
+          targetDir: extRoot,
+          extRootDir: extRoot,
+          dataDir,
+        });
+      }
+      set((s) => ({
+        updaterStagedDir: staged.stagedDir,
+        updaterStagedVersion: staged.version,
+        updaterState: {
+          ...s.updaterState,
+          downloading: false,
+          pendingResult: extRoot ? { status: 'pending', version: staged.version } : s.updaterState.pendingResult,
+          lastError: null,
+        },
+        statusMessage: extRoot
+          ? `Pacote v${staged.version} validado e armado para instalação ao fechar o Premiere.`
+          : `Pacote v${staged.version} validado em ${staged.stagedDir}.`,
+      }));
+    } catch (err) {
+      set((s) => ({
+        updaterState: {
+          ...s.updaterState,
+          downloading: false,
+          lastError: err instanceof Error ? err.message : String(err),
+        },
+      }));
+    }
+  },
+
+  dismissUpdaterBanner: () =>
+    set((s) => ({
+      updaterState: {
+        ...s.updaterState,
+        availableManifest: null,
+        pendingResult: null,
+        lastError: null,
+      },
+    })),
+
+  refreshPendingUpdaterStatus: () => {
+    if (!isNodeAvailable()) return;
+    const pending = readPendingUpdaterResult(getBackend()?.cfg.dataDir || getDefaultDataDir());
+    set((s) => ({
+      updaterState: {
+        ...s.updaterState,
+        currentVersion: readInstalledAlbertVersion(resolveExtensionRootDir()),
+        pendingResult: pending,
+      },
+    }));
   },
 }));

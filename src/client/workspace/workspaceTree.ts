@@ -5,7 +5,8 @@ export type WorkspaceModuleId =
   | 'controls'
   | 'curves'
   | 'etiquette'
-  | 'folio';
+  | 'folio'
+  | 'valet';
 export type SplitDirection = 'horizontal' | 'vertical';
 export type WorkspaceDropZone = 'center' | 'left' | 'right' | 'top' | 'bottom';
 export type EffectsSubViewMode = 'presets' | 'catalog';
@@ -67,6 +68,7 @@ export const MODULE_DEFAULT_TITLES: Record<WorkspaceModuleId, string> = {
   curves: 'Curves',
   etiquette: 'Etiquette',
   folio: 'Folio',
+  valet: 'Valet',
 };
 
 let uidCounter = 1;
@@ -98,7 +100,8 @@ export function isWorkspaceModuleId(val: unknown): val is WorkspaceModuleId {
     val === 'controls' ||
     val === 'curves' ||
     val === 'etiquette' ||
-    val === 'folio'
+    val === 'folio' ||
+    val === 'valet'
   );
 }
 
