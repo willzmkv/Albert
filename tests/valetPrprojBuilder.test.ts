@@ -1,0 +1,206 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import {
+  buildSyntheticMediaPrprojXml,
+  ensureSyntheticMediaPrprojFile,
+  parseColorHexToRgb,
+} from '../src/node/valetPrprojBuilder';
+
+function collectAttrValues(xml: string, attr: string): string[] {
+  const re = new RegExp(`${attr}="([^"]+)"`, 'g');
+  const values: string[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(xml)) !== null) {
+    values.push(match[1]);
+  }
+  return values;
+}
+
+describe('valetPrprojBuilder', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'albert-prproj-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('parses valid 6-digit hex colors and safely defaults invalid or missing inputs to black', () => {
+    expect(parseColorHexToRgb('#3D8BFF')).toEqual({ r: 61, g: 139, b: 255 });
+    expect(parseColorHexToRgb('  3d8bff  ')).toEqual({ r: 61, g: 139, b: 255 });
+    expect(parseColorHexToRgb('#ffffff')).toEqual({ r: 255, g: 255, b: 255 });
+    expect(parseColorHexToRgb('#000000')).toEqual({ r: 0, g: 0, b: 0 });
+
+    expect(parseColorHexToRgb(undefined)).toEqual({ r: 0, g: 0, b: 0 });
+    expect(parseColorHexToRgb('')).toEqual({ r: 0, g: 0, b: 0 });
+    expect(parseColorHexToRgb('#fff')).toEqual({ r: 0, g: 0, b: 0 });
+    expect(parseColorHexToRgb('#GGGGGG')).toEqual({ r: 0, g: 0, b: 0 });
+    expect(parseColorHexToRgb('#12345678')).toEqual({ r: 0, g: 0, b: 0 });
+    expect(parseColorHexToRgb('blue')).toEqual({ r: 0, g: 0, b: 0 });
+  });
+
+  it('generates Premiere adjustment layer XML with connected object graph, ticks, PAR, and XML escaping', () => {
+    const rawName = 'Adj & "1080" <v1> \'test\'';
+    const xml = buildSyntheticMediaPrprojXml({
+      kind: 'adjustment',
+      width: 1080,
+      height: 1920,
+      frameRate: 29.97,
+      pixelAspectRatio: { num: 4, den: 3 },
+      name: rawName,
+    });
+
+    expect(xml).toContain('<?xml version="1.0" encoding="UTF-8"?>');
+    expect(xml).toContain('<PremiereData Version="3">');
+    expect(xml).toContain('</PremiereData>');
+
+    // Required Premiere ClassIDs & Versions
+    expect(xml).toContain('ClassID="62ad66dd-0dcd-42da-a660-6d8fbde94876" Version="38"');
+    expect(xml).toContain('ClassID="1c307a89-9318-47d7-a583-bf2553736543" Version="1"');
+    expect(xml).toContain('ClassID="cb4e0ed7-aca1-4171-8525-e3658dec06dd" Version="1"');
+    expect(xml).toContain('ClassID="fb11c33a-b0a9-4465-aa94-b6d5db2628cf" Version="11"');
+    expect(xml).toContain('ClassID="9308dbef-2440-4acb-9ab2-953b9a4e82ec" Version="11"');
+    expect(xml).toContain('ClassID="77ab7fdd-dcdf-465d-9906-7a330ca1ec17" Version="1"');
+    expect(xml).toContain('ClassID="a3127a8c-95d4-456e-a7f5-171b3f922426" Version="1"');
+    expect(xml).toContain('ClassID="e64ddf74-8fac-4682-8aa8-0e0ca2248949" Version="2"');
+    expect(xml).toContain('ClassID="7a5c103e-f3ac-4391-b6b4-7cc3d2f9a7ff" Version="27"');
+    expect(xml).toContain('ClassID="a36e4719-3ec6-4a0c-ab11-8b4aab377aa5" Version="19"');
+
+    // Adjustment layer & Black Video properties
+    expect(xml).toContain('<IsAdjustmentLayer>true</IsAdjustmentLayer>');
+    expect(xml).toContain('<FilePath>1112293707</FilePath>');
+    expect(xml).toContain('<ImplementationID>42008e7a-de6f-4270-96de-7e287abb9b4b</ImplementationID>');
+    expect(xml).not.toContain('<ImporterPrefs');
+
+    // Dimensions, PAR, and tick calculation: Math.round(254016000000 / 29.97) === 8475675676
+    expect(xml).toContain('<FrameRect>0,0,1080,1920</FrameRect>');
+    expect(xml).toContain('<FrameRate>8475675676</FrameRate>');
+    expect(xml).toContain('<PixelAspectRatio>4,3</PixelAspectRatio>');
+    expect(xml).toContain('<ProjectSettings');
+    expect(xml).toContain('<VideoSettings');
+
+    // XML escaping for unsafe characters in spec.name
+    expect(xml).toContain('Adj &amp; &quot;1080&quot; &lt;v1&gt; &apos;test&apos;');
+    expect(xml).not.toContain(rawName);
+
+    // Every ObjectRef and ObjectURef points to a defined ObjectID / ObjectUID
+    const objectIds = new Set(collectAttrValues(xml, 'ObjectID'));
+    const objectUids = new Set(collectAttrValues(xml, 'ObjectUID'));
+    const objectRefs = collectAttrValues(xml, 'ObjectRef');
+    const objectURefs = collectAttrValues(xml, 'ObjectURef');
+
+    expect(objectRefs.length).toBeGreaterThan(0);
+    expect(objectURefs.length).toBeGreaterThan(0);
+    for (const ref of objectRefs) {
+      expect(objectIds.has(ref)).toBe(true);
+    }
+    for (const uref of objectURefs) {
+      expect(objectUids.has(uref)).toBe(true);
+    }
+  });
+
+  it('writes valid gzipped .prproj file for RGB Solid matte and reuses deterministic path idempotently', () => {
+    const spec = {
+      kind: 'solid' as const,
+      width: 1920,
+      height: 1080,
+      frameRate: 24,
+      colorHex: '#3D8BFF',
+      name: 'Albert Solid #3D8BFF 1920x1080',
+    };
+
+    const outPath = ensureSyntheticMediaPrprojFile(tmpDir, spec);
+    expect(outPath).toBe(path.resolve(tmpDir, 'synthetic', 'solid-1920x1080-24-3d8bff.prproj'));
+    expect(fs.existsSync(outPath)).toBe(true);
+
+    const unzipped = zlib.gunzipSync(fs.readFileSync(outPath)).toString('utf8');
+    expect(unzipped).toContain('Albert Solid #3D8BFF 1920x1080');
+    expect(unzipped).toContain('<FrameRect>0,0,1920,1080</FrameRect>');
+    expect(unzipped).toContain('<FrameRate>10584000000</FrameRate>');
+    expect(unzipped).toContain('<FilePath>1129270354</FilePath>');
+    expect(unzipped).not.toContain('<IsAdjustmentLayer>true</IsAdjustmentLayer>');
+
+    // Verify 8-byte base64 <ImporterPrefs> matching parsed RGB bytes (prColor BGRA LE + 4-byte reserved)
+    const prefsMatch = /<ImporterPrefs[^>]*>([^<]+)<\/ImporterPrefs>/.exec(unzipped);
+    expect(prefsMatch).not.toBeNull();
+    const decoded = Buffer.from(prefsMatch![1].trim(), 'base64');
+    expect(decoded.length).toBe(8);
+    expect(decoded[0]).toBe(0xff); // B
+    expect(decoded[1]).toBe(0x8b); // G
+    expect(decoded[2]).toBe(0x3d); // R
+    expect(decoded[3]).toBe(0xff); // A
+    expect(decoded.readUInt32LE(4)).toBe(0);
+
+    // Verify deterministic path reuse (idempotent without rewriting existing file)
+    const sentinelTime = new Date(1_700_000_000_000);
+    fs.utimesSync(outPath, sentinelTime, sentinelTime);
+    const secondPath = ensureSyntheticMediaPrprojFile(tmpDir, spec);
+    expect(secondPath).toBe(outPath);
+    expect(fs.statSync(secondPath).mtimeMs).toBe(sentinelTime.getTime());
+
+    // No leftover .tmp files in synthetic folder
+    const files = fs.readdirSync(path.join(tmpDir, 'synthetic'));
+    expect(files).toEqual(['solid-1920x1080-24-3d8bff.prproj']);
+
+    // Also verifies adjustment .prproj deterministic creation & gunzip round-trip
+    const adjPath = ensureSyntheticMediaPrprojFile(tmpDir, {
+      kind: 'adjustment',
+      width: 1080,
+      height: 1920,
+      frameRate: 29.97,
+      name: 'Albert Adjustment 1080x1920',
+    });
+    expect(adjPath).toBe(path.resolve(tmpDir, 'synthetic', 'adjustment-1080x1920-29.97-adj.prproj'));
+    const adjXml = zlib.gunzipSync(fs.readFileSync(adjPath)).toString('utf8');
+    expect(adjXml).toContain('<IsAdjustmentLayer>true</IsAdjustmentLayer>');
+    expect(adjXml).toContain('<FilePath>1112293707</FilePath>');
+    expect(adjXml).toContain('<FrameRect>0,0,1080,1920</FrameRect>');
+  });
+
+  it('defensively clamps invalid dimensions, non-positive/non-finite frame rates, and malformed solid colorHex', () => {
+    const adjXml = buildSyntheticMediaPrprojXml({
+      kind: 'adjustment',
+      width: 0,
+      height: -120,
+      frameRate: -24,
+      name: '\x00\x07',
+    });
+    expect(adjXml).toContain('<FrameRect>0,0,16,16</FrameRect>');
+    expect(adjXml).toContain(`<FrameRate>${Math.round(254016000000 / 30)}</FrameRate>`);
+    expect(adjXml).toContain('<Name>Albert Adjustment 16x16</Name>');
+
+    const nanXml = buildSyntheticMediaPrprojXml({
+      kind: 'solid',
+      width: Number.NaN,
+      height: Number.POSITIVE_INFINITY,
+      frameRate: Number.NaN,
+      colorHex: 'not-a-hex',
+      name: 'Fallback Solid',
+    });
+    expect(nanXml).not.toContain('NaN');
+    expect(nanXml).not.toContain('Infinity');
+    expect(nanXml).toContain(`<FrameRate>${Math.round(254016000000 / 30)}</FrameRate>`);
+    expect(nanXml).toMatch(/<FrameRect>0,0,\d+,\d+<\/FrameRect>/);
+
+    const outPath = ensureSyntheticMediaPrprojFile(tmpDir, {
+      kind: 'solid',
+      width: 8,
+      height: 10.4,
+      frameRate: 0,
+      colorHex: '#ZZZZZZ',
+      name: '   ',
+    });
+    expect(outPath).toBe(path.resolve(tmpDir, 'synthetic', 'solid-16x16-30-000000.prproj'));
+    const unzipped = zlib.gunzipSync(fs.readFileSync(outPath)).toString('utf8');
+    expect(unzipped).toContain('<FrameRect>0,0,16,16</FrameRect>');
+    const prefsMatch = /<ImporterPrefs[^>]*>([^<]+)<\/ImporterPrefs>/.exec(unzipped);
+    expect(prefsMatch).not.toBeNull();
+    const decoded = Buffer.from(prefsMatch![1].trim(), 'base64');
+    expect(Array.from(decoded)).toEqual([0, 0, 0, 0xff, 0, 0, 0, 0]);
+  });
+});

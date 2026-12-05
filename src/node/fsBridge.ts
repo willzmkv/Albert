@@ -3,6 +3,7 @@ import type * as PathTypes from 'node:path';
 import type * as OsTypes from 'node:os';
 import type * as CryptoTypes from 'node:crypto';
 import type * as ChildProcessTypes from 'node:child_process';
+import type * as ZlibTypes from 'node:zlib';
 
 type BuiltinMap = {
   fs: typeof FsTypes;
@@ -10,6 +11,7 @@ type BuiltinMap = {
   os: typeof OsTypes;
   crypto: typeof CryptoTypes;
   child_process: typeof ChildProcessTypes;
+  zlib: typeof ZlibTypes;
 };
 
 const cache: Partial<BuiltinMap> = {};
