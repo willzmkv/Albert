@@ -310,6 +310,39 @@ describe('valetToolsHost Premiere host actions (mocked ExtendScript globals)', (
       hasSelection: true,
       selectedCount: 2,
     });
+
+    // String PAR formats: '10:11' and '1.333'
+    const seqStrPar = {
+      ...seq,
+      getSettings: () => ({
+        videoFrameWidth: 720,
+        videoFrameHeight: 480,
+        videoFrameRate: { ticks: String(Math.round(TICKS_PER_SEC / 29.97)), seconds: 1 / 29.97 },
+        videoPixelAspectRatio: '10:11',
+      }),
+    };
+    installMockGlobals({
+      app: { project: { path: 'D:\\Projects\\DV.prproj', activeSequence: seqStrPar } },
+    });
+    const dvSnap = getSequenceSnapshotInfoAction();
+    expect(dvSnap.pixelAspectNum).toBe(10);
+    expect(dvSnap.pixelAspectDen).toBe(11);
+
+    const seqDecPar = {
+      ...seq,
+      getSettings: () => ({
+        videoFrameWidth: 1440,
+        videoFrameHeight: 1080,
+        videoFrameRate: { ticks: String(Math.round(TICKS_PER_SEC / 30)), seconds: 1 / 30 },
+        videoPixelAspectRatio: '1.333',
+      }),
+    };
+    installMockGlobals({
+      app: { project: { path: 'D:\\Projects\\HDV.prproj', activeSequence: seqDecPar } },
+    });
+    const hdvSnap = getSequenceSnapshotInfoAction();
+    expect(hdvSnap.pixelAspectNum).toBeCloseTo(1.333, 3);
+    expect(hdvSnap.pixelAspectDen).toBe(1);
   });
 
   it('returns structured NO_SEQUENCE errors without calling alert()', () => {
@@ -550,6 +583,7 @@ describe('valetToolsHost Premiere host actions (mocked ExtendScript globals)', (
       },
     };
 
+    const freezeInOutCalls: Array<{ fn: string; time: unknown; mediaType: unknown }> = [];
     installMockGlobals({
       app: {
         enableQE: () => {},
@@ -562,8 +596,15 @@ describe('valetToolsHost Premiere host actions (mocked ExtendScript globals)', (
                 name: path.basename(p),
                 type: 1,
                 getMediaPath: () => p,
-                setInPoint: () => {},
-                setOutPoint: () => {},
+                setInPoint: (t: unknown, mt: unknown) => {
+                  freezeInOutCalls.push({ fn: 'in', time: t, mediaType: mt });
+                  expect(Number(t)).toBe(0);
+                },
+                setOutPoint: (t: unknown, mt: unknown) => {
+                  freezeInOutCalls.push({ fn: 'out', time: t, mediaType: mt });
+                  expect(typeof t).toBe('string');
+                  expect(Number(t)).toBeGreaterThan(1000000);
+                },
               });
             }
             return true;
@@ -609,6 +650,7 @@ describe('valetToolsHost Premiere host actions (mocked ExtendScript globals)', (
       outputPath: 'D:\\Temp\\freeze-def.png',
     });
     expect(defRes.ok).toBe(true);
+    expect(freezeInOutCalls.some((c) => c.fn === 'out' && Number(c.time) === Math.round(0.5 * TICKS_PER_SEC))).toBe(true);
     expect(insertedClips).toHaveLength(1);
     expect(insertedClips[0].trackIndex).toBe(1);
     expect(v1Clips[0].end.seconds - v1Clips[0].start.seconds).toBeCloseTo(0.5, 4);
@@ -627,6 +669,7 @@ describe('valetToolsHost Premiere host actions (mocked ExtendScript globals)', (
   it('executes adj-layer/solid via Albert/Itens bin reuse and new-seq 9:16 alt swap', () => {
     let importCalls = 0;
     const inserted: Array<{ name: string; startTicks: string; trackIndex: number }> = [];
+    const synthInOutCalls: Array<{ fn: string; time: unknown }> = [];
 
     function createBinObj(name: string) {
       const ch = withNumItems<any>([]);
@@ -705,8 +748,15 @@ describe('valetToolsHost Premiere host actions (mocked ExtendScript globals)', (
           name: 'Albert Adjustment 1920x1080',
           type: 1,
           getMediaPath: () => '1112293707',
-          setInPoint: () => {},
-          setOutPoint: () => {},
+          setInPoint: (t: unknown) => {
+            synthInOutCalls.push({ fn: 'in', time: t });
+            expect(Number(t)).toBe(0);
+          },
+          setOutPoint: (t: unknown) => {
+            synthInOutCalls.push({ fn: 'out', time: t });
+            expect(typeof t).toBe('string');
+            expect(Number(t)).toBeGreaterThan(1000000);
+          },
         });
         bin.children.push(subBin);
         return true;
@@ -731,6 +781,7 @@ describe('valetToolsHost Premiere host actions (mocked ExtendScript globals)', (
       syntheticPrprojPath: 'C:\\Cache\\adjustment-1920x1080-30-adj.prproj',
     });
     expect(adj1.ok).toBe(true);
+    expect(synthInOutCalls.some((c) => c.fn === 'out' && Number(c.time) === 3 * TICKS_PER_SEC)).toBe(true);
     expect(importCalls).toBe(1);
     expect(inserted).toHaveLength(1);
     expect(inserted[0].trackIndex).toBe(1);
@@ -831,7 +882,16 @@ describe('valetToolsHost Premiere host actions (mocked ExtendScript globals)', (
 
     let currentSel: any[] = [c1];
     let removedAudioTrackCount = 0;
-    let createSubSeqCalled = false;
+    let seqInPt = 1.5;
+    let seqOutPt = 9.5;
+    const seqInHistory: number[] = [];
+    const seqOutHistory: number[] = [];
+    const removedClips: string[] = [];
+    const seqOverwriteCalls: Array<{ item: any; ticks: string; v: number; a: number }> = [];
+    const setSelectionHistory: any[][] = [];
+
+    const nestedProjectItem = { name: 'Nested 01', type: 1 };
+    const subSeqObj = { sequenceID: 'nested-1', name: 'Nested 01', projectItem: nestedProjectItem };
 
     const seq: any = {
       sequenceID: 'seq-tools',
@@ -840,14 +900,45 @@ describe('valetToolsHost Premiere host actions (mocked ExtendScript globals)', (
       getSettings: () => ({ videoFrameRate: { ticks: String(TICKS_PER_FRAME_30) } }),
       getPlayerPosition: () => makeMockTime(4),
       getSelection: () => currentSel,
-      setSelection: () => {},
+      setSelection: (items: any[]) => {
+        setSelectionHistory.push(items);
+        currentSel = items;
+      },
+      getInPoint: () => seqInPt,
+      getOutPoint: () => seqOutPt,
+      setInPoint: (v: number) => {
+        seqInPt = Number(v);
+        seqInHistory.push(seqInPt);
+      },
+      setOutPoint: (v: number) => {
+        seqOutPt = Number(v);
+        seqOutHistory.push(seqOutPt);
+      },
       videoTracks,
       audioTracks,
       importMGT: (_p: string, _t: string, _v: number, _a: number) => createdMogrt,
-      createSubsequence: (ignore: boolean) => {
-        createSubSeqCalled = ignore;
-        return { sequenceID: 'nested-1', name: 'Nested 01' };
+      overwriteClip: (item: any, timeObj: { ticks: string; seconds: number }, v: number, a: number) => {
+        seqOverwriteCalls.push({ item, ticks: timeObj.ticks, v, a });
+        const placed = {
+          nodeId: 'nested-placed-clip',
+          name: item.name,
+          start: { ticks: timeObj.ticks, seconds: timeObj.seconds },
+          end: makeMockTime(timeObj.seconds + 2),
+        };
+        videoTracks[v].clips.push(placed);
+        return placed;
       },
+      createSubsequence: (ignore: boolean) => {
+        expect(ignore).toBe(true);
+        // Simulate Premiere switching active sequence to the newly created subsequence
+        (globalThis as any).app.project.activeSequence = subSeqObj;
+        return subSeqObj;
+      },
+    };
+    c1.remove = () => {
+      removedClips.push('v-1');
+      const idx = v0Clips.indexOf(c1);
+      if (idx >= 0) v0Clips.splice(idx, 1);
     };
 
     const qeClip = {
@@ -893,6 +984,7 @@ describe('valetToolsHost Premiere host actions (mocked ExtendScript globals)', (
       getVideoTrackAt: () => ({ numItems: 1, getItemAt: () => qeClip }),
     };
 
+    const pasteInOutCalls: Array<{ fn: string; time: unknown; mediaType: unknown }> = [];
     installMockGlobals({
       app: {
         enableQE: () => {},
@@ -905,8 +997,15 @@ describe('valetToolsHost Premiere host actions (mocked ExtendScript globals)', (
                 name: path.basename(p),
                 type: 1,
                 getMediaPath: () => p,
-                setInPoint: () => {},
-                setOutPoint: () => {},
+                setInPoint: (t: unknown, mt: unknown) => {
+                  pasteInOutCalls.push({ fn: 'in', time: t, mediaType: mt });
+                  expect(Number(t)).toBe(0);
+                },
+                setOutPoint: (t: unknown, mt: unknown) => {
+                  pasteInOutCalls.push({ fn: 'out', time: t, mediaType: mt });
+                  expect(typeof t).toBe('string');
+                  expect(Number(t)).toBeGreaterThan(1000000);
+                },
               });
             }
             return true;
@@ -967,10 +1066,12 @@ describe('valetToolsHost Premiere host actions (mocked ExtendScript globals)', (
       pngPath: 'D:\\Temp\\Albert\\Clipboard\\clip-1.png',
     });
     expect(pasteRes.ok).toBe(true);
+    expect(pasteInOutCalls.some((c) => c.fn === 'out' && Number(c.time) === 5 * TICKS_PER_SEC)).toBe(true);
     expect(v1Clips).toHaveLength(1);
     expect(v1Clips[0].end.seconds - v1Clips[0].start.seconds).toBeCloseTo(5, 4);
 
     // flip: toggle Horizontal Flip ON, then OFF, then Vertical Flip ON
+    currentSel = [c1];
     const flipOn = executeValetToolAction({ toolId: 'flip' });
     expect(flipOn.ok).toBe(true);
     expect(clipComponents.some((c: any) => c.matchName === 'AE.ADBE Horizontal Flip')).toBe(true);
@@ -983,10 +1084,21 @@ describe('valetToolsHost Premiere host actions (mocked ExtendScript globals)', (
     expect(flipVert.ok).toBe(true);
     expect(clipComponents.some((c: any) => c.matchName === 'AE.ADBE Vertical Flip')).toBe(true);
 
-    // nest
+    // nest: sets In/Out to clip span [0, 2], removes original clip, overwrites sub.projectItem at V0/A0, restores activeSequence & In/Out
     const nestRes = executeValetToolAction({ toolId: 'nest' });
     expect(nestRes.ok).toBe(true);
-    expect(createSubSeqCalled).toBe(true);
+    expect(seqInHistory).toEqual([0, 1.5]);
+    expect(seqOutHistory).toEqual([2, 9.5]);
+    expect(seqInPt).toBe(1.5);
+    expect(seqOutPt).toBe(9.5);
+    expect(removedClips).toContain('v-1');
+    expect(seqOverwriteCalls).toHaveLength(1);
+    expect(seqOverwriteCalls[0].item).toBe(nestedProjectItem);
+    expect(Number(seqOverwriteCalls[0].ticks)).toBe(0);
+    expect(seqOverwriteCalls[0].v).toBe(0);
+    expect(seqOverwriteCalls[0].a).toBe(0);
+    expect((globalThis as any).app.project.activeSequence).toBe(seq);
+    expect(setSelectionHistory[setSelectionHistory.length - 1][0].nodeId).toBe('nested-placed-clip');
 
     currentSel = [];
     expect(executeValetToolAction({ toolId: 'nest' })).toMatchObject({
@@ -1005,6 +1117,365 @@ describe('valetToolsHost Premiere host actions (mocked ExtendScript globals)', (
     expect(closeAllRes.ok).toBe(true);
     expect(c2.start.seconds).toBeCloseTo(2, 4);
     expect(c2.end.seconds).toBeCloseTo(4, 4);
+  });
+
+  it('covers review regressions: nest unset In/Out clear, shiftClipByTicks move failure & right-shift end-before-start, duplicate-name QE match & mixed flip error, marker alt, anchorCorner + animated Position, placement modes, and linked close-gaps', () => {
+    // 1. shiftClipByTicks fallback when move() returns non-zero / false AND right-shift past oldEnd sets end before start
+    const setterOrder: string[] = [];
+    let sClipStart = makeMockTime(0);
+    let sClipEnd = makeMockTime(0.05); // 50ms clip, shifting right by 4 frames (~133ms) > oldEnd!
+    const failingMoveClip: any = {
+      nodeId: 'mv-1',
+      name: 'ShortClip',
+      mediaType: 'Video',
+      get start() {
+        return sClipStart;
+      },
+      set start(v: any) {
+        setterOrder.push('start');
+        // Enforce Premiere invariant: start must not exceed current end!
+        expect(Number(v.ticks)).toBeLessThanOrEqual(Number(sClipEnd.ticks));
+        sClipStart = v;
+      },
+      get end() {
+        return sClipEnd;
+      },
+      set end(v: any) {
+        setterOrder.push('end');
+        sClipEnd = v;
+      },
+      move: vi.fn(() => -1), // Non-zero Premiere error -> must fall through!
+    };
+    const anchorClip: any = {
+      nodeId: 'mv-0',
+      name: 'AnchorClip',
+      mediaType: 'Video',
+      start: makeMockTime(0),
+      end: makeMockTime(1),
+      move: vi.fn(() => false),
+    };
+    const staggerSeq = {
+      sequenceID: 'seq-shift',
+      timebase: String(TICKS_PER_FRAME_30),
+      getSettings: () => ({ videoFrameRate: { ticks: String(TICKS_PER_FRAME_30) } }),
+      getSelection: () => [anchorClip, failingMoveClip],
+      videoTracks: withNumTracks([
+        { clips: withNumItems([anchorClip]) },
+        { clips: withNumItems([failingMoveClip]) },
+      ]),
+      audioTracks: withNumTracks([]),
+    };
+    installMockGlobals({
+      app: { project: { activeSequence: staggerSeq } },
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    });
+    const stagFallback = executeValetToolAction({ toolId: 'stagger-clips', frames: 4 });
+    expect(stagFallback.ok).toBe(true);
+    expect(failingMoveClip.move).toHaveBeenCalledTimes(1);
+    expect(setterOrder).toEqual(['end', 'start']);
+    expect(Number(sClipStart.ticks)).toBe(4 * TICKS_PER_FRAME_30);
+
+    // 2. findQeItemForClip disambiguates same-named clips by timestamp, localized Virar horizontalmente, and mixed Flip missing-effect error
+    const firstComps = withNumItems<any>([
+      { matchName: 'AE.ADBE Horizontal Flip', displayName: 'Horizontal Flip', properties: withNumItems([]) },
+    ]);
+    const secondComps = withNumItems<any>([]);
+    const dupA: any = {
+      nodeId: 'dup-a',
+      name: 'SameName.mp4',
+      mediaType: 'Video',
+      start: makeMockTime(0),
+      end: makeMockTime(2),
+      components: firstComps,
+    };
+    const dupB: any = {
+      nodeId: 'dup-b',
+      name: 'SameName.mp4',
+      mediaType: 'Video',
+      start: makeMockTime(5),
+      end: makeMockTime(7),
+      components: secondComps,
+    };
+    const qeDupItems = [
+      {
+        name: 'SameName.mp4',
+        start: makeMockTime(0),
+        addVideoEffect: () => {
+          firstComps.push({ matchName: 'AE.ADBE Horizontal Flip', displayName: 'Virar horizontalmente' });
+        },
+      },
+      {
+        name: 'SameName.mp4',
+        start: makeMockTime(5),
+        addVideoEffect: (fx: any) => {
+          secondComps.push({ matchName: fx.matchName, displayName: fx.name });
+        },
+      },
+    ];
+    let allowLocalizedFlip = true;
+    const flipSeq = {
+      sequenceID: 'seq-flip',
+      getSelection: () => [dupB],
+      videoTracks: withNumTracks([{ clips: withNumItems([dupA, dupB]) }]),
+      audioTracks: withNumTracks([]),
+    };
+    installMockGlobals({
+      app: { enableQE: () => {}, project: { activeSequence: flipSeq } },
+      qe: {
+        project: {
+          getActiveSequence: () => ({
+            getVideoTrackAt: () => ({ numItems: 2, getItemAt: (idx: number) => qeDupItems[idx] }),
+          }),
+          getVideoEffectByName: (name: string) => {
+            if (allowLocalizedFlip && name === 'Virar horizontalmente') {
+              return { name: 'Virar horizontalmente', matchName: 'AE.ADBE Horizontal Flip' };
+            }
+            return null;
+          },
+          getVideoEffectList: () => (allowLocalizedFlip ? ['Virar horizontalmente'] : []),
+        },
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    });
+    const dupFlipRes = executeValetToolAction({ toolId: 'flip' });
+    expect(dupFlipRes.ok).toBe(true);
+    expect(firstComps).toHaveLength(1); // Must NOT hit first clip with same name!
+    expect(secondComps).toHaveLength(1); // Must hit second clip at 5s!
+
+    // Mixed toggle: dupA has Horizontal Flip (removed), dupC lacks it while effect lookup fails -> must return ok: false!
+    allowLocalizedFlip = false;
+    const dupC: any = {
+      nodeId: 'dup-c',
+      name: 'NoFlip.mp4',
+      mediaType: 'Video',
+      start: makeMockTime(8),
+      end: makeMockTime(10),
+      components: withNumItems<any>([]),
+    };
+    dupA.components[0].remove = () => {
+      firstComps.splice(0, 1);
+    };
+    flipSeq.getSelection = () => [dupA, dupC];
+    flipSeq.videoTracks = withNumTracks([{ clips: withNumItems([dupA, dupC]) }]);
+    const mixedFail = executeValetToolAction({ toolId: 'flip' });
+    expect(mixedFail.ok).toBe(false);
+    expect(mixedFail.code).toBe('EFFECT_NOT_FOUND');
+
+    // 3. anchor-center with anchorCorner + animated Position keyframes + marker alt + nest clearInAndOutPoints + placement modes + linked close-gaps
+    const animPosProp = makeProp([0.5, 0.5], {
+      keys: [
+        { ticks: '0', value: [0.4, 0.5], interp: 0 },
+        { ticks: String(TICKS_PER_SEC), value: [0.6, 0.5], interp: 0 },
+      ],
+    });
+    const ancStaticProp = makeProp([0.5, 0.5]);
+    const clipMarkersCreated: number[] = [];
+    let clearedInOut = false;
+
+    const animClip: any = {
+      nodeId: 'anim-1',
+      name: 'AnimClip',
+      mediaType: 'Video',
+      start: makeMockTime(10),
+      end: makeMockTime(12),
+      inPoint: makeMockTime(1.25),
+      projectItem: {
+        getMarkers: () => ({
+          createMarker: (sec: number) => {
+            clipMarkersCreated.push(sec);
+            return { setColorByIndex: () => {} };
+          },
+        }),
+      },
+      components: withNumItems([
+        {
+          matchName: 'AE.ADBE Motion',
+          displayName: 'Motion',
+          properties: withNumItems([animPosProp, makeProp(100), makeProp(100), makeProp(true), makeProp(0), ancStaticProp]),
+        },
+      ]),
+      remove: vi.fn(),
+    };
+    const linkedV1: any = {
+      nodeId: 'lv1',
+      start: makeMockTime(0),
+      end: makeMockTime(1),
+      getLinkedItems: () => [linkedV1, linkedA1],
+    };
+    const linkedA1: any = {
+      nodeId: 'la1',
+      start: makeMockTime(0),
+      end: makeMockTime(2.5),
+      getLinkedItems: () => [linkedV1, linkedA1],
+    };
+    const linkedV2: any = {
+      nodeId: 'lv2',
+      start: makeMockTime(4),
+      end: makeMockTime(5),
+      getLinkedItems: () => [linkedV2, linkedA2],
+    };
+    const linkedA2: any = {
+      nodeId: 'la2',
+      start: makeMockTime(4),
+      end: makeMockTime(5),
+      getLinkedItems: () => [linkedV2, linkedA2],
+    };
+
+    const v1AdvClips = withNumItems<any>([animClip]);
+    const v2AdvClips = withNumItems<any>([]);
+    const advVTracks = withNumTracks<any>([
+      { clips: withNumItems([linkedV1, linkedV2]), overwriteClip: () => {} },
+      {
+        clips: v1AdvClips,
+        overwriteClip: (item: any, startTicks: string) => {
+          const pl = {
+            nodeId: `p1-${v1AdvClips.length}`,
+            name: item.name,
+            start: { ticks: startTicks, seconds: Number(startTicks) / TICKS_PER_SEC },
+            end: makeMockTime(Number(startTicks) / TICKS_PER_SEC + 5),
+          };
+          v1AdvClips.push(pl);
+          return pl;
+        },
+      },
+      {
+        clips: v2AdvClips,
+        overwriteClip: (item: any, startTicks: string) => {
+          const pl = {
+            nodeId: `p2-${v2AdvClips.length}`,
+            name: item.name,
+            start: { ticks: startTicks, seconds: Number(startTicks) / TICKS_PER_SEC },
+            end: makeMockTime(Number(startTicks) / TICKS_PER_SEC + 5),
+          };
+          v2AdvClips.push(pl);
+          return pl;
+        },
+      },
+    ]);
+    const advATracks = withNumTracks<any>([
+      { clips: withNumItems([linkedA1, linkedA2]) },
+    ]);
+    const advRootBin: any = {
+      name: 'Root',
+      type: 2,
+      children: withNumItems<any>([]),
+      createBin: (n: string) => {
+        const b: any = { name: n, type: 2, children: withNumItems<any>([]) };
+        b.createBin = (sn: string) => {
+          const sb = { name: sn, type: 2, children: withNumItems<any>([]) };
+          b.children.push(sb);
+          return sb;
+        };
+        advRootBin.children.push(b);
+        return b;
+      },
+    };
+    const advSeq: any = {
+      sequenceID: 'seq-adv',
+      timebase: String(TICKS_PER_FRAME_30),
+      getSettings: () => ({ videoFrameRate: { ticks: String(TICKS_PER_FRAME_30) } }),
+      getPlayerPosition: () => makeMockTime(0.5),
+      getSelection: () => [animClip],
+      setSelection: () => {},
+      getInPoint: () => -1000,
+      getOutPoint: () => -1000,
+      setInPoint: () => {},
+      setOutPoint: () => {},
+      overwriteClip: (_item: any, timeObj: any, v: number) => {
+        const pl = { nodeId: 'adv-nest', start: timeObj, end: timeObj };
+        advVTracks[v].clips.push(pl);
+        return pl;
+      },
+      createSubsequence: () => ({ sequenceID: 'sub-adv', name: 'Sub', projectItem: { name: 'Sub' } }),
+      videoTracks: advVTracks,
+      audioTracks: advATracks,
+      markers: { createMarker: () => ({ setColorByIndex: () => {} }) },
+    };
+    installMockGlobals({
+      app: {
+        enableQE: () => {},
+        project: {
+          rootItem: advRootBin,
+          activeSequence: advSeq,
+          importFiles: (paths: string[], _sup: boolean, bin: any) => {
+            for (const p of paths) {
+              bin.children.push({
+                name: path.basename(p),
+                type: 1,
+                getMediaPath: () => p,
+                setInPoint: () => {},
+                setOutPoint: () => {},
+              });
+            }
+            return true;
+          },
+        },
+      },
+      qe: {
+        project: {
+          getActiveSequence: () => ({
+            clearInAndOutPoints: () => {
+              clearedInOut = true;
+            },
+          }),
+        },
+      },
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    });
+
+    // anchor-center top-left moves anchor [0.5, 0.5] -> [0, 0] and shifts BOTH Position keyframes by [-0.5, -0.5]
+    const ancAnimRes = executeValetToolAction({ toolId: 'anchor-center', anchorCorner: 'top-left' });
+    expect(ancAnimRes.ok).toBe(true);
+    expect(ancStaticProp.getValue()).toEqual([0, 0]);
+    const kf0Val = animPosProp._keys.get('0')?.value as number[];
+    expect(kf0Val[0]).toBeCloseTo(-0.1, 6);
+    expect(kf0Val[1]).toBeCloseTo(0, 6);
+    const kf1Val = animPosProp._keys.get(String(TICKS_PER_SEC))?.value as number[];
+    expect(kf1Val[0]).toBeCloseTo(0.1, 6);
+    expect(kf1Val[1]).toBeCloseTo(0, 6);
+
+    // marker alt creates marker on selected clip's projectItem at clip.inPoint
+    const mkAltRes = executeValetToolAction({ toolId: 'marker', variant: 'alt', colorIndex: 2 });
+    expect(mkAltRes.ok).toBe(true);
+    expect(clipMarkersCreated).toEqual([1.25]);
+
+    // placement 'first-free' vs 'top' at playhead 0.5s (V0 busy [0,1], V1 free at [0.5,5.5) since animClip is at [10,12])
+    advSeq.getSelection = () => [];
+    const firstFreeRes = executeValetToolAction({
+      toolId: 'paste-image',
+      pngPath: 'D:\\Temp\\p1.png',
+      placement: 'first-free',
+    });
+    expect(firstFreeRes.ok).toBe(true);
+    expect((firstFreeRes.data as any).trackIndex).toBe(1);
+
+    const topRes = executeValetToolAction({
+      toolId: 'paste-image',
+      pngPath: 'D:\\Temp\\p2.png',
+      placement: 'top',
+    });
+    expect(topRes.ok).toBe(true);
+    // V0 busy [0,1], V1 now has pasted [0.5, 5.5] -> top picks V2 (index 2)!
+    expect((topRes.data as any).trackIndex).toBe(2);
+
+    // nest with unset negative In/Out clears via qeSeq.clearInAndOutPoints()
+    advSeq.getSelection = () => [animClip];
+    const advNestRes = executeValetToolAction({ toolId: 'nest' });
+    expect(advNestRes.ok).toBe(true);
+    expect(clearedInOut).toBe(true);
+
+    // close-gaps whole sequence preserves linked A/V sync via getLinkedItems()
+    // linkedV1 [0,1], linkedA1 [0,2.5], linkedV2/A2 [4,5] -> gap is 4 - 2.5 = 1.5s -> moves both to [2.5, 3.5]!
+    const linkedCloseRes = executeValetToolAction({ toolId: 'close-gaps', variant: 'alt' });
+    expect(linkedCloseRes.ok).toBe(true);
+    expect(linkedV2.start.seconds).toBeCloseTo(2.5, 4);
+    expect(linkedA2.start.seconds).toBeCloseTo(2.5, 4);
   });
 
   it('registers ./valetToolsHost inside built dist/jsx/albert-ppro.jsx', () => {

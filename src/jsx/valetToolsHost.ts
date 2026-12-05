@@ -677,6 +677,23 @@ export function getSequenceSnapshotInfoAction(): Record<string, unknown> {
     } else if (typeof par === 'number' && isFinite(par) && par > 0) {
       parNum = par;
       parDen = 1;
+    } else if (typeof par === 'string') {
+      var parStr = trimStr(par);
+      var ratioMatch = /^(\d+(?:\.\d+)?)\s*[:\/,]\s*(\d+(?:\.\d+)?)$/.exec(parStr);
+      if (ratioMatch) {
+        var rn = Number(ratioMatch[1]);
+        var rd = Number(ratioMatch[2]);
+        if (isFinite(rn) && rn > 0 && isFinite(rd) && rd > 0) {
+          parNum = rn;
+          parDen = rd;
+        }
+      } else if (parStr !== '') {
+        var pn = Number(parStr);
+        if (isFinite(pn) && pn > 0) {
+          parNum = pn;
+          parDen = 1;
+        }
+      }
     }
   } catch (ePar) {}
 
@@ -1020,14 +1037,22 @@ function insertVideoItemAtSpan(
     ensureSequenceTracks(seq, targetTrack + 1 - existingTracks, 0);
   }
 
+  var startTicks = Math.round(startSec * VALET_TICKS_PER_SEC);
+  var durationTicks = Math.max(1, Math.round(durationSec * VALET_TICKS_PER_SEC));
+  var durationTicksStr = String(durationTicks);
+  var endTicks = startTicks + durationTicks;
+
   try {
-    if (typeof item.setInPoint === 'function') item.setInPoint(0, 4);
-    if (typeof item.setOutPoint === 'function') item.setOutPoint(durationSec, 4);
+    if (typeof item.clearInPoint === 'function') item.clearInPoint();
+    if (typeof item.clearOutPoint === 'function') item.clearOutPoint();
+  } catch (eClr) {}
+  try {
+    if (typeof item.setInPoint === 'function') item.setInPoint('0', 4);
+    if (typeof item.setOutPoint === 'function') item.setOutPoint(durationTicksStr, 4);
   } catch (eTrim) {}
 
-  var startTime = makeTimeSeconds(startSec);
-  var startTicks = Math.round(startSec * VALET_TICKS_PER_SEC);
-  var endTime = makeTimeSeconds(startSec + durationSec);
+  var startTime = makeTimeTicks(startTicks);
+  var endTime = makeTimeTicks(endTicks);
   var track = seq.videoTracks ? seq.videoTracks[targetTrack] : null;
   var prevCount = track && track.clips ? colLen(track.clips) : 0;
 
@@ -1299,6 +1324,12 @@ function writePropValueOrKeyAtPlayhead(seq: any, clip: any, prop: any, val: unkn
   }
 }
 
+function isMoveResultSuccess(res: unknown): boolean {
+  if (res === false) return false;
+  if (typeof res === 'number' && res !== 0) return false;
+  return true;
+}
+
 function shiftClipByTicks(clip: any, deltaTicks: number, targetStartTicks: number): boolean {
   if (!clip || deltaTicks === 0) return false;
   var oldStart = readTimeTicksSafe(clip.start);
@@ -1307,23 +1338,36 @@ function shiftClipByTicks(clip: any, deltaTicks: number, targetStartTicks: numbe
 
   if (typeof clip.move === 'function') {
     var moveTime = makeTimeTicks(deltaTicks);
+    var moveSucceeded = false;
     try {
-      clip.move(moveTime);
-      return true;
+      var res1 = clip.move(moveTime);
+      if (isMoveResultSuccess(res1)) {
+        moveSucceeded = true;
+      }
     } catch (eMoveTime) {
       try {
-        clip.move(deltaTicks / VALET_TICKS_PER_SEC);
-        return true;
+        var res2 = clip.move(deltaTicks / VALET_TICKS_PER_SEC);
+        if (isMoveResultSuccess(res2)) {
+          moveSucceeded = true;
+        }
       } catch (eMoveNum) {}
     }
+    if (moveSucceeded) return true;
   }
 
   var nextStart = Math.round(targetStartTicks);
   var nextEnd = Math.round(nextStart + durTicks);
   try {
-    clip.start = makeTimeTicks(nextStart);
-    if (durTicks > 0 || clip.end) {
-      clip.end = makeTimeTicks(nextEnd);
+    if (deltaTicks > 0) {
+      if (durTicks > 0 || clip.end) {
+        clip.end = makeTimeTicks(nextEnd);
+      }
+      clip.start = makeTimeTicks(nextStart);
+    } else {
+      clip.start = makeTimeTicks(nextStart);
+      if (durTicks > 0 || clip.end) {
+        clip.end = makeTimeTicks(nextEnd);
+      }
     }
     return true;
   } catch (eDirect) {}
@@ -1598,33 +1642,274 @@ function handleTextMogrt(
   };
 }
 
-function handleNest(seq: any): Record<string, unknown> {
+function readSeqInOutSaved(seq: any, asTimeFn: string, rawFn: string): { valid: boolean; restoreVal: any } {
+  try {
+    if (typeof seq[asTimeFn] === 'function') {
+      var tObj = seq[asTimeFn]();
+      var sc = readTimeSecondsSafe(tObj);
+      if (sc !== null) {
+        return { valid: sc >= 0, restoreVal: sc >= 0 ? sc : tObj };
+      }
+    }
+  } catch (eTime) {}
+  try {
+    if (typeof seq[rawFn] === 'function') {
+      var raw = seq[rawFn]();
+      if (typeof raw === 'number' && isFinite(raw)) {
+        return { valid: raw >= 0, restoreVal: raw };
+      }
+      if (raw && typeof raw === 'object') {
+        var objSc = readTimeSecondsSafe(raw);
+        if (objSc !== null) {
+          return { valid: objSc >= 0, restoreVal: objSc >= 0 ? objSc : raw };
+        }
+      }
+      var s = trimStr(raw);
+      if (s !== '') {
+        var n = Number(s);
+        if (isFinite(n)) {
+          return { valid: n >= 0, restoreVal: raw };
+        }
+      }
+    }
+  } catch (eRaw) {}
+  return { valid: false, restoreVal: null };
+}
+
+function restoreSeqInOut(
+  seq: any,
+  savedIn: { valid: boolean; restoreVal: any },
+  savedOut: { valid: boolean; restoreVal: any },
+): void {
+  if (!savedIn.valid && !savedOut.valid) {
+    enableQeSafe();
+    var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
+    if (qeSeq && typeof qeSeq.clearInAndOutPoints === 'function') {
+      try {
+        qeSeq.clearInAndOutPoints();
+        return;
+      } catch (eClrQe) {}
+    }
+  }
+  try {
+    if (typeof seq.setInPoint === 'function') {
+      if (savedIn.valid && savedIn.restoreVal !== null) {
+        seq.setInPoint(savedIn.restoreVal);
+      } else if (typeof seq.clearInPoint === 'function') {
+        seq.clearInPoint();
+      } else {
+        seq.setInPoint(savedIn.restoreVal !== null ? savedIn.restoreVal : -1);
+      }
+    }
+  } catch (eIn) {}
+  try {
+    if (typeof seq.setOutPoint === 'function') {
+      if (savedOut.valid && savedOut.restoreVal !== null) {
+        seq.setOutPoint(savedOut.restoreVal);
+      } else if (typeof seq.clearOutPoint === 'function') {
+        seq.clearOutPoint();
+      } else {
+        seq.setOutPoint(savedOut.restoreVal !== null ? savedOut.restoreVal : -1);
+      }
+    }
+  } catch (eOut) {}
+}
+
+function findTrackClipIndex(tracksObj: any, clip: any): number {
+  if (!tracksObj || !clip) return -1;
+  var tCount = colLen(tracksObj);
+  var cId = clip.nodeId ? String(clip.nodeId) : '';
+  for (var t = 0; t < tCount; t++) {
+    var tr = tracksObj[t];
+    if (!tr || !tr.clips) continue;
+    var n = colLen(tr.clips);
+    for (var c = 0; c < n; c++) {
+      var cand = tr.clips[c];
+      if (cand === clip || (cId && cand && String(cand.nodeId || '') === cId)) {
+        return t;
+      }
+    }
+  }
+  return -1;
+}
+
+function findPlacedClipNearTicks(track: any, targetTicks: number, prevCount: number): any {
+  if (!track || !track.clips) return null;
+  var afterCount = colLen(track.clips);
+  for (var c = afterCount - 1; c >= 0; c--) {
+    var cand = track.clips[c];
+    if (!cand) continue;
+    var cStart = readTimeTicksSafe(cand.start);
+    if (cStart !== null && Math.abs(cStart - targetTicks) <= 2000) {
+      return cand;
+    }
+  }
+  if (afterCount > prevCount) {
+    return track.clips[afterCount - 1];
+  }
+  return null;
+}
+
+function handleNest(project: any, seq: any): Record<string, unknown> {
   if (!seq) {
     return failResult('nest', 'NO_SEQUENCE', 'Nenhuma sequ\u00eancia aberta no Premiere.');
   }
   var sel = typeof seq.getSelection === 'function' ? seq.getSelection() || [] : [];
-  if (colLen(sel) === 0) {
+  var selLen = colLen(sel);
+  if (selLen === 0) {
     return failResult('nest', 'NO_SELECTION', 'Selecione pelo menos um clipe para aninhar.');
   }
   if (typeof seq.createSubsequence !== 'function') {
     return failResult('nest', 'UNSUPPORTED_NEST', 'Aninhamento via createSubsequence n\u00e3o suportado nesta vers\u00e3o do Premiere.');
   }
-  try {
-    var sub = seq.createSubsequence(true);
-    if (!sub) {
-      return failResult('nest', 'UNSUPPORTED_NEST', 'Premiere recusou criar subsequ\u00eancia a partir da sele\u00e7\u00e3o.');
+
+  var selClips: any[] = [];
+  var minStartTicks = Infinity;
+  var maxEndTicks = -Infinity;
+  var minVideoTrack = -1;
+  var minAudioTrack = -1;
+  var hasVideo = false;
+  var hasAudio = false;
+
+  for (var i = 0; i < selLen; i++) {
+    var sClip = sel[i];
+    if (!sClip) continue;
+    var dup = false;
+    for (var d = 0; d < selClips.length; d++) {
+      if (selClips[d] === sClip) {
+        dup = true;
+        break;
+      }
     }
-    return {
-      ok: true,
-      toolId: 'nest',
-      data: {
-        sequenceID: sub && sub.sequenceID ? String(sub.sequenceID) : null,
-        sequenceName: sub && sub.name ? String(sub.name) : null,
-      },
-    };
+    if (dup) continue;
+    selClips.push(sClip);
+
+    var stTicks = readTimeTicksSafe(sClip.start);
+    var enTicks = readTimeTicksSafe(sClip.end);
+    if (stTicks !== null && stTicks < minStartTicks) minStartTicks = stTicks;
+    if (enTicks !== null && enTicks > maxEndTicks) maxEndTicks = enTicks;
+
+    var vIdx = findTrackClipIndex(seq.videoTracks, sClip);
+    if (vIdx >= 0) {
+      hasVideo = true;
+      if (minVideoTrack < 0 || vIdx < minVideoTrack) minVideoTrack = vIdx;
+    } else {
+      var aIdx = findTrackClipIndex(seq.audioTracks, sClip);
+      if (aIdx >= 0) {
+        hasAudio = true;
+        if (minAudioTrack < 0 || aIdx < minAudioTrack) minAudioTrack = aIdx;
+      } else {
+        var mType = String(sClip.mediaType || '').toLowerCase();
+        if (mType === 'audio') {
+          hasAudio = true;
+          if (minAudioTrack < 0) minAudioTrack = 0;
+        } else {
+          hasVideo = true;
+          if (minVideoTrack < 0) minVideoTrack = 0;
+        }
+      }
+    }
+  }
+
+  if (selClips.length === 0 || !isFinite(minStartTicks) || !isFinite(maxEndTicks) || maxEndTicks <= minStartTicks) {
+    return failResult('nest', 'NO_SELECTION', 'Sele\u00e7\u00e3o sem intervalo v\u00e1lido para aninhar.');
+  }
+
+  var minStartSec = minStartTicks / VALET_TICKS_PER_SEC;
+  var maxEndSec = maxEndTicks / VALET_TICKS_PER_SEC;
+  var targetVTrack = minVideoTrack >= 0 ? minVideoTrack : 0;
+  var targetATrack = minAudioTrack >= 0 ? minAudioTrack : 0;
+
+  var savedIn = readSeqInOutSaved(seq, 'getInPointAsTime', 'getInPoint');
+  var savedOut = readSeqInOutSaved(seq, 'getOutPointAsTime', 'getOutPoint');
+
+  var sub: any = null;
+  var nestErr: any = null;
+  try {
+    if (typeof seq.setInPoint === 'function') seq.setInPoint(minStartSec);
+    if (typeof seq.setOutPoint === 'function') seq.setOutPoint(maxEndSec);
+    sub = seq.createSubsequence(true);
   } catch (eNest) {
+    nestErr = eNest;
+  }
+
+  restoreSeqInOut(seq, savedIn, savedOut);
+
+  if (project && project.activeSequence !== seq) {
+    try {
+      project.activeSequence = seq;
+    } catch (eAct) {}
+    if (typeof project.openSequence === 'function' && seq.sequenceID && project.activeSequence !== seq) {
+      try {
+        project.openSequence(String(seq.sequenceID));
+      } catch (eOpen) {}
+    }
+  }
+
+  if (nestErr || !sub) {
     return failResult('nest', 'UNSUPPORTED_NEST', 'Falha ao aninhar sele\u00e7\u00e3o.');
   }
+  if (!sub.projectItem) {
+    return failResult('nest', 'UNSUPPORTED_NEST', 'Subsequ\u00eancia criada sem projectItem associado.');
+  }
+
+  for (var r = 0; r < selClips.length; r++) {
+    try {
+      if (typeof selClips[r].remove === 'function') {
+        selClips[r].remove(false, false);
+      }
+    } catch (eRm) {}
+  }
+
+  var vTrack = seq.videoTracks ? seq.videoTracks[targetVTrack] : null;
+  var aTrack = seq.audioTracks ? seq.audioTracks[targetATrack] : null;
+  var prevVCount = vTrack && vTrack.clips ? colLen(vTrack.clips) : 0;
+  var prevACount = aTrack && aTrack.clips ? colLen(aTrack.clips) : 0;
+  var nestStartTime = makeTimeTicks(minStartTicks);
+  var placedNested: any = null;
+
+  if (typeof seq.overwriteClip === 'function') {
+    placedNested = seq.overwriteClip(sub.projectItem, nestStartTime, targetVTrack, targetATrack);
+  } else if (typeof seq.insertClip === 'function') {
+    placedNested = seq.insertClip(sub.projectItem, nestStartTime, targetVTrack, targetATrack);
+  } else if (hasVideo && vTrack && typeof vTrack.overwriteClip === 'function') {
+    placedNested = vTrack.overwriteClip(sub.projectItem, String(minStartTicks));
+  } else if (hasAudio && aTrack && typeof aTrack.overwriteClip === 'function') {
+    placedNested = aTrack.overwriteClip(sub.projectItem, String(minStartTicks));
+  }
+
+  if (!placedNested || typeof placedNested !== 'object') {
+    if (hasVideo) {
+      placedNested = findPlacedClipNearTicks(vTrack, minStartTicks, prevVCount);
+    } else if (hasAudio) {
+      placedNested = findPlacedClipNearTicks(aTrack, minStartTicks, prevACount);
+    }
+  }
+
+  if (placedNested && typeof seq.setSelection === 'function') {
+    try {
+      seq.setSelection([placedNested]);
+    } catch (eSel) {}
+  }
+
+  if (project && project.activeSequence !== seq) {
+    try {
+      project.activeSequence = seq;
+    } catch (eAct2) {}
+  }
+
+  return {
+    ok: true,
+    toolId: 'nest',
+    data: {
+      sequenceID: sub && sub.sequenceID ? String(sub.sequenceID) : null,
+      sequenceName: sub && sub.name ? String(sub.name) : null,
+      trackIndex: hasVideo ? targetVTrack : targetATrack,
+      startSeconds: minStartSec,
+      durationSeconds: maxEndSec - minStartSec,
+      clipNodeId: placedNested && placedNested.nodeId ? String(placedNested.nodeId) : null,
+    },
+  };
 }
 
 function findEndSecondsOfClipUnderPlayhead(seq: any, playheadSec: number): number | null {
@@ -1819,8 +2104,8 @@ function resolveFlipQeEffect(isVertical: boolean): any {
   }
   var matchName = isVertical ? 'AE.ADBE Vertical Flip' : 'AE.ADBE Horizontal Flip';
   var names = isVertical
-    ? ['Vertical Flip', 'Invers\u00e3o vertical']
-    : ['Horizontal Flip', 'Invers\u00e3o horizontal'];
+    ? ['Vertical Flip', 'Virar verticalmente', 'Invers\u00e3o vertical']
+    : ['Horizontal Flip', 'Virar horizontalmente', 'Invers\u00e3o horizontal'];
 
   try {
     var byMatch = qe.project.getVideoEffectByName(matchName, true);
@@ -1833,6 +2118,25 @@ function resolveFlipQeEffect(isVertical: boolean): any {
       if (byDisp && (byDisp.name || byDisp.matchName)) return byDisp;
     } catch (eD) {}
   }
+
+  if (typeof qe.project.getVideoEffectList === 'function') {
+    try {
+      var list = qe.project.getVideoEffectList(false) || [];
+      var lLen = colLen(list);
+      for (var nIdx = 0; nIdx < names.length; nIdx++) {
+        var wantLower = names[nIdx].toLowerCase();
+        for (var l = 0; l < lLen; l++) {
+          var rawName = String(list[l] || '');
+          var slashIdx = Math.max(rawName.lastIndexOf('/'), rawName.lastIndexOf('\\'));
+          var leaf = slashIdx >= 0 ? rawName.substring(slashIdx + 1) : rawName;
+          if (leaf.toLowerCase() === wantLower || rawName.toLowerCase() === wantLower) {
+            var fromList = qe.project.getVideoEffectByName(rawName);
+            if (fromList && (fromList.name || fromList.matchName)) return fromList;
+          }
+        }
+      }
+    } catch (eList) {}
+  }
   return null;
 }
 
@@ -1842,7 +2146,9 @@ function findQeItemForClip(qeSeq: any, clip: any, trackIndex: number): any {
   if (!qTr) return null;
   var count = typeof qTr.numItems === 'number' ? qTr.numItems : 0;
   var targetStart = readTimeTicksSafe(clip && clip.start);
+  var targetSec = readTimeSecondsSafe(clip && clip.start);
   var targetName = String((clip && clip.name) || '');
+  var nameFallback: any = null;
 
   for (var i = 0; i < count; i++) {
     var item: any = null;
@@ -1856,11 +2162,15 @@ function findQeItemForClip(qeSeq: any, clip: any, trackIndex: number): any {
     if (targetStart !== null && itemStart !== null && Math.abs(itemStart - targetStart) < 1300000) {
       return item;
     }
-    if (targetName && String(item.name || '') === targetName) {
+    var itemSec = readTimeSecondsSafe(item.start);
+    if (targetSec !== null && itemSec !== null && Math.abs(itemSec - targetSec) < 0.005) {
       return item;
     }
+    if (!nameFallback && targetName && String(item.name || '') === targetName) {
+      nameFallback = item;
+    }
   }
-  return null;
+  return nameFallback;
 }
 
 function handleFlip(seq: any, variant: string): Record<string, unknown> {
@@ -1876,6 +2186,9 @@ function handleFlip(seq: any, variant: string): Record<string, unknown> {
   var isVertical = variant === 'alt';
   var matchName = isVertical ? 'AE.ADBE Vertical Flip' : 'AE.ADBE Horizontal Flip';
   var primaryName = isVertical ? 'Vertical Flip' : 'Horizontal Flip';
+  var fallbackNames = isVertical
+    ? ['Vertical Flip', 'Virar verticalmente', 'Invers\u00e3o vertical']
+    : ['Horizontal Flip', 'Virar horizontalmente', 'Invers\u00e3o horizontal'];
   var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
 
   var appliedCount = 0;
@@ -1909,29 +2222,65 @@ function handleFlip(seq: any, variant: string): Record<string, unknown> {
   }
 
   if (needAddClips.length > 0) {
+    var remainingToAdd: Array<{ clip: any; trackIndex: number }> = [];
     var fxObj = resolveFlipQeEffect(isVertical);
-    if (fxObj && qeSeq) {
-      for (var j = 0; j < needAddClips.length; j++) {
+    for (var j = 0; j < needAddClips.length; j++) {
+      var addedDirect = false;
+      if (fxObj && qeSeq) {
         var qeItem = findQeItemForClip(qeSeq, needAddClips[j].clip, needAddClips[j].trackIndex);
         if (qeItem && typeof qeItem.addVideoEffect === 'function') {
           try {
             qeItem.addVideoEffect(fxObj);
             appliedCount++;
+            addedDirect = true;
           } catch (eAdd) {}
         }
       }
-    }
-    if (appliedCount === 0 && needAddClips.length === videos.length) {
-      try {
-        var fxRes = applyInstalledEffectAction({
-          effectName: primaryName,
-          effectKind: 'videoEffect',
-        });
-        appliedCount = fxRes.appliedCount || 0;
-      } catch (eFx) {
-        return failResult('flip', 'EFFECT_NOT_FOUND', 'Efeito "' + primaryName + '" n\u00e3o encontrado no Premiere.');
+      if (!addedDirect) {
+        remainingToAdd.push(needAddClips[j]);
       }
-    } else if (appliedCount === 0 && removedCount === 0) {
+    }
+
+    if (remainingToAdd.length > 0) {
+      var origSel: any = null;
+      var changedSel = false;
+      if (remainingToAdd.length < videos.length && typeof seq.setSelection === 'function') {
+        try {
+          origSel = typeof seq.getSelection === 'function' ? seq.getSelection() || [] : null;
+          var subClips: any[] = [];
+          for (var sc = 0; sc < remainingToAdd.length; sc++) {
+            subClips.push(remainingToAdd[sc].clip);
+          }
+          seq.setSelection(subClips);
+          changedSel = true;
+        } catch (eSelSub) {}
+      }
+
+      var appliedViaAction = 0;
+      if (remainingToAdd.length === videos.length || changedSel) {
+        for (var fn = 0; fn < fallbackNames.length; fn++) {
+          try {
+            var fxRes = applyInstalledEffectAction({
+              effectName: fallbackNames[fn],
+              effectKind: 'videoEffect',
+            });
+            appliedViaAction = fxRes.appliedCount || 0;
+            if (appliedViaAction > 0) {
+              appliedCount += appliedViaAction;
+              break;
+            }
+          } catch (eFx) {}
+        }
+      }
+
+      if (changedSel && origSel !== null && typeof seq.setSelection === 'function') {
+        try {
+          seq.setSelection(origSel);
+        } catch (eSelRestore) {}
+      }
+    }
+
+    if (appliedCount < needAddClips.length) {
       return failResult('flip', 'EFFECT_NOT_FOUND', 'Efeito "' + primaryName + '" n\u00e3o encontrado no Premiere.');
     }
   }
@@ -2561,7 +2910,7 @@ export function executeValetToolAction(rawOpts: unknown): Record<string, unknown
     if (toolId === 'adj-layer') return handleSyntheticInsert('adj-layer', proj, seq, opts, placement);
     if (toolId === 'solid') return handleSyntheticInsert('solid', proj, seq, opts, placement);
     if (toolId === 'text-mogrt') return handleTextMogrt(seq, opts, placement);
-    if (toolId === 'nest') return handleNest(seq);
+    if (toolId === 'nest') return handleNest(proj, seq);
     if (toolId === 'freeze-frame') return handleFreezeFrame(proj, seq, opts, variant, placement);
     if (toolId === 'paste-image') return handlePasteImage(proj, seq, opts, placement);
     if (toolId === 'flip') return handleFlip(seq, variant);
