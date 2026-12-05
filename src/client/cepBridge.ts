@@ -17,6 +17,11 @@ import type {
   InstalledEffectsCatalog,
   RawSelectionState,
   TransitionPlacement,
+  TrayClipEntry,
+  TrayInsertOptions,
+  TrayItem,
+  ValetInsertPlacement,
+  ValetToolId,
 } from '../shared/types';
 import { getNodeModule, isNodeAvailable } from '../node/fsBridge';
 
@@ -55,7 +60,60 @@ export function filePathToUrl(filePath: string): string {
   return encodeURI(`file://${normalized}`).replace(/#/g, '%23');
 }
 
-export const EXPECTED_HOST_VERSION = '2026-12-04-v24';
+export const EXPECTED_HOST_VERSION = '2026-12-05-v25';
+
+export interface SequenceSnapshotInfo {
+  hasProject: boolean;
+  hasSequence: boolean;
+  sequenceID: string | null;
+  sequenceName: string | null;
+  width: number;
+  height: number;
+  frameRate: number;
+  pixelAspectNum: number;
+  pixelAspectDen: number;
+  projectPath: string | null;
+  playheadTicks: string;
+  playheadSeconds: number;
+  hasSelection: boolean;
+  selectedCount: number;
+}
+
+export interface ValetToolExecResult {
+  ok: boolean;
+  toolId: ValetToolId | string;
+  code?: string;
+  message?: string;
+  data?: Record<string, unknown>;
+}
+
+export interface TrayCaptureHostResult {
+  ok: boolean;
+  code?: string;
+  message?: string;
+  capture?: Omit<TrayItem, 'createdAt' | 'updatedAt'> & {
+    createdAt?: string;
+    updatedAt?: string;
+  };
+  outputFilePath?: string;
+  clipCount?: number;
+  videoClipCount?: number;
+  audioClipCount?: number;
+  totalDurationTicks?: string;
+  savedStartTicks?: string;
+}
+
+export interface TrayInsertHostResult {
+  ok: boolean;
+  mode?: 'insert' | 'apply';
+  code?: string;
+  message?: string;
+  insertedCount?: number;
+  skippedClips?: string[];
+  warnings?: string[];
+  appliedClips?: number;
+  skippedComponents?: string[];
+}
 
 export interface HostSessionInfo {
   ok: boolean;
@@ -463,6 +521,35 @@ export function openDirectoryInExplorer(dirPath: string): boolean {
   }
 }
 
+/**
+ * Writes an oversized JSON payload to a temporary file in `os.tmpdir()`, invokes
+ * `run(tmpFile)` so ExtendScript can read it without hitting CEP evalScript limits,
+ * and deletes the temp file afterward if still present.
+ */
+async function withTempJsonPayloadFile<T>(
+  prefix: string,
+  serializedJson: string,
+  run: (tmpFile: string) => Promise<T>,
+): Promise<T> {
+  const fs = getNodeModule('fs');
+  const os = getNodeModule('os');
+  const path = getNodeModule('path');
+  const tmpFile = path.join(
+    os.tmpdir(),
+    `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2)}.json`,
+  );
+  fs.writeFileSync(tmpFile, serializedJson, 'utf8');
+  try {
+    return await run(tmpFile);
+  } finally {
+    try {
+      if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+}
+
 export const hostApi = {
   getSelectionState: () => callJsx<RawSelectionState>('getSelectionState'),
   setPropertyValue: (payload: {
@@ -620,27 +707,13 @@ export const hostApi = {
   }> => {
     const serialized = JSON.stringify({ action: 'applyEffectStackPreset', opts: payload });
     if (serialized.length > 32768 && isNodeAvailable()) {
-      const fs = getNodeModule('fs');
-      const os = getNodeModule('os');
-      const path = getNodeModule('path');
-      const tmpFile = path.join(
-        os.tmpdir(),
-        `albert-payload-${Date.now()}-${Math.random().toString(16).slice(2)}.json`,
-      );
-      fs.writeFileSync(tmpFile, serialized, 'utf8');
-      try {
-        return await callJsx<{
+      return withTempJsonPayloadFile('albert-payload', serialized, (tmpFile) =>
+        callJsx<{
           appliedComponents: number;
           skippedComponents: string[];
           updatedParams: number;
-        }>('applyEffectPayloadFile', { filePath: tmpFile });
-      } finally {
-        try {
-          if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
-        } catch {
-          // Ignore cleanup errors
-        }
-      }
+        }>('applyEffectPayloadFile', { filePath: tmpFile }),
+      );
     }
     return callJsx<{
       appliedComponents: number;
@@ -706,4 +779,74 @@ export const hostApi = {
       'goToFolioLocation',
       payload,
     ),
+  getSequenceSnapshotInfo: () => callJsx<SequenceSnapshotInfo>('getSequenceSnapshotInfo'),
+  executeValetTool: (payload: {
+    toolId: ValetToolId;
+    variant?: 'default' | 'alt' | 'shift';
+    placement?: ValetInsertPlacement;
+    syntheticPrprojPath?: string;
+    mogrtPath?: string;
+    pngPath?: string;
+    outputPath?: string;
+    colorHex?: string;
+    frames?: number;
+    markerColorIndex?: number;
+    colorIndex?: number;
+    markerName?: string;
+    comments?: string;
+    name?: string;
+    itemName?: string;
+    durationSeconds?: number;
+    presetPath?: string;
+    anchorCorner?: string;
+    anchorPoint?: [number, number];
+    anchorType?: string;
+    usePlayheadFallback?: boolean;
+  }) => callJsx<ValetToolExecResult>('executeValetTool', payload),
+  captureTraySelection: (payload?: {
+    outputFilePath?: string;
+    name?: string;
+    folder?: string;
+    includeEffects?: boolean;
+    defaultInsertOptions?: Partial<TrayInsertOptions>;
+  }) => callJsx<TrayCaptureHostResult>('captureTraySelection', payload),
+  exportTrayPayloadToFile: (payload: {
+    outputFilePath: string;
+    name?: string;
+    folder?: string;
+    includeEffects?: boolean;
+    defaultInsertOptions?: Partial<TrayInsertOptions>;
+  }) => callJsx<TrayCaptureHostResult>('exportTrayPayloadToFile', payload),
+  insertTraySelection: async (payload: {
+    trayFilePath?: string;
+    deleteTempFile?: boolean;
+    tray?:
+      | TrayItem
+      | {
+          clips: TrayClipEntry[];
+          savedStartTicks?: string;
+          defaultInsertOptions?: TrayInsertOptions;
+        };
+    options?: Partial<TrayInsertOptions>;
+    profileName?: string;
+    syntheticPathsByKey?: Record<string, string>;
+    exactCurve?: boolean;
+  }): Promise<TrayInsertHostResult> => {
+    if (payload.tray && !payload.trayFilePath && isNodeAvailable()) {
+      const serializedTray = JSON.stringify(payload.tray);
+      if (serializedTray.length > 32768) {
+        return withTempJsonPayloadFile('albert-tray', serializedTray, (tmpFile) =>
+          callJsx<TrayInsertHostResult>('insertTraySelection', {
+            trayFilePath: tmpFile,
+            deleteTempFile: true,
+            options: payload.options,
+            profileName: payload.profileName,
+            syntheticPathsByKey: payload.syntheticPathsByKey,
+            exactCurve: payload.exactCurve,
+          }),
+        );
+      }
+    }
+    return callJsx<TrayInsertHostResult>('insertTraySelection', payload);
+  },
 };

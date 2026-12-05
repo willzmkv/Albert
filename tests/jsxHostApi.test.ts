@@ -1,8 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import { EXPECTED_HOST_VERSION, hostApi } from '../src/client/cepBridge';
+import {
+  EXPECTED_HOST_VERSION,
+  hostApi,
+  type SequenceSnapshotInfo,
+  type TrayCaptureHostResult,
+  type TrayInsertHostResult,
+  type ValetToolExecResult,
+} from '../src/client/cepBridge';
 
 function createMockPremiereEnv() {
   const TICKS_PER_SEC = 254016000000;
@@ -115,6 +123,12 @@ function createMockPremiereEnv() {
 
   const insertedCalls: Array<{ path: string; ticks: string; v: number; a: number }> = [];
   const addedTracks: Array<{ v: number; a: number }> = [];
+  const createdMarkers: Array<{
+    time: number;
+    name?: string;
+    comments?: string;
+    colorIndex?: number;
+  }> = [];
   let undoCount = 0;
   let playerPositionTicks = String(10 * TICKS_PER_SEC);
 
@@ -146,6 +160,24 @@ function createMockPremiereEnv() {
       return mockClip;
     },
     insertClip: () => true,
+    markers: {
+      createMarker: (sec: number) => {
+        const m: {
+          time: number;
+          name?: string;
+          comments?: string;
+          colorIndex?: number;
+          setColorByIndex: (idx: number) => void;
+        } = {
+          time: sec,
+          setColorByIndex: (idx: number) => {
+            m.colorIndex = idx;
+          },
+        };
+        createdMarkers.push(m);
+        return m;
+      },
+    },
   };
 
   const rootBin = {
@@ -227,6 +259,7 @@ function createMockPremiereEnv() {
     albert,
     insertedCalls,
     addedTracks,
+    getCreatedMarkers: () => createdMarkers,
     getScale: () => scaleValue,
     getScaleKeys: () => scaleKeys,
     getPlayerPositionTicks: () => playerPositionTicks,
@@ -326,10 +359,10 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
     expect(env.getScaleKeys().get(kfRes.result.ticks)).toBe(85);
   });
 
-  it('bumps hostVersion to 2026-12-04-v24 and exposes ensureTransformEffect, removeClipEffectKeyframe, resetClipEffectComponent + concierge/etiquette/folio via $.albert and hostApi', async () => {
+  it('bumps hostVersion to 2026-12-05-v25 and exposes ensureTransformEffect, removeClipEffectKeyframe, resetClipEffectComponent + concierge/etiquette/folio via $.albert and hostApi', async () => {
     const env = createMockPremiereEnv();
     const initRes = JSON.parse(env.albert.initialize()).result;
-    expect(EXPECTED_HOST_VERSION).toBe('2026-12-04-v24');
+    expect(EXPECTED_HOST_VERSION).toBe('2026-12-05-v25');
     expect(initRes.hostVersion).toBe(EXPECTED_HOST_VERSION);
     expect(typeof env.albert.ensureTransformEffect).toBe('function');
     expect(typeof env.albert.removeClipEffectKeyframe).toBe('function');
@@ -602,5 +635,325 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
     expect(virtualFiles.has('C:\\Temp\\_AlbertPreviews\\.tmp_f0.png.png')).toBe(false);
     // Restored player position back cleanly
     expect(playerTicks).toBe(String(5 * TICKS_PER_SEC));
+  });
+
+  it('exposes Valet & Trays host endpoints on $.albert in compiled JSX and syncs version 2026-12-05-v25', () => {
+    const env = createMockPremiereEnv();
+    const initRes = JSON.parse(env.albert.initialize()).result;
+    expect(EXPECTED_HOST_VERSION).toBe('2026-12-05-v25');
+    expect(initRes.hostVersion).toBe('2026-12-05-v25');
+
+    expect(typeof env.albert.getSequenceSnapshotInfo).toBe('function');
+    expect(typeof env.albert.executeValetTool).toBe('function');
+    expect(typeof env.albert.captureTraySelection).toBe('function');
+    expect(typeof env.albert.insertTraySelection).toBe('function');
+    expect(typeof env.albert.exportTrayPayloadToFile).toBe('function');
+
+    const snapEnvelope = JSON.parse(env.albert.getSequenceSnapshotInfo());
+    expect(snapEnvelope.result).toMatchObject({
+      hasProject: true,
+      hasSequence: true,
+      sequenceID: 'seq-1',
+      sequenceName: 'Main Sequence',
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      hasSelection: true,
+      selectedCount: 1,
+    });
+
+    const markerEnvelope = JSON.parse(
+      env.albert.executeValetTool(
+        JSON.stringify({
+          toolId: 'marker',
+          variant: 'default',
+          markerName: 'Beat 1',
+          colorIndex: 2,
+        }),
+      ),
+    );
+    expect(markerEnvelope.result).toEqual({
+      ok: true,
+      toolId: 'marker',
+      data: {
+        target: 'sequence',
+        timeSeconds: 10,
+        colorIndex: 2,
+      },
+    });
+    expect(env.getCreatedMarkers()).toHaveLength(1);
+    expect(env.getCreatedMarkers()[0]).toMatchObject({
+      time: 10,
+      name: 'Beat 1',
+      colorIndex: 2,
+    });
+
+    const captureEnvelope = JSON.parse(
+      env.albert.captureTraySelection(JSON.stringify({ name: 'VM Tray' })),
+    );
+    expect(captureEnvelope.result.ok).toBe(true);
+    expect(captureEnvelope.result.capture.name).toBe('VM Tray');
+    expect(captureEnvelope.result.capture.clips).toHaveLength(1);
+    expect(captureEnvelope.result.capture.clips[0]).toMatchObject({
+      clipName: 'Hero Title',
+      kind: 'mogrt',
+    });
+
+    const missingOutEnvelope = JSON.parse(env.albert.exportTrayPayloadToFile(JSON.stringify({})));
+    expect(missingOutEnvelope.result).toMatchObject({
+      ok: false,
+      code: 'MISSING_OUTPUT_PATH',
+    });
+
+    const emptyTrayEnvelope = JSON.parse(
+      env.albert.insertTraySelection(JSON.stringify({ tray: { clips: [] } })),
+    );
+    expect(emptyTrayEnvelope.result).toMatchObject({
+      ok: false,
+      code: 'EMPTY_TRAY',
+    });
+  });
+
+  it('forwards Valet & Trays methods through hostApi and spills >32KB insertTraySelection payloads to temp file with cleanup', async () => {
+    const g = globalThis as unknown as {
+      __adobe_cep__?: {
+        evalScript: (script: string, cb: (result: string) => void) => void;
+      };
+    };
+    const prevCep = g.__adobe_cep__;
+    const calledScripts: string[] = [];
+    const seenTempFilesDuringCall: Array<{ path: string; content: string }> = [];
+    let failNextInsert = false;
+
+    const parseCallArg = (script: string, methodName: string): Record<string, unknown> | undefined => {
+      const prefix = `$.albert.${methodName}(`;
+      const idx = script.indexOf(prefix);
+      if (idx < 0) return undefined;
+      const inner = script.slice(idx + prefix.length, -1);
+      if (!inner) return undefined;
+      return JSON.parse(JSON.parse(inner) as string) as Record<string, unknown>;
+    };
+
+    g.__adobe_cep__ = {
+      evalScript: (script: string, cb: (result: string) => void) => {
+        calledScripts.push(script);
+        if (script.includes('$.albert.initialize')) {
+          cb(JSON.stringify({ result: { ok: true, hostVersion: EXPECTED_HOST_VERSION, jsxStamp: '' } }));
+          return;
+        }
+        if (script.includes('$.albert.getSequenceSnapshotInfo')) {
+          const snap: SequenceSnapshotInfo = {
+            hasProject: true,
+            hasSequence: true,
+            sequenceID: 'seq-9',
+            sequenceName: 'Edit',
+            width: 1920,
+            height: 1080,
+            frameRate: 29.97,
+            pixelAspectNum: 1,
+            pixelAspectDen: 1,
+            projectPath: 'D:\\Demo.prproj',
+            playheadTicks: '254016000000',
+            playheadSeconds: 1,
+            hasSelection: true,
+            selectedCount: 2,
+          };
+          cb(JSON.stringify({ result: snap }));
+          return;
+        }
+        if (script.includes('$.albert.executeValetTool')) {
+          const res: ValetToolExecResult = {
+            ok: true,
+            toolId: 'marker',
+            data: { target: 'sequence', timeSeconds: 1, colorIndex: 4 },
+          };
+          cb(JSON.stringify({ result: res }));
+          return;
+        }
+        if (script.includes('$.albert.captureTraySelection')) {
+          const arg = parseCallArg(script, 'captureTraySelection');
+          const res: TrayCaptureHostResult = arg?.outputFilePath
+            ? {
+                ok: true,
+                outputFilePath: String(arg.outputFilePath),
+                clipCount: 1,
+                videoClipCount: 1,
+                audioClipCount: 0,
+                totalDurationTicks: '254016000000',
+                savedStartTicks: '0',
+              }
+            : {
+                ok: true,
+                capture: {
+                  id: 'tray-1',
+                  name: 'Tray 1',
+                  folder: '',
+                  host: 'PPRO',
+                  savedStartTicks: '0',
+                  totalDurationTicks: '254016000000',
+                  videoClipCount: 1,
+                  audioClipCount: 0,
+                  defaultInsertOptions: {
+                    action: 'insert',
+                    alignAt: 'playhead',
+                    durationMode: 'saved',
+                    trackPlacement: 'relative',
+                    collisionMode: 'stack-up',
+                  },
+                  clips: [],
+                },
+              };
+          cb(JSON.stringify({ result: res }));
+          return;
+        }
+        if (script.includes('$.albert.exportTrayPayloadToFile')) {
+          const arg = parseCallArg(script, 'exportTrayPayloadToFile');
+          const res: TrayCaptureHostResult = {
+            ok: true,
+            outputFilePath: String(arg?.outputFilePath ?? ''),
+            clipCount: 2,
+            videoClipCount: 1,
+            audioClipCount: 1,
+            totalDurationTicks: '508032000000',
+            savedStartTicks: '0',
+          };
+          cb(JSON.stringify({ result: res }));
+          return;
+        }
+        if (script.includes('$.albert.insertTraySelection')) {
+          const arg = parseCallArg(script, 'insertTraySelection');
+          if (typeof arg?.trayFilePath === 'string' && fs.existsSync(arg.trayFilePath)) {
+            seenTempFilesDuringCall.push({
+              path: arg.trayFilePath,
+              content: fs.readFileSync(arg.trayFilePath, 'utf8'),
+            });
+          }
+          if (failNextInsert) {
+            cb(JSON.stringify({ error: 'Simulated Premiere failure' }));
+            return;
+          }
+          const res: TrayInsertHostResult = {
+            ok: true,
+            mode: 'insert',
+            insertedCount: 1,
+            skippedClips: [],
+            warnings: [],
+          };
+          cb(JSON.stringify({ result: res }));
+          return;
+        }
+        cb(JSON.stringify({ result: {} }));
+      },
+    };
+
+    try {
+      const snapRes = await hostApi.getSequenceSnapshotInfo();
+      expect(snapRes.sequenceID).toBe('seq-9');
+      expect(snapRes.selectedCount).toBe(2);
+
+      const valetRes = await hostApi.executeValetTool({
+        toolId: 'marker',
+        variant: 'default',
+        placement: 'above-selection',
+        markerColorIndex: 4,
+      });
+      expect(valetRes).toEqual({
+        ok: true,
+        toolId: 'marker',
+        data: { target: 'sequence', timeSeconds: 1, colorIndex: 4 },
+      });
+
+      const inlineCap = await hostApi.captureTraySelection();
+      expect(inlineCap.ok).toBe(true);
+      expect(inlineCap.capture?.id).toBe('tray-1');
+
+      const fileCap = await hostApi.exportTrayPayloadToFile({ outputFilePath: 'D:\\Temp\\tray.json' });
+      expect(fileCap.ok).toBe(true);
+      expect(fileCap.outputFilePath).toBe('D:\\Temp\\tray.json');
+      expect(fileCap.clipCount).toBe(2);
+
+      // Normal payload <= 32KB passes inline without spilling to temp file
+      const smallTray = {
+        savedStartTicks: '0',
+        clips: [
+          {
+            id: 'c1',
+            clipName: 'Small Clip',
+            kind: 'video' as const,
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: '254016000000',
+            inPointTicks: '0',
+            outPointTicks: '254016000000',
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mediaPath: 'D:\\Media\\clip.mp4',
+            effects: [],
+          },
+        ],
+      };
+      const smallInsert = await hostApi.insertTraySelection({
+        tray: smallTray,
+        options: { alignAt: 'playhead' },
+        profileName: 'Default',
+      });
+      expect(smallInsert).toEqual({
+        ok: true,
+        mode: 'insert',
+        insertedCount: 1,
+        skippedClips: [],
+        warnings: [],
+      });
+      expect(seenTempFilesDuringCall).toHaveLength(0);
+      const smallScript = calledScripts.find((s) => s.includes('$.albert.insertTraySelection'))!;
+      const smallArg = parseCallArg(smallScript, 'insertTraySelection');
+      expect(smallArg?.trayFilePath).toBeUndefined();
+      expect(smallArg?.tray).toEqual(smallTray);
+
+      // Large payload > 32768 chars spills cleanly to temp file in os.tmpdir() and deletes afterward
+      const largeClipName = 'X'.repeat(34000);
+      const largeTray = {
+        ...smallTray,
+        clips: [{ ...smallTray.clips[0], clipName: largeClipName }],
+      };
+      expect(JSON.stringify(largeTray).length).toBeGreaterThan(32768);
+
+      const largeInsert = await hostApi.insertTraySelection({
+        tray: largeTray,
+        options: { alignAt: 'selection-start', collisionMode: 'stack-up' },
+        profileName: 'Work',
+        syntheticPathsByKey: { adjustment: 'D:\\Synth\\adj.prproj' },
+      });
+      expect(largeInsert.ok).toBe(true);
+      expect(seenTempFilesDuringCall).toHaveLength(1);
+      const tmpRecord = seenTempFilesDuringCall[0];
+      expect(path.dirname(tmpRecord.path)).toBe(os.tmpdir());
+      expect(JSON.parse(tmpRecord.content)).toEqual(largeTray);
+      expect(fs.existsSync(tmpRecord.path)).toBe(false);
+
+      const largeScript = calledScripts
+        .filter((s) => s.includes('$.albert.insertTraySelection'))
+        .at(-1)!;
+      const largeArg = parseCallArg(largeScript, 'insertTraySelection');
+      expect(largeArg).toEqual({
+        trayFilePath: tmpRecord.path,
+        deleteTempFile: true,
+        options: { alignAt: 'selection-start', collisionMode: 'stack-up' },
+        profileName: 'Work',
+        syntheticPathsByKey: { adjustment: 'D:\\Synth\\adj.prproj' },
+      });
+
+      // Temp file is also cleaned up if Premiere returns an error
+      failNextInsert = true;
+      await expect(
+        hostApi.insertTraySelection({
+          tray: largeTray,
+        }),
+      ).rejects.toThrow('Simulated Premiere failure');
+      expect(seenTempFilesDuringCall).toHaveLength(2);
+      expect(fs.existsSync(seenTempFilesDuringCall[1].path)).toBe(false);
+    } finally {
+      g.__adobe_cep__ = prevCep;
+    }
   });
 });

@@ -49,6 +49,15 @@ import {
   goToFolioLocationAction,
   listFolioSequencesAction,
 } from './folioHost';
+import {
+  executeValetToolAction,
+  getSequenceSnapshotInfoAction,
+} from './valetToolsHost';
+import {
+  captureTraySelectionAction,
+  exportTrayPayloadToFileAction,
+  insertTraySelectionAction,
+} from './traysHost';
 
 declare var $: any;
 declare var app: any;
@@ -105,7 +114,7 @@ function onProjectChanged(): void {
   }
 }
 
-var ALBERT_HOST_VERSION = '2026-12-04-v24';
+var ALBERT_HOST_VERSION = '2026-12-05-v25';
 
 function enableQeIfPresent(): void {
   try {
@@ -287,5 +296,20 @@ $.albert = {
   }),
   goToFolioLocation: wrapCall(function (opts) {
     return goToFolioLocationAction(opts);
+  }),
+  getSequenceSnapshotInfo: wrapCall(function () {
+    return getSequenceSnapshotInfoAction();
+  }),
+  executeValetTool: wrapCall(function (opts) {
+    return executeValetToolAction(opts);
+  }),
+  captureTraySelection: wrapCall(function (opts) {
+    return captureTraySelectionAction(opts);
+  }),
+  insertTraySelection: wrapCall(function (opts) {
+    return insertTraySelectionAction(opts);
+  }),
+  exportTrayPayloadToFile: wrapCall(function (opts) {
+    return exportTrayPayloadToFileAction(opts);
   }),
 };
