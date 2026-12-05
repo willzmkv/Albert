@@ -5,6 +5,7 @@ import path from 'node:path';
 import { ConfigStore } from '../src/node/configStore';
 import type {
   CurveSegmentMetaRecord,
+  EtiquettePrefs,
   MogrtDefinition,
   PaletteRecord,
   PresetRecord,
@@ -341,5 +342,61 @@ describe('ConfigStore', () => {
       }),
     ).toEqual({ [validRecord.key]: validRecord });
     expect(store.getCurveSegmentMetaMap()).toEqual({ [validRecord.key]: validRecord });
+  });
+
+  it('persists concierge config flags, usage history, and etiquette preferences safely', () => {
+    const store = new ConfigStore({
+      dataDir: path.join(tmpDir, 'data'),
+      defaultLibraryCandidates: [],
+    });
+
+    const initialCfg = store.loadConfig();
+    expect(initialCfg.conciergePlayheadFallback).toBe(true);
+    expect(initialCfg.conciergeExactCurve).toBe(false);
+    expect(initialCfg.conciergeShortcut).toBe('Ctrl+Alt+K');
+    expect(initialCfg.conciergeCommandShortcut).toBe('Ctrl+Shift+P');
+
+    store.saveConfig({
+      ...initialCfg,
+      conciergePlayheadFallback: false,
+      conciergeExactCurve: true,
+      conciergeShortcut: 'ctrl + shift + space',
+      conciergeCommandShortcut: 'bad_shortcut',
+    });
+    const updatedCfg = store.loadConfig();
+    expect(updatedCfg.conciergePlayheadFallback).toBe(false);
+    expect(updatedCfg.conciergeExactCurve).toBe(true);
+    expect(updatedCfg.conciergeShortcut).toBe('Ctrl+Shift+Space');
+    expect(updatedCfg.conciergeCommandShortcut).toBe('Ctrl+Shift+P');
+
+    expect(store.getConciergeUsage()).toEqual({});
+    const afterInvalid = store.recordConciergeUsage('__proto__', 1000);
+    expect(Object.prototype.hasOwnProperty.call(afterInvalid, '__proto__')).toBe(false);
+    expect(afterInvalid).toEqual({});
+
+    store.recordConciergeUsage('effect:Lumetri Color', 1_700_000_000_000);
+    const usage = store.recordConciergeUsage('effect:Lumetri Color', 1_700_000_060_000);
+    expect(usage['effect:Lumetri Color']).toEqual({
+      count: 2,
+      lastUsedMs: 1_700_000_060_000,
+    });
+    expect(store.getConciergeUsage()['effect:Lumetri Color'].count).toBe(2);
+
+    const prefs: EtiquettePrefs = {
+      scope: 'selection',
+      mode: 'replace',
+      merge: 'merge',
+      destIndex: 2,
+      targetDb: -16,
+      peakDb: -1,
+      noiseDb: -48,
+      highpassHz: 90,
+      gainLimitDb: 12,
+      downDbPerSec: 6,
+      riseSec: 0.7,
+    };
+    const savedPrefs = store.saveEtiquettePrefs(prefs);
+    expect(savedPrefs).toEqual(prefs);
+    expect(store.getEtiquettePrefs()).toEqual(prefs);
   });
 });

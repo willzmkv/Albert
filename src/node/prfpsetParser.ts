@@ -129,15 +129,20 @@ function parseParamBlock(
   anchorInTicks: number,
   anchorOutTicks: number,
   compMatchName?: string,
-): EffectPresetParamSnapshot | null {
+): { param: EffectPresetParamSnapshot | null; isMaskParam?: boolean } {
   if (obj.tag === 'ArbVideoComponentParam') {
     const name = resolveParamDisplayName(obj.body, paramIndex, compMatchName);
+    if (/mask|m[aá]scara|masque|maske/i.test(name)) {
+      return { param: null, isMaskParam: true };
+    }
     return {
-      paramIndex,
-      displayName: name,
-      kind: 'opaque',
-      value: null,
-      isTimeVarying: false,
+      param: {
+        paramIndex,
+        displayName: name,
+        kind: 'opaque',
+        value: null,
+        isTimeVarying: false,
+      },
     };
   }
 
@@ -218,13 +223,15 @@ function parseParamBlock(
   }
 
   return {
-    paramIndex,
-    displayName: name,
-    kind: decoded.kind,
-    value: decoded.value,
-    colorValue: decoded.colorValue,
-    isTimeVarying,
-    keyframes,
+    param: {
+      paramIndex,
+      displayName: name,
+      kind: decoded.kind,
+      value: decoded.value,
+      colorValue: decoded.colorValue,
+      isTimeVarying,
+      keyframes,
+    },
   };
 }
 
@@ -274,6 +281,10 @@ export function parsePrfpsetXml(
       .digest('hex')
       .slice(0, 14);
 
+    const maskLostEffects = components
+      .filter((c) => c.maskLost)
+      .map((c) => c.displayName);
+
     results.push({
       id: `prfpset-${idHash}`,
       name: presetName,
@@ -282,6 +293,7 @@ export function parsePrfpsetXml(
       sourceFile,
       createdAt: '',
       components,
+      ...(maskLostEffects.length > 0 ? { maskLostEffects } : {}),
     });
   }
 
@@ -291,6 +303,9 @@ export function parsePrfpsetXml(
     presetItemId: string,
     itemObj: XmlObjectEntry,
   ): void {
+    if (extractTagText(itemObj.body, 'EffectIsShorcut') === 'true') {
+      return;
+    }
     const presetRefs = extractIndexedRefs(itemObj.body, 'FilterPresets', 'FilterPreset');
     if (presetRefs.length === 0) return;
 
@@ -321,6 +336,24 @@ export function parsePrfpsetXml(
       const compMatchName = extractTagText(compObj.body, 'MatchName') || matchName;
       const instanceName = extractTagText(compObj.body, 'InstanceName') || undefined;
 
+      let channelType: number | undefined;
+      let channelCount: number | undefined;
+      if (compObj.tag === 'AudioFilterComponent') {
+        const audioCompRef = extractObjectRef(compObj.body, 'AudioComponent');
+        const audioCompObj = audioCompRef ? objects.get(audioCompRef) : undefined;
+        if (audioCompObj) {
+          const ctRaw = extractTagText(audioCompObj.body, 'ChannelType');
+          if (ctRaw !== null && ctRaw !== '') {
+            const ctNum = Number(ctRaw);
+            if (Number.isFinite(ctNum)) channelType = ctNum;
+          }
+          const layoutMatches = audioCompObj.body.match(/<channellabel\b/gi);
+          if (layoutMatches && layoutMatches.length > 0) {
+            channelCount = layoutMatches.length;
+          }
+        }
+      }
+
       const isTransition =
         compObj.tag === 'VideoTransitionComponent' ||
         compObj.tag === 'AudioTransitionComponent' ||
@@ -335,6 +368,7 @@ export function parsePrfpsetXml(
       const paramRefs = extractIndexedRefs(compObj.body, 'Params', 'Param');
       const params: EffectPresetParamSnapshot[] = [];
       let hasArbitraryData = false;
+      let maskLost = false;
 
       paramRefs.forEach((pRef, idx) => {
         const pObj = objects.get(pRef);
@@ -343,7 +377,8 @@ export function parsePrfpsetXml(
           hasArbitraryData = true;
         }
         const parsed = parseParamBlock(pObj, idx, anchorIn, anchorOut, compMatchName);
-        if (parsed) params.push(parsed);
+        if (parsed.isMaskParam) maskLost = true;
+        if (parsed.param) params.push(parsed.param);
       });
 
       components.push({
@@ -359,6 +394,9 @@ export function parsePrfpsetXml(
         transitionEdge,
         anchorType,
         hasArbitraryData,
+        ...(maskLost ? { maskLost: true } : {}),
+        ...(channelType !== undefined ? { channelType } : {}),
+        ...(channelCount !== undefined ? { channelCount } : {}),
         params,
       });
     }

@@ -1,65 +1,88 @@
 # Albert — Adobe Premiere Pro CEP Extension (`com.albert.premiere`)
 
-Extensão CEP pessoal e 100% original para **Adobe Premiere Pro** (React 18 + TypeScript + Zustand + d3 + bezier-easing + Node `--enable-nodejs` + ExtendScript ES3), reunindo:
+Extensão CEP pessoal e 100% original para **Adobe Premiere Pro** (React 18 + TypeScript + Zustand + d3 + `bezier-easing` + Node `--enable-nodejs --mixed-context` + ExtendScript ES3), reunindo em um workspace divisível com tema escuro:
 
-1. **Browse:** Navegação recursiva em pastas locais (`D:\MH_Export_mogrt`, `D:\MH_Export`, `Common\Motion Graphics Templates` e pastas customizadas), thumbnails & previews animados gerados via `ffmpeg` (PNG/WebM/WebP) + waveforms e preview de áudio, favoritos, busca, Drag & Drop nativo CEP (`com.adobe.cep.dnd.file.0`), inserção automática no playhead (track livre + escala 100), modo **Transition** centralizado no corte e **Substituir MOGRT** preservando textos e cores.
-2. **Edit:** Sincronização em tempo real com a seleção da Timeline (suporta até 8 MOGRTs simultâneos por interseção de controles), enriquecimento de schema via `definition.json`, edição completa (`Text` + fonte/tamanho/negrito/itálico/caps, `Color`, `Slider`, `Checkbox`, `Dropdown`, `Angle`, `Point2D`, `Duration`), Presets por template, Paletas de Cores e Undo/Redo.
-3. **Curves (Bezier Baker):** Editor interativo **d3** de curvas `cubic-bezier(x1,y1,x2,y2)` com pontos de controle arrastáveis (permitindo *overshoot* com `y` fora de `[0,1]`), ponto de preview animado em ~1s + indicador vertical, campos numéricos editáveis, 6 presets (`Ease In/Out`, `Ease Out`, `Ease In`, `Smooth`, `Snappy`, `Overshoot`), controle de densidade (`samples` de `8` a `60`, padrão `24`), botão **Apply** e **Reset segment** com indicador `"baked / N keys"`.
-4. **Módulos auxiliares incluídos:**
-   - [`ae-tools/create_albert_starter_pack.jsx`](ae-tools/create_albert_starter_pack.jsx): script original para After Effects que cria 9 `.mogrt` iniciais em `D:\MH_Export_mogrt\` (*Transitions*, *Titles & Typography* e *Graphic Components*).
-   - [`native/bricks-importer/`](native/bricks-importer/README.md): projeto CMake C++ desacoplado (`Albert_BricksImporter.prm`) pronto para compilar assim que o **Adobe Premiere Pro SDK** estiver disponível.
+- **Workspace Divisível & Layouts:** painéis acopláveis em splits horizontais e verticais, drag-and-drop de abas entre grupos, presets prontos (*Estúdio*, *Effect Controls + Curves*, *Etiquette + Folio*, etc.) e salvamento de layouts personalizados.
+- **Concierge (`Ctrl+Alt+K` / `Ctrl+Shift+P`):** Spotlight instantâneo com atalhos personalizáveis em **Configurações**, busca tolerante a *camelCase*, iniciais e erros de digitação, bônus temporal por frequência de uso e filtros por categoria (*Tudo*, *Efeitos*, *Transições*, *Presets & Plates*, *Áudio*, *Favoritos*, *> Comandos*).
+- **Browse & Edit:** navegação recursiva de `.mogrt`, vídeos, imagens e áudios, geração de thumbnails/WebM/WebP/waveforms com **FFmpeg**, drag-and-drop CEP nativo, inserção em trilha livre, substituição preservando textos/cores e edição sincronizada de até 8 MOGRTs selecionados.
+- **Effects, Effect Controls & Plates:** catálogo de efeitos/transições nativos e plug-ins de terceiros, importação/parser avançado de `.prfpset` (incluindo mapeamento de canais de áudio e âncoras), salvamento de cadeias de efeitos em **Plates** (retrocompatível com presets legados `"Albert Stacks"`), edição granular de parâmetros e remoção/restauração de keyframes.
+- **Curves (Bezier Baker + Timeline):** editor visual **d3** de curvas `cubic-bezier(x1, y1, x2, y2)` com suporte a *overshoot*, baking determinístico alinhado ao grid de frames do Premiere, preview animado em tempo real, presets reutilizáveis, exclusão de keyframes e restauração de segmento (`Reset segment`).
+- **Etiquette (Nivelador WAV 24-bit):** exportação PCM 24-bit RIFF/RF64 e normalização DSP em duas passadas (LUFS alvo configurável + True Peak, filtro passa-alta e supressão de ruído) com pastas portáteis por projeto (`<prproj>/Etiquette/`) e reinserção segura na timeline.
+- **Folio (Caderno de Edição Portátil):** notas Markdown por projeto (`<prproj>/Folio/`) e gerais (`Documentos/Folio/Geral/`), edição visual em blocos ou `.md` bruto, chips clicáveis de timecode e sequência do Premiere, listas de tarefas agregadas e imagens locais em `imagens/`.
+
+---
+
+## Capturas Reais do Painel
+
+### Estúdio (Browse + Effects / Plates + Curves)
+![Albert Estúdio — Workspace 3 Painéis](docs/assets/albert-studio.png)
+
+### Concierge — Spotlight Instantâneo
+![Albert Concierge — Busca Rápida Animada](docs/assets/albert-concierge.gif)
+
+### Effect Controls + Curves lado a lado
+![Albert Effect Controls e Curves](docs/assets/albert-controls-curves.png)
+
+### Etiquette (Nivelador WAV 24-bit) + Folio (Caderno Portátil)
+![Albert Etiquette e Folio](docs/assets/albert-etiquette-folio.png)
+
+---
+
+## Arquitetura Resumida
+
+| Camada | Diretório | Responsabilidade |
+|---|---|---|
+| **Shared Engines** | `src/shared/` | Busca do **Concierge** (`conciergeSearch.ts`), matemática Bezier (`curvesMath.ts`, `curvesTransform.ts`), WAV 24-bit & DSP (`etiquetteWav.ts`, `etiquetteDsp.ts`), parser/serializador Markdown do **Folio** (`folioMarkdown.ts`), atalhos customizáveis (`shortcuts.ts`) e contratos compartilhados (`types.ts`). |
+| **Node Backend** | `src/node/` | Persistência atômica de configurações, **Plates** e presets (`configStore.ts`), parser `.prfpset` (`prfpsetParser.ts`), scanner/previews FFmpeg (`libraryScanner.ts`, `previewGenerator.ts`, `mogrtParser.ts`), runner do **Etiquette** (`etiquetteRunner.ts`) e caderno portátil **Folio** (`folioStore.ts`). |
+| **ExtendScript ES3** | `src/jsx/` | Módulos compilados para ES3 estrito em `dist/jsx/albert-ppro.jsx` com verificação AST (`scripts/es3Validator.mjs`): `importer.ts`, `selectionEditor.ts`, `effectsHost.ts`, `curvesHost.ts`, `etiquetteHost.ts`, `folioHost.ts` e ponto único `$.albert` (`index.ts`). |
+| **Frontend CEP** | `src/client/` | UI React 18 + Zustand (`useAlbertStore.ts`), gerenciador BSP/splits do Workspace (`workspace/`), painéis modulares (`components/`) e ponte CEP (`cepBridge.ts`) com checagem de versão sincronizada (`ALBERT_HOST_VERSION` == `EXPECTED_HOST_VERSION`). |
+| **Extras** | `ae-tools/`, `native/` | `ae-tools/create_albert_starter_pack.jsx` (starter pack de 9 MOGRTs para After Effects) e `native/bricks-importer/` (projeto CMake C++ desacoplado). |
 
 ---
 
 ## Como o Curves funciona (Baking & Seleção no Premiere)
 
-- **Limitação da API do Premiere Pro (Baking):** A API pública de ExtendScript do Premiere não permite configurar handles temporais Bezier de forma confiável. Por isso, o **Albert Curves** reproduz a curva por **baking**: cada segmento selecionado `A(tA, vA) -> B(tB, vB)` tem o progresso normalizado `p = (t - tA) / (tB - tA)` avaliado via `bezier-easing(x1, y1, x2, y2)(p)` e é preenchido com `N` keyframes amostrados (alinhados ao grid de frames via `videoFrameRate` / `254016000000` ticks/s, deduplicados no mesmo frame) em interpolação **Linear (`0`)**, mantendo os valores exatos de `A` e `B`. Funciona tanto para propriedades escalares (`Opacity`, sliders) quanto multidimensionais (`Position 2D`, `Scale`, etc.).
-- **Limitação de seleção no ExtendScript:** O Premiere Pro não expõe via ExtendScript quais keyframes individuais o usuário destacou no painel *Effect Controls*. Para resolver isso de forma transparente na UI: selecione o **clipe** na timeline e escolha na aba **Curves** a propriedade animada (qualquer parâmetro com `2+` keyframes) e o escopo (`All segments` ou um segmento específico por índice e timecode).
-- **Undo / Reset:** Antes de aplicar o baking, os keyframes originais (tempo, valor e tipo de interpolação) são serializados em memória para que **Reset segment** os restaure exatamente. `Cmd/Ctrl+Z` no Premiere também reverte o baking.
+- **Limitação da API do Premiere Pro (Baking):** a API ExtendScript do Premiere não expõe controle programático confiável de handles Bezier em todos os parâmetros. O **Albert Curves** avalia `bezier-easing(x1, y1, x2, y2)` ao longo do segmento `A(tA, vA) → B(tB, vB)`, alinhado ao grid de frames via `videoFrameRate` (`254016000000` ticks/s), preenchendo amostras lineares exatas entre `A` e `B` em propriedades escalares e 2D (`Position`, `Scale`, `Rotation`, `Opacity`).
+- **Metadados & Restauração:** os keyframes originais (tempos, valores e interpolação) são preservados antes do baking para permitir reversão limpa tanto via **Restaurar / Excluir Keyframes** quanto via `Ctrl+Z` no Premiere.
 
 ---
 
-## Instalação em Desenvolvimento (Já Configurada)
+## Desenvolvimento, Testes e Deploy Local
 
 ```powershell
 cd D:\Albert
 npm install
-npm test
-npm run deploy
+npm test          # Vitest (engines compartilhados, stores Node e validador ES3)
+npm run typecheck # Verificação TypeScript estrita
+npm run deploy    # Build offline + bundle ES3 + deploy no CEP do usuário
 ```
 
-- `npm run deploy` compila TypeScript, cria o bundle client offline (IIFE em `dist/client`), compila o host ExtendScript ES3 (`dist/jsx/albert-ppro.jsx`), valida que não há URLs remotas no HTML e copia tudo para:
-  - `dist/cep-stage/` (pacote pronto para assinar em `.zxp`)
-  - `%APPDATA%\Adobe\CEP\extensions\com.albert.premiere\`
-- Modo debug CEP (`PlayerDebugMode = 1` em `HKCU:\Software\Adobe\CSXS.9..13`) habilita o carregamento da extensão sem assinatura no **Premiere Pro > Window > Extensions > Albert**.
+- `npm run deploy` compila TypeScript, empacota `dist/client/` (validando zero URLs remotas no HTML para funcionamento 100% offline), gera `dist/jsx/albert-ppro.jsx`, prepara `dist/cep-stage/` e implanta em `%APPDATA%\Adobe\CEP\extensions\com.albert.premiere\`.
+- Habilite o modo debug CEP (`PlayerDebugMode = 1` em `HKCU:\Software\Adobe\CSXS.9..13`) para carregar a extensão sem assinatura em **Premiere Pro > Window > Extensions > Albert**.
+- **FFmpeg:** recomendado no `PATH` (ou apontado em **Configurações**) para geração de thumbnails/waveforms no Browse e renderização/normalização 24-bit no **Etiquette**.
 
 ---
 
-## Empacotamento Assinado `.zxp` (Quando Instalar o `ZXPSignCmd`)
-
-O utilitário oficial da Adobe `ZXPSignCmd.exe` não vem pré-instalado neste sistema. Quando precisar gerar um instalador `.zxp` distribuível:
-
-1. Baixe o **ZXPSignCmd** no repositório oficial da Adobe (`Adobe-CEP/CEP-Resources`).
-2. Gere um certificado autoassinado (uma única vez) e assine `dist/cep-stage`:
+## Empacotamento Assinado `.zxp` (Manual via `ZXPSignCmd`)
 
 ```powershell
-# 1. Gerar certificado
+# 1. Certificado autoassinado (uma única vez)
 ZXPSignCmd -selfSignedCert BR SP Albert Dev dev@example.com "minha-senha" D:\Albert\dist\albert-cert.p12
 
-# 2. Empacotar e assinar o .zxp a partir de dist/cep-stage
+# 2. Empacotar e assinar a partir de dist/cep-stage
 npm run deploy
 ZXPSignCmd -sign D:\Albert\dist\cep-stage D:\Albert\dist\Albert.zxp D:\Albert\dist\albert-cert.p12 "minha-senha" -tsa http://timestamp.digicert.com
 ```
 
-3. Instale o `Albert.zxp` usando **Aescripts ZXP Installer** ou **Anastasiy's Extension Manager**.
-
 ---
 
-## Checklist de Validação Manual no Premiere Pro & After Effects (5 Itens Curves + Fluxo Albert)
+## Em Desenvolvimento (Fase 1 — Plano Aprovado)
 
-1. **Curves — Opacity Ease In/Out + Undo (`Cmd/Ctrl+Z`):** Em um clipe com `Opacity` animada `0 -> 100`, aplique o preset **Ease In/Out** na aba **Curves**; verifique início/fim suaves no preview do monitor de programa e pressione `Ctrl+Z` (deve reverter para os 2 keyframes originais).
-2. **Curves — Position 2D Overshoot:** Anime `Position` entre dois pontos, escolha **Overshoot** `[0.34, 1.56, 0.64, 1]` e clique **Apply**; confirme que os eixos `X` e `Y` ultrapassam o destino e assentam sem saltos de sub-frame, com badge `baked / N keys`.
-3. **Curves — Curva Customizada no Editor d3:** Arraste manualmente os handles amarelo/ciano no gráfico d3 (observando o ponto branco de preview live) e confirme após **Apply** que a aceleração na timeline acompanha o preview.
-4. **Curves — Escopo `All segments` (4 keyframes):** Crie 4 keyframes em uma propriedade, selecione **All segments** e clique **Apply**; confirme que todos os 3 intervalos foram suavizados em sequência.
-5. **Curves — `Reset segment`:** Após qualquer **Apply**, clique em **Reset segment** e confirme que todos os keyframes intermediários são removidos e os keyframes originais (tempos, valores e interpolação) são restaurados exatamente.
-6. **Albert Browse / Edit / AE Starter Pack:** Rode `ae-tools/create_albert_starter_pack.jsx` no After Effects, clique **Refresh** no Albert, teste busca/hover video/áudio, inserção na timeline, transição centralizada no corte e edição simultânea de MOGRTs na aba **Edit**.
+Especificação e plano detalhado salvos em:
+- [Spec: Valet, Trays & Albert Updater](docs/superpowers/specs/2026-12-05-valet-trays-updater-design.md)
+- [Implementation Plan](docs/superpowers/plans/2026-12-05-valet-trays-updater.md)
+
+Principais entregas planejadas para o **Premiere Pro** (código 100% autoral):
+1. **Valet:** módulo acoplável de botões rápidos configuráveis com páginas (`Normal` / `Alt` / `Shift`), 14 ferramentas rápidas de timeline (`New Seq`, `Adj Layer` e `Solid` gerados sinteticamente, `Text MOGRT`, `Nest`, `Freeze + Clipboard`, `Paste Image`, `Flip`, `Remove Ease`, `Fill Frame`, `Close Gaps`, `Marker`, `Anchor Center`, `Stagger`) + fixação de `.prfpset`, **Plates** e `.mogrt`.
+2. **Trays:** captura e colagem multi-clipe de trechos completos da timeline com escopo Geral + Portátil por projeto (`<prproj>/Trays/`), prevenção de sobrescrita e disparo pelo **Concierge**.
+3. **Albert Updater:** verificação remota de manifesto JSON via **GitHub Releases** (`willzmkv/Albert`) + instalação local `.zip`/`.zxp` com checagem `SHA-256` e helper PowerShell desanexado (`albert-swap.ps1`).

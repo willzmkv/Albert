@@ -326,13 +326,24 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
     expect(env.getScaleKeys().get(kfRes.result.ticks)).toBe(85);
   });
 
-  it('bumps hostVersion to 2026-12-04-v22 and exposes ensureTransformEffect + removeClipEffectKeyframe via $.albert and hostApi', async () => {
+  it('bumps hostVersion to 2026-12-04-v24 and exposes ensureTransformEffect, removeClipEffectKeyframe, resetClipEffectComponent + concierge/etiquette/folio via $.albert and hostApi', async () => {
     const env = createMockPremiereEnv();
     const initRes = JSON.parse(env.albert.initialize()).result;
-    expect(EXPECTED_HOST_VERSION).toBe('2026-12-04-v22');
+    expect(EXPECTED_HOST_VERSION).toBe('2026-12-04-v24');
     expect(initRes.hostVersion).toBe(EXPECTED_HOST_VERSION);
     expect(typeof env.albert.ensureTransformEffect).toBe('function');
     expect(typeof env.albert.removeClipEffectKeyframe).toBe('function');
+    expect(typeof env.albert.resetClipEffectComponent).toBe('function');
+    expect(typeof env.albert.applyEffectPayloadFile).toBe('function');
+    expect(typeof env.albert.getConciergeTargetState).toBe('function');
+    expect(typeof env.albert.getEtiquetteState).toBe('function');
+    expect(typeof env.albert.planEtiquetteTargets).toBe('function');
+    expect(typeof env.albert.renderEtiquetteTracks).toBe('function');
+    expect(typeof env.albert.placeEtiquetteLeveled).toBe('function');
+    expect(typeof env.albert.getFolioProjectState).toBe('function');
+    expect(typeof env.albert.getFolioPlayhead).toBe('function');
+    expect(typeof env.albert.listFolioSequences).toBe('function');
+    expect(typeof env.albert.goToFolioLocation).toBe('function');
 
     // Verify removeClipEffectKeyframe works via $.albert
     const rmRes = JSON.parse(
@@ -381,6 +392,10 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
           cb(JSON.stringify({ result: { ok: true, removedCount: 2, remainingKeys: 1 } }));
           return;
         }
+        if (script.includes('$.albert.resetClipEffectComponent')) {
+          cb(JSON.stringify({ result: { ok: true, resetCount: 3 } }));
+          return;
+        }
         cb(JSON.stringify({ result: {} }));
       },
     };
@@ -406,6 +421,16 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
           clearRangeStartTicks?: string;
           clearRangeEndTicks?: string;
         }) => Promise<{ ok: boolean; removedCount: number; remainingKeys: number }>;
+        resetClipEffectComponent: (payload: {
+          clipNodeId?: string;
+          componentIndex: number;
+          params: Array<{
+            paramIndex: number;
+            kind: string;
+            value?: unknown;
+            colorValue?: number[];
+          }>;
+        }) => Promise<{ ok: boolean; resetCount: number }>;
       };
 
       const ensureRes = await api.ensureTransformEffect({ clipNodeId: 'clip-1', forceNew: false });
@@ -426,8 +451,18 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
         clearRangeEndTicks: '254016000000',
       });
       expect(removeRes).toEqual({ ok: true, removedCount: 2, remainingKeys: 1 });
+      const resetCompRes = await api.resetClipEffectComponent({
+        clipNodeId: 'clip-1',
+        componentIndex: 0,
+        params: [
+          { paramIndex: 0, kind: 'point2d', value: [0.5, 0.5] },
+          { paramIndex: 1, kind: 'number', value: 100 },
+        ],
+      });
+      expect(resetCompRes).toEqual({ ok: true, resetCount: 3 });
       expect(calledScripts.some((s) => s.includes('$.albert.ensureTransformEffect'))).toBe(true);
       expect(calledScripts.some((s) => s.includes('$.albert.removeClipEffectKeyframe'))).toBe(true);
+      expect(calledScripts.some((s) => s.includes('$.albert.resetClipEffectComponent'))).toBe(true);
     } finally {
       g.__adobe_cep__ = prevCep;
     }

@@ -4,6 +4,13 @@ import type {
   ClipEffectsSelectionState,
   EffectPresetComponentSnapshot,
   EffectStackPreset,
+  EtiquetteHostState,
+  EtiquettePlacementSpan,
+  EtiquetteRenderTarget,
+  EtiquetteScope,
+  FolioPlayheadInfo,
+  FolioProjectState,
+  FolioSequenceInfo,
   InsertMediaPayload,
   InsertMogrtPayload,
   InstalledEffectCategory,
@@ -48,7 +55,7 @@ export function filePathToUrl(filePath: string): string {
   return encodeURI(`file://${normalized}`).replace(/#/g, '%23');
 }
 
-export const EXPECTED_HOST_VERSION = '2026-12-04-v22';
+export const EXPECTED_HOST_VERSION = '2026-12-04-v24';
 
 export interface HostSessionInfo {
   ok: boolean;
@@ -413,6 +420,49 @@ export async function pickPrfpsetFileDialog(): Promise<string | null> {
   return typed?.trim() || null;
 }
 
+export function pickLocalFilesDialog(
+  title: string,
+  fileTypes?: string[],
+  allowMulti = false,
+): string[] {
+  const g = globalThis as unknown as {
+    cep?: {
+      fs?: {
+        showOpenDialogEx?: (
+          allowMultiSelect: boolean,
+          chooseDir: boolean,
+          dlgTitle: string,
+          initialPath: string,
+          types?: string[],
+        ) => { err: number; data: string[] };
+      };
+    };
+  };
+  if (g.cep?.fs?.showOpenDialogEx) {
+    const res = g.cep.fs.showOpenDialogEx(allowMulti, false, title, 'C:\\', fileTypes);
+    if (res.err === 0 && Array.isArray(res.data)) {
+      return res.data.filter(Boolean);
+    }
+    return [];
+  }
+  return [];
+}
+
+export function openDirectoryInExplorer(dirPath: string): boolean {
+  if (!dirPath || !isNodeAvailable()) return false;
+  try {
+    const cp = getNodeModule('child_process');
+    const fs = getNodeModule('fs');
+    if (!fs.existsSync(dirPath)) {
+      fs.mkdirSync(dirPath, { recursive: true });
+    }
+    cp.spawn('explorer.exe', [dirPath], { detached: true, stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export const hostApi = {
   getSelectionState: () => callJsx<RawSelectionState>('getSelectionState'),
   setPropertyValue: (payload: {
@@ -476,6 +526,7 @@ export const hostApi = {
     effectName: string;
     effectKind: InstalledEffectCategory;
     transitionEdge?: TransitionPlacement;
+    usePlayheadFallback?: boolean;
   }) => callJsx<{ appliedCount: number }>('applyInstalledEffect', payload),
   applyMultipleInstalledEffects: (payload: {
     effects: Array<{ effectName: string; effectKind: InstalledEffectCategory }>;
@@ -530,28 +581,83 @@ export const hostApi = {
     clipNodeId?: string;
     componentIndex: number;
     paramIndex: number;
-    ticks: string;
+    ticks?: string;
+    ticksList?: string[];
     clearRangeStartTicks?: string;
     clearRangeEndTicks?: string;
+    turnOffIfEmpty?: boolean;
   }) =>
     callJsx<{ ok: boolean; removedCount: number; remainingKeys: number }>(
       'removeClipEffectKeyframe',
       payload,
     ),
+  resetClipEffectComponent: (payload: {
+    clipNodeId?: string;
+    componentIndex: number;
+    params: Array<{
+      paramIndex: number;
+      kind: string;
+      value?: unknown;
+      colorValue?: number[];
+    }>;
+  }) =>
+    callJsx<{ ok: boolean; resetCount: number }>('resetClipEffectComponent', payload),
   removeClipEffect: (payload: { clipNodeId?: string; componentIndex: number }) =>
     callJsx<{ ok: boolean; removedName: string }>('removeClipEffect', payload),
   reorderClipEffects: (payload: { clipNodeId?: string; orderedComponentIndices: number[] }) =>
     callJsx<{ ok: boolean; reorderedCount: number }>('reorderClipEffects', payload),
   captureClipEffectsPreset: (payload: { clipNodeId?: string; componentIndices: number[] }) =>
     callJsx<{ components: EffectPresetComponentSnapshot[] }>('captureClipEffectsPreset', payload),
-  applyEffectStackPreset: (payload: {
+  applyEffectStackPreset: async (payload: {
     components: EffectStackPreset['components'];
     transitionEdge?: TransitionPlacement;
-  }) =>
-    callJsx<{ appliedComponents: number; skippedComponents: string[]; updatedParams: number }>(
-      'applyEffectStackPreset',
-      payload,
-    ),
+    usePlayheadFallback?: boolean;
+    exactCurve?: boolean;
+  }): Promise<{
+    appliedComponents: number;
+    skippedComponents: string[];
+    updatedParams: number;
+  }> => {
+    const serialized = JSON.stringify({ action: 'applyEffectStackPreset', opts: payload });
+    if (serialized.length > 32768 && isNodeAvailable()) {
+      const fs = getNodeModule('fs');
+      const os = getNodeModule('os');
+      const path = getNodeModule('path');
+      const tmpFile = path.join(
+        os.tmpdir(),
+        `albert-payload-${Date.now()}-${Math.random().toString(16).slice(2)}.json`,
+      );
+      fs.writeFileSync(tmpFile, serialized, 'utf8');
+      try {
+        return await callJsx<{
+          appliedComponents: number;
+          skippedComponents: string[];
+          updatedParams: number;
+        }>('applyEffectPayloadFile', { filePath: tmpFile });
+      } finally {
+        try {
+          if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
+    }
+    return callJsx<{
+      appliedComponents: number;
+      skippedComponents: string[];
+      updatedParams: number;
+    }>('applyEffectStackPreset', payload);
+  },
+  applyEffectPayloadFile: (filePath: string) =>
+    callJsx<Record<string, unknown>>('applyEffectPayloadFile', { filePath }),
+  getConciergeTargetState: () =>
+    callJsx<{
+      hasSequence: boolean;
+      selectedCount: number;
+      playheadCount: number;
+      hasTargetedTrack: boolean;
+      mode: 'selection' | 'playhead' | 'none';
+    }>('getConciergeTargetState'),
   dropBricksEffect: (payload: {
     payloadKind: 'catalog' | 'preset';
     effects?: Array<{ effectName: string; effectKind: InstalledEffectCategory }>;
@@ -565,4 +671,39 @@ export const hostApi = {
       updatedParams: number;
       skipped: string[];
     }>('dropBricksEffect', payload),
+  getEtiquetteState: () => callJsx<EtiquetteHostState>('getEtiquetteState'),
+  planEtiquetteTargets: (payload: { scope: EtiquetteScope; trackIndices?: number[] }) =>
+    callJsx<{ ok: boolean; scope: EtiquetteScope; targets: EtiquetteRenderTarget[] }>(
+      'planEtiquetteTargets',
+      payload,
+    ),
+  renderEtiquetteTracks: (payload: { targets: EtiquetteRenderTarget[]; presetPath: string }) =>
+    callJsx<{ ok: boolean; renderedCount: number; notRestored: string[] }>(
+      'renderEtiquetteTracks',
+      payload,
+    ),
+  placeEtiquetteLeveled: (payload: {
+    placements: EtiquettePlacementSpan[];
+    mode: 'safe' | 'replace' | 'track';
+    destIndex?: number | null;
+    merge?: 'separate' | 'merge';
+    binName?: string;
+  }) =>
+    callJsx<{
+      ok: boolean;
+      placedCount: number;
+      skippedForeignCount: number;
+      destTrackIndex: number;
+      destTrackName: string;
+      placements: EtiquettePlacementSpan[];
+      notRestored: string[];
+    }>('placeEtiquetteLeveled', payload),
+  getFolioProjectState: () => callJsx<FolioProjectState>('getFolioProjectState'),
+  getFolioPlayhead: () => callJsx<FolioPlayheadInfo>('getFolioPlayhead'),
+  listFolioSequences: () => callJsx<FolioSequenceInfo[]>('listFolioSequences'),
+  goToFolioLocation: (payload: { sequenceID?: string; name?: string; ticks?: string }) =>
+    callJsx<{ ok: boolean; sequenceID: string; name: string; relinked: boolean }>(
+      'goToFolioLocation',
+      payload,
+    ),
 };

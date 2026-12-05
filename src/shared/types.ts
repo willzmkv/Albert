@@ -221,6 +221,10 @@ export interface AlbertConfig {
   keepTextsOnReplace: boolean;
   keepColorsOnReplace: boolean;
   prfpsetPaths?: string[];
+  conciergePlayheadFallback?: boolean;
+  conciergeExactCurve?: boolean;
+  conciergeShortcut?: string;
+  conciergeCommandShortcut?: string;
 }
 
 export interface InsertMogrtPayload {
@@ -384,6 +388,14 @@ export interface EffectPresetParamSnapshot {
 
 export type TransitionPlacement = 'auto' | 'start' | 'end' | 'both';
 
+export const PLATES_FOLDER_NAME = 'Plates';
+export const LEGACY_STACKS_FOLDER_NAME = 'Albert Stacks';
+
+export function isPlatesFolderName(folderPath: string | undefined): boolean {
+  const norm = String(folderPath ?? '').trim().toLowerCase();
+  return norm === 'plates' || norm === 'albert stacks';
+}
+
 export interface EffectPresetComponentSnapshot {
   displayName: string;
   matchName: string;
@@ -394,6 +406,9 @@ export interface EffectPresetComponentSnapshot {
   transitionEdge?: 'start' | 'end' | 'auto';
   anchorType?: number;
   hasArbitraryData?: boolean;
+  maskLost?: boolean;
+  channelType?: number;
+  channelCount?: number;
   params: EffectPresetParamSnapshot[];
 }
 
@@ -405,6 +420,188 @@ export interface EffectStackPreset {
   sourceFile?: string;
   createdAt: string;
   components: EffectPresetComponentSnapshot[];
+  maskLostEffects?: string[];
+}
+
+// ============================================================================
+// Concierge Usage & Favorites
+// ============================================================================
+
+export type ConciergeFilterMode = 'all' | 'fx' | 'tr' | 'pre' | 'audio' | 'fav' | 'cmd';
+
+export interface ConciergeUsageEntry {
+  count: number;
+  lastUsedMs: number;
+}
+
+export type ConciergeUsageMap = Record<string, ConciergeUsageEntry>;
+
+// ============================================================================
+// Etiquette (Audio Leveling & Loudness)
+// ============================================================================
+
+export type EtiquetteScope = 'track' | 'selection';
+export type EtiquetteDestMode = 'safe' | 'replace' | 'track';
+export type EtiquetteMergeMode = 'separate' | 'merge';
+
+export interface EtiquetteDspOptions {
+  targetDb: number;
+  peakDb: number;
+  highpassHz?: number;
+  highpassQ?: number;
+  noiseDb?: number;
+  windowSec?: number;
+  riseSec?: number;
+  riseLeadSec?: number;
+  downDbPerSec?: number;
+  lookaheadSec?: number;
+  gainLimitDb?: number;
+  burstAboveDb?: number;
+  burstBinMs?: number;
+  burstLookaheadMs?: number;
+  burstAttackMs?: number;
+  burstReleaseMs?: number;
+}
+
+export interface EtiquettePrefs {
+  scope: EtiquetteScope;
+  mode: EtiquetteDestMode;
+  merge: EtiquetteMergeMode;
+  destIndex: number | null;
+  targetDb: number;
+  peakDb: number;
+  noiseDb: number;
+  highpassHz: number;
+  gainLimitDb: number;
+  downDbPerSec: number;
+  riseSec: number;
+}
+
+export interface EtiquetteTrackInfo {
+  index: number;
+  name: string;
+  clips: number;
+  muted: boolean;
+  locked: boolean;
+  targeted: boolean;
+}
+
+export interface EtiquetteHostState {
+  hasSequence: boolean;
+  sequenceID: string | null;
+  sequenceName: string | null;
+  projectPath: string | null;
+  selectedAudioClips: number;
+  selectedClipsLocked: number;
+  tracks: EtiquetteTrackInfo[];
+}
+
+export interface EtiquetteRenderTarget {
+  label: string;
+  kind: 'track' | 'selection';
+  trackIndex?: number;
+  startTicks: string;
+  endTicks: string;
+  clipNodeIds?: string[];
+  wavPath: string;
+}
+
+export interface EtiquettePlacementSpan {
+  startTicks: string;
+  endTicks: string;
+  outPath: string;
+  trackIndex?: number;
+  sourceTrackIndex?: number;
+  replaced?: boolean;
+  skippedForeign?: boolean;
+}
+
+export interface EtiquetteRunStats {
+  measuredDb: number;
+  finalDb: number;
+  peakAfterDb: number;
+  avgGainDb: number;
+  minGainDb: number;
+  maxGainDb: number;
+  speechPct: number;
+  activeSec: number;
+  totalSec: number;
+  dualMono: boolean;
+}
+
+export interface EtiquetteRunSummary {
+  outputDir: string;
+  processedCount: number;
+  replacedCount: number;
+  skippedForeignCount: number;
+  destTrackName: string;
+  notRestored: string[];
+  stats: EtiquetteRunStats[];
+  completedAt: string;
+}
+
+// ============================================================================
+// Folio (Markdown Notes & Premiere Timecode/Sequence Chips)
+// ============================================================================
+
+export type FolioScope = 'project' | 'general';
+export type FolioDrawerView = 'notes' | 'tasks' | 'links';
+
+export interface FolioSequenceInfo {
+  id: string;
+  name: string;
+  bin: string;
+}
+
+export interface FolioProjectState {
+  hasProject: boolean;
+  projectPath: string;
+  projectName: string;
+  activeSequence: { id: string; name: string } | null;
+}
+
+export interface FolioPlayheadInfo {
+  sequenceID: string;
+  name: string;
+  ticks: string;
+  timecode: string;
+}
+
+export interface FolioTaskItem {
+  line: number;
+  blockIndex: number;
+  checked: boolean;
+  text: string;
+}
+
+export interface FolioLinkItem {
+  blockIndex: number;
+  text: string;
+  href: string;
+}
+
+export interface FolioChipRef {
+  kind: 'time' | 'seq';
+  seqId: string;
+  ticks?: string;
+  label: string;
+}
+
+export interface FolioNoteSummary {
+  file: string;
+  title: string;
+  mtimeMs: number;
+  sizeBytes: number;
+  preview: string;
+  todoOpenCount: number;
+  todoDoneCount: number;
+  tasks: FolioTaskItem[];
+  links: FolioLinkItem[];
+}
+
+export interface FolioNoteDocument extends FolioNoteSummary {
+  dir: string;
+  markdown: string;
 }
 
 // ============================================================================

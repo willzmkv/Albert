@@ -15,6 +15,8 @@ const moduleNames = [
   'selectionEditor',
   'curvesHost',
   'effectsHost',
+  'etiquetteHost',
+  'folioHost',
   'index',
 ];
 

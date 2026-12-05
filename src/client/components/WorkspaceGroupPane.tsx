@@ -2,10 +2,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   ArrowUpRight,
+  AudioLines,
   Columns2,
   LayoutGrid,
   Maximize2,
   Minimize2,
+  NotebookPen,
   Plus,
   RotateCw,
   Rows2,
@@ -35,6 +37,8 @@ import { EditPanel } from './EditPanel';
 import { EffectControlsPanel } from './EffectControlsPanel';
 import { CurvesPanel } from './CurvesPanel';
 import { EffectsPanel } from './EffectsPanel';
+import { EtiquettePanel } from './EtiquettePanel';
+import { FolioPanel } from './FolioPanel';
 
 const blockHtml5DragProps = {
   draggable: false as const,
@@ -49,6 +53,8 @@ function ModuleIcon({ module }: { module: WorkspaceModuleId }) {
   if (module === 'edit') return <Sliders size={11} />;
   if (module === 'controls') return <SlidersHorizontal size={11} />;
   if (module === 'curves') return <Activity size={11} />;
+  if (module === 'etiquette') return <AudioLines size={11} />;
+  if (module === 'folio') return <NotebookPen size={11} />;
   return <Wand2 size={11} />;
 }
 
@@ -86,6 +92,8 @@ const MODULE_CHOICES: ReadonlyArray<{ id: WorkspaceModuleId; label: string }> = 
   { id: 'effects', label: 'Effects' },
   { id: 'controls', label: 'Controls' },
   { id: 'curves', label: 'Curves' },
+  { id: 'etiquette', label: 'Etiquette' },
+  { id: 'folio', label: 'Folio' },
 ];
 
 export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
@@ -494,6 +502,12 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
             initialSubView={activeSpec.initialEffectsSubView}
             onOpenControls={() => handleOpenOrSplitModule('controls')}
           />
+        )}
+        {activeSpec?.module === 'etiquette' && (
+          <EtiquettePanel key={activeSpec.id} isVisibleInWorkspace={isVisible} />
+        )}
+        {activeSpec?.module === 'folio' && (
+          <FolioPanel key={activeSpec.id} isVisibleInWorkspace={isVisible} />
         )}
 
         {hoverDropZone && (

@@ -5,6 +5,9 @@ import {
   isIgnoredDirName,
   isValidMediaExtension,
   MogrtControlType,
+  PLATES_FOLDER_NAME,
+  LEGACY_STACKS_FOLDER_NAME,
+  isPlatesFolderName,
   type ClipEffectsSelectionState,
   type CurveSegmentMetaRecord,
   type SavedCurvePreset,
@@ -119,5 +122,16 @@ describe('shared/types', () => {
     expect(selection.playheadSequenceTimecode).toBe('00:00:02:00');
     expect(preset.curve).toEqual([0.22, 1, 0.36, 1]);
     expect(meta.anchors).toHaveLength(2);
+  });
+
+  it('recognizes Plates and legacy Albert Stacks folder names', () => {
+    expect(PLATES_FOLDER_NAME).toBe('Plates');
+    expect(LEGACY_STACKS_FOLDER_NAME).toBe('Albert Stacks');
+    expect(isPlatesFolderName('Plates')).toBe(true);
+    expect(isPlatesFolderName('  plates  ')).toBe(true);
+    expect(isPlatesFolderName('Albert Stacks')).toBe(true);
+    expect(isPlatesFolderName('albert stacks')).toBe(true);
+    expect(isPlatesFolderName('Video Effects')).toBe(false);
+    expect(isPlatesFolderName(undefined)).toBe(false);
   });
 });

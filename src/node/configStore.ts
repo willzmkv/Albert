@@ -1,9 +1,16 @@
 import { isValidCurveTuple } from '../shared/curvesMath';
+import {
+  DEFAULT_CONCIERGE_COMMAND_SHORTCUT,
+  DEFAULT_CONCIERGE_SHORTCUT,
+  resolveEffectiveShortcut,
+} from '../shared/shortcuts';
 import type {
   AlbertConfig,
   AssetItem,
+  ConciergeUsageMap,
   CurveSegmentMetaRecord,
   EffectStackPreset,
+  EtiquettePrefs,
   FolderNode,
   LibraryRootConfig,
   MogrtDefinition,
@@ -181,11 +188,21 @@ export class ConfigStore {
     }
     try {
       const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<AlbertConfig>;
-      return {
-        ...this.buildDefaultConfig(),
+      const defaults = this.buildDefaultConfig();
+      const merged: AlbertConfig = {
+        ...defaults,
         ...raw,
         libraries: Array.isArray(raw.libraries) ? raw.libraries : this.buildDefaultLibraries(),
       };
+      merged.conciergeShortcut = resolveEffectiveShortcut(
+        merged.conciergeShortcut,
+        DEFAULT_CONCIERGE_SHORTCUT,
+      );
+      merged.conciergeCommandShortcut = resolveEffectiveShortcut(
+        merged.conciergeCommandShortcut,
+        DEFAULT_CONCIERGE_COMMAND_SHORTCUT,
+      );
+      return merged;
     } catch {
       const defaults = this.buildDefaultConfig();
       this.saveConfig(defaults);
@@ -364,6 +381,73 @@ export class ConfigStore {
     return next;
   }
 
+  public getConciergeUsage(): ConciergeUsageMap {
+    const raw = this.readJson<unknown>('concierge-usage.json', {});
+    if (!isPlainObject(raw)) return {};
+    const out: ConciergeUsageMap = {};
+    for (const [key, entry] of Object.entries(raw)) {
+      if (!isSafeRecordKey(key) || !isPlainObject(entry)) continue;
+      if (
+        typeof entry.count === 'number' &&
+        Number.isFinite(entry.count) &&
+        entry.count > 0 &&
+        typeof entry.lastUsedMs === 'number' &&
+        Number.isFinite(entry.lastUsedMs)
+      ) {
+        out[key] = { count: entry.count, lastUsedMs: entry.lastUsedMs };
+      }
+    }
+    return out;
+  }
+
+  public recordConciergeUsage(itemId: string, nowMs = Date.now()): ConciergeUsageMap {
+    if (!isSafeRecordKey(itemId)) return this.getConciergeUsage();
+    const map = this.getConciergeUsage();
+    const prev = map[itemId];
+    map[itemId] = {
+      count: (prev?.count ?? 0) + 1,
+      lastUsedMs: nowMs,
+    };
+    this.writeJson('concierge-usage.json', map);
+    return map;
+  }
+
+  public getEtiquettePrefs(): EtiquettePrefs {
+    const defaults: EtiquettePrefs = {
+      scope: 'track',
+      mode: 'safe',
+      merge: 'separate',
+      destIndex: null,
+      targetDb: -18,
+      peakDb: -1,
+      noiseDb: -42,
+      highpassHz: 63,
+      gainLimitDb: 30,
+      downDbPerSec: 20,
+      riseSec: 3,
+    };
+    const raw = this.readJson<unknown>('etiquette-prefs.json', {});
+    if (!isPlainObject(raw)) return defaults;
+    return {
+      scope: raw.scope === 'selection' ? 'selection' : 'track',
+      mode: raw.mode === 'replace' || raw.mode === 'track' ? raw.mode : 'safe',
+      merge: raw.merge === 'merge' ? 'merge' : 'separate',
+      destIndex: typeof raw.destIndex === 'number' && Number.isInteger(raw.destIndex) ? raw.destIndex : null,
+      targetDb: typeof raw.targetDb === 'number' && Number.isFinite(raw.targetDb) ? raw.targetDb : defaults.targetDb,
+      peakDb: typeof raw.peakDb === 'number' && Number.isFinite(raw.peakDb) ? raw.peakDb : defaults.peakDb,
+      noiseDb: typeof raw.noiseDb === 'number' && Number.isFinite(raw.noiseDb) ? raw.noiseDb : defaults.noiseDb,
+      highpassHz: typeof raw.highpassHz === 'number' && Number.isFinite(raw.highpassHz) ? raw.highpassHz : defaults.highpassHz,
+      gainLimitDb: typeof raw.gainLimitDb === 'number' && Number.isFinite(raw.gainLimitDb) ? raw.gainLimitDb : defaults.gainLimitDb,
+      downDbPerSec: typeof raw.downDbPerSec === 'number' && Number.isFinite(raw.downDbPerSec) ? raw.downDbPerSec : defaults.downDbPerSec,
+      riseSec: typeof raw.riseSec === 'number' && Number.isFinite(raw.riseSec) ? raw.riseSec : defaults.riseSec,
+    };
+  }
+
+  public saveEtiquettePrefs(prefs: EtiquettePrefs): EtiquettePrefs {
+    this.writeJson('etiquette-prefs.json', prefs);
+    return prefs;
+  }
+
   public addPrfpsetPath(filePath: string): AlbertConfig {
     const path = getNodeModule('path');
     const config = this.loadConfig();
@@ -455,6 +539,10 @@ export class ConfigStore {
       keepTextsOnReplace: true,
       keepColorsOnReplace: true,
       prfpsetPaths: [],
+      conciergePlayheadFallback: true,
+      conciergeExactCurve: false,
+      conciergeShortcut: DEFAULT_CONCIERGE_SHORTCUT,
+      conciergeCommandShortcut: DEFAULT_CONCIERGE_COMMAND_SHORTCUT,
     };
   }
 

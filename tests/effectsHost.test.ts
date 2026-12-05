@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
@@ -4137,5 +4138,323 @@ describe('effectsHost ExtendScript bundle', () => {
     );
     expect(scaleProp.isTimeVarying()).toBe(false);
     expect(scaleProp.getValue()).toBeCloseTo(135, 4);
+
+    // 6. Setting setTimeVarying=false together with explicit reset value applies the explicit value (NOT stale evaluated value!)
+    rotProp.addKey({ ticks: String(srcIn + 10 * TPF_2997) });
+    rotProp.setValueAtKey({ ticks: String(srcIn + 10 * TPF_2997) }, 75);
+    JSON.parse(
+      albert.setClipEffectParam(
+        JSON.stringify({
+          clipNodeId: 'clip-eval-1',
+          componentIndex: 0,
+          paramIndex: 4,
+          kind: 'number',
+          setTimeVarying: false,
+          value: 0,
+        }),
+      ),
+    );
+    expect(rotProp.isTimeVarying()).toBe(false);
+    expect(rotProp._keys.size).toBe(0);
+    expect(rotProp.getValue()).toBe(0);
+
+    // 7. Batch removeClipEffectKeyframe via ticksList removes multiple keys and disables timeVarying when empty
+    const kPosKeys = [...posProp._keys.keys()];
+    expect(kPosKeys).toHaveLength(2);
+    const batchRm = JSON.parse(
+      albert.removeClipEffectKeyframe(
+        JSON.stringify({
+          clipNodeId: 'clip-eval-1',
+          componentIndex: 0,
+          paramIndex: 1,
+          ticksList: kPosKeys,
+        }),
+      ),
+    ).result;
+    expect(batchRm).toEqual({ ok: true, removedCount: 2, remainingKeys: 0 });
+    expect(posProp._keys.size).toBe(0);
+    expect(posProp.isTimeVarying()).toBe(false);
+
+    // 8. resetClipEffectComponent clears keyframes and restores requested params atomically
+    opProp.setTimeVarying(true);
+    opProp.setValueAtKey({ ticks: stampedTicks }, 30);
+    holdProp.setValue(44);
+    const resetCompRes = JSON.parse(
+      albert.resetClipEffectComponent(
+        JSON.stringify({
+          clipNodeId: 'clip-eval-1',
+          componentIndex: 0,
+          params: [
+            { paramIndex: 5, kind: 'number', value: 100 },
+            { paramIndex: 2, kind: 'number', value: 0 },
+          ],
+        }),
+      ),
+    ).result;
+    expect(resetCompRes).toEqual({ ok: true, resetCount: 2 });
+    expect(opProp.isTimeVarying()).toBe(false);
+    expect(opProp._keys.size).toBe(0);
+    expect(opProp.getValue()).toBe(100);
+    expect(holdProp.getValue()).toBe(0);
+  });
+
+  it('filters non-effects catalog items, supports playhead-targeted fallback + payload files, channel-matched audio variants, blend guard, and adaptive curves', () => {
+    const jsxCode = fs.readFileSync(
+      path.resolve(import.meta.dirname, '..', 'dist', 'jsx', 'albert-ppro.jsx'),
+      'utf8',
+    );
+    const TICKS = 254016000000;
+    const fxAdded: string[] = [];
+
+    const blendReal = createFakeProp('Blend Mode', 0);
+    const blendBogus = createFakeProp('Opacity', 100);
+    const rotProp = createFakeProp('Rotation', 0);
+    const rotTemplate = {
+      name: 'Transform',
+      makeComponent: () => ({
+        displayName: 'Transform',
+        matchName: 'AE.ADBE Geometry2',
+        properties: Object.assign([rotProp], { numItems: 1 }),
+      }),
+    };
+    const compStereoTemplate = {
+      name: 'Compressor',
+      makeComponent: () => ({
+        displayName: 'Compressor',
+        matchName: 'AE.ADBE Comp',
+        properties: Object.assign([createFakeProp('Ratio', 1)], { numItems: 1 }),
+      }),
+    };
+
+    const withNum = <T,>(arr: T[]): T[] & { numItems: number } =>
+      Object.defineProperty(arr, 'numItems', {
+        get: () => arr.length,
+        enumerable: true,
+        configurable: true,
+      }) as T[] & { numItems: number };
+
+    const videoClip: any = {
+      nodeId: 'ph-v1',
+      name: 'Playhead.mp4',
+      start: { ticks: '0', seconds: 0 },
+      end: { ticks: String(10 * TICKS), seconds: 10 },
+      inPoint: { ticks: '0', seconds: 0 },
+      outPoint: { ticks: String(10 * TICKS), seconds: 10 },
+      duration: { ticks: String(10 * TICKS), seconds: 10 },
+      isSelected: () => false,
+      components: withNum([
+        {
+          displayName: 'Opacity',
+          matchName: 'AE.ADBE Opacity',
+          properties: Object.assign([blendBogus, blendReal], { numItems: 2 }),
+        },
+      ]),
+    };
+
+    const audioClip: any = {
+      nodeId: 'ph-a1',
+      name: 'Dialog.wav',
+      start: { ticks: '0', seconds: 0 },
+      end: { ticks: String(10 * TICKS), seconds: 10 },
+      inPoint: { ticks: '0', seconds: 0 },
+      outPoint: { ticks: String(10 * TICKS), seconds: 10 },
+      duration: { ticks: String(10 * TICKS), seconds: 10 },
+      isSelected: () => false,
+      projectItem: {
+        getAudioChannelMapping: () => ({ audioChannelsType: 1 }), // stereo (2 ch)
+      },
+      components: withNum<any>([]),
+    };
+
+    function makeQeItem(domClip: any) {
+      return {
+        nodeId: domClip.nodeId,
+        start: domClip.start,
+        end: domClip.end,
+        addVideoEffect: (fx: any) => {
+          fxAdded.push(fx.name);
+          domClip.components.push(fx.makeComponent());
+          return true;
+        },
+        addAudioEffect: (fx: any) => {
+          fxAdded.push(fx.name);
+          domClip.components.push(fx.makeComponent());
+          return true;
+        },
+      };
+    }
+
+    let vTargeted = false;
+    const qeVItem = makeQeItem(videoClip);
+    const qeAItem = makeQeItem(audioClip);
+
+    const sandbox: Record<string, unknown> = {
+      $: {},
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+      File: function (p: string) {
+        return {
+          exists: fs.existsSync(p),
+          encoding: 'UTF-8',
+          open: () => true,
+          read: () => fs.readFileSync(p, 'utf8'),
+          close: () => true,
+          remove: () => {
+            if (fs.existsSync(p)) fs.unlinkSync(p);
+            return true;
+          },
+        };
+      },
+      app: {
+        enableQE: () => {},
+        project: {
+          activeSequence: {
+            sequenceID: 'seq-concierge',
+            getPlayerPosition: () => ({ ticks: String(2 * TICKS), seconds: 2 }),
+            getSettings: () => ({ videoFrameRate: { seconds: 1 / 30 }, videoDisplayFormat: 100 }),
+            getSelection: () => [],
+            videoTracks: Object.assign(
+              [
+                {
+                  isTargeted: () => vTargeted,
+                  clips: Object.assign([videoClip], { numItems: 1 }),
+                },
+              ],
+              { numItems: 1 },
+            ),
+            audioTracks: Object.assign(
+              [
+                {
+                  isTargeted: () => true,
+                  clips: Object.assign([audioClip], { numItems: 1 }),
+                },
+              ],
+              { numItems: 1 },
+            ),
+          },
+        },
+      },
+      qe: {
+        project: {
+          getVideoEffectList: () => ['Motion', 'Mask', 'Transform', 'LUMETRI SCOPE'],
+          getAudioEffectList: () => ['Volume', 'Compressor'],
+          getVideoTransitionList: () => [],
+          getAudioTransitionList: () => [],
+          getVideoEffectByName: (name: string) => (name === 'Transform' ? rotTemplate : null),
+          getAudioEffectByName: (name: string) =>
+            name === 'Compressor' ? compStereoTemplate : null,
+          getActiveSequence: () => ({
+            getVideoTrackAt: () => ({
+              numItems: 1,
+              getItemAt: () => qeVItem,
+            }),
+            getAudioTrackAt: () => ({
+              numItems: 1,
+              getItemAt: () => qeAItem,
+            }),
+          }),
+        },
+      },
+    };
+
+    vm.runInNewContext(jsxCode, sandbox);
+    const albert = (sandbox.$ as { albert: Record<string, (arg?: string) => string> }).albert;
+
+    // 1. Catalog excludes non-effects ('Motion', 'Mask', 'LUMETRI SCOPE', 'Volume')
+    const catalog = JSON.parse(albert.getInstalledEffects()).result;
+    expect(catalog.videoEffects).toEqual(['Transform']);
+    expect(catalog.audioEffects).toEqual(['Compressor']);
+
+    // 2. Without targeted video track, playhead fallback raises NO_TARGETED
+    const noTargetErr = JSON.parse(
+      albert.applyInstalledEffect(
+        JSON.stringify({
+          effectName: 'Transform',
+          effectKind: 'videoEffect',
+          usePlayheadFallback: true,
+        }),
+      ),
+    );
+    expect(noTargetErr.error).toContain('NO_TARGETED:');
+
+    // 3. Enable V1 targeted track -> targets clip under playhead cleanly + Blend Mode guard + adaptive curve + audio variant picking via payload file
+    vTargeted = true;
+    const tmpPayload = path.join(os.tmpdir(), `albert-test-payload-${Date.now()}.json`);
+    fs.writeFileSync(
+      tmpPayload,
+      JSON.stringify({
+        action: 'applyEffectStackPreset',
+        opts: {
+          usePlayheadFallback: true,
+          exactCurve: false,
+          components: [
+            {
+              displayName: 'Opacity',
+              matchName: 'AE.ADBE Opacity',
+              mediaType: 'video',
+              params: [
+                // paramIndex 0 points to 'Opacity', but name says 'Blend Mode' -> guard skips corrupting Opacity!
+                { paramIndex: 0, displayName: 'Blend Mode', kind: 'number', value: 19 },
+                { paramIndex: 1, displayName: 'Blend Mode', kind: 'number', value: 12 },
+              ],
+            },
+            {
+              displayName: 'Transform',
+              matchName: 'AE.ADBE Geometry2',
+              mediaType: 'video',
+              anchorType: 0,
+              params: [
+                {
+                  paramIndex: 0,
+                  displayName: 'Rotation',
+                  kind: 'number',
+                  isTimeVarying: true,
+                  value: 0,
+                  keyframes: [
+                    { offsetRatio: 0, relSeconds: 0, value: 0, interp: 5, outInfluence: 0.75 },
+                    { offsetRatio: 0.5, relSeconds: 5, value: 90, interp: 5, inInfluence: 0.75 },
+                  ],
+                },
+              ],
+            },
+            {
+              displayName: 'Compressor',
+              matchName: 'AE.ADBE Comp',
+              mediaType: 'audio',
+              channelCount: 1,
+              params: [{ paramIndex: 0, displayName: 'Ratio', kind: 'number', value: 2 }],
+            },
+            {
+              displayName: 'Compressor',
+              matchName: 'AE.ADBE Comp',
+              mediaType: 'audio',
+              channelCount: 2,
+              params: [{ paramIndex: 0, displayName: 'Ratio', kind: 'number', value: 4 }],
+            },
+            {
+              displayName: 'Compressor',
+              matchName: 'AE.ADBE Comp',
+              mediaType: 'audio',
+              channelCount: 6,
+              params: [{ paramIndex: 0, displayName: 'Ratio', kind: 'number', value: 8 }],
+            },
+          ],
+        },
+      }),
+      'utf8',
+    );
+
+    const payloadRes = JSON.parse(albert.applyEffectPayloadFile(JSON.stringify({ filePath: tmpPayload }))).result;
+    expect(fs.existsSync(tmpPayload)).toBe(false); // File deleted by host!
+    expect(payloadRes.appliedComponents).toBe(3); // Opacity + Transform + ONE matching stereo Compressor
+    expect(blendBogus.getValue()).toBe(100); // Guard prevented index-0 Opacity from being overwritten by Blend Mode!
+    expect(blendReal.getValue()).toBe(12);
+    // Adaptive curve: fewer sparse keys than full 150-frame bake while capturing curve
+    expect(rotProp.getKeys().length).toBeGreaterThan(2);
+    expect(rotProp.getKeys().length).toBeLessThan(80);
+    // Only stereo Compressor (Ratio = 4) applied onto stereo audio clip
+    expect(audioClip.components).toHaveLength(1);
+    expect(audioClip.components[0].properties[0].getValue()).toBe(4);
   });
 });

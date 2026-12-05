@@ -19,6 +19,7 @@ import {
   resetCurveSegmentAction,
 } from './curvesHost';
 import {
+  applyEffectPayloadFileAction,
   applyEffectStackPresetAction,
   applyInstalledEffectAction,
   applyMultipleInstalledEffectsAction,
@@ -26,14 +27,28 @@ import {
   dropBricksEffectAction,
   ensureTransformEffectAction,
   getClipEffectsStateAction,
+  getConciergeTargetStateAction,
   getInstalledEffectsAction,
   moveClipEffectKeyframeAction,
   removeClipEffectAction,
   removeClipEffectKeyframeAction,
   reorderClipEffectsAction,
+  resetClipEffectComponentAction,
   setClipEffectParamAction,
   setClipPlayheadRatioAction,
 } from './effectsHost';
+import {
+  getEtiquetteStateAction,
+  placeEtiquetteLeveledAction,
+  planEtiquetteTargetsAction,
+  renderEtiquetteTracksAction,
+} from './etiquetteHost';
+import {
+  getFolioPlayheadAction,
+  getFolioProjectStateAction,
+  goToFolioLocationAction,
+  listFolioSequencesAction,
+} from './folioHost';
 
 declare var $: any;
 declare var app: any;
@@ -90,7 +105,7 @@ function onProjectChanged(): void {
   }
 }
 
-var ALBERT_HOST_VERSION = '2026-12-04-v22';
+var ALBERT_HOST_VERSION = '2026-12-04-v24';
 
 function enableQeIfPresent(): void {
   try {
@@ -231,13 +246,46 @@ $.albert = {
   reorderClipEffects: wrapCall(function (opts) {
     return reorderClipEffectsAction(opts);
   }),
+  resetClipEffectComponent: wrapCall(function (opts) {
+    return resetClipEffectComponentAction(opts);
+  }),
   captureClipEffectsPreset: wrapCall(function (opts) {
     return captureClipEffectsPresetAction(opts);
   }),
   applyEffectStackPreset: wrapCall(function (opts) {
     return applyEffectStackPresetAction(opts);
   }),
+  applyEffectPayloadFile: wrapCall(function (opts) {
+    return applyEffectPayloadFileAction(opts);
+  }),
+  getConciergeTargetState: wrapCall(function () {
+    return getConciergeTargetStateAction();
+  }),
   dropBricksEffect: wrapCall(function (opts) {
     return dropBricksEffectAction(opts);
+  }),
+  getEtiquetteState: wrapCall(function () {
+    return getEtiquetteStateAction();
+  }),
+  planEtiquetteTargets: wrapCall(function (opts) {
+    return planEtiquetteTargetsAction(opts);
+  }),
+  renderEtiquetteTracks: wrapCall(function (opts) {
+    return renderEtiquetteTracksAction(opts);
+  }),
+  placeEtiquetteLeveled: wrapCall(function (opts) {
+    return placeEtiquetteLeveledAction(opts);
+  }),
+  getFolioProjectState: wrapCall(function () {
+    return getFolioProjectStateAction();
+  }),
+  getFolioPlayhead: wrapCall(function () {
+    return getFolioPlayheadAction();
+  }),
+  listFolioSequences: wrapCall(function () {
+    return listFolioSequencesAction();
+  }),
+  goToFolioLocation: wrapCall(function (opts) {
+    return goToFolioLocationAction(opts);
   }),
 };

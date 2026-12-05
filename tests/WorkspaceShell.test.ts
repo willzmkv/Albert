@@ -84,7 +84,7 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
       expect(ctrlCurvesHtml).toContain('effect-controls-panel');
       expect(ctrlCurvesHtml).toContain('class="curves-root');
       expect(ctrlCurvesHtml).toContain('Effect Controls');
-      expect(ctrlCurvesHtml).toContain('Salvar efeitos aplicados em 1 Stack');
+      expect(ctrlCurvesHtml).toContain('Salvar efeitos aplicados em 1 Plate');
       // Populated clip components exercise EffectComponentCard, drag reorder grip, parameters, and keyframe diamonds
       useAlbertStore.setState({
         clipEffectsState: {
@@ -159,11 +159,13 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
       expect(populatedCtrlHtml).toContain('ec-drag-grip');
       expect(populatedCtrlHtml).toContain('ec-param-row');
       expect(populatedCtrlHtml).toContain('ec-kf-diamond');
+      expect(populatedCtrlHtml).toContain('aria-label="Restaurar efeito Motion"');
+      expect(populatedCtrlHtml).toContain('aria-label="Apagar keyframes selecionados"');
       // TopBar tracks both focused active tab and open companion tab in workspace
       expect(ctrlCurvesHtml).toContain('tab-btn active');
       expect(ctrlCurvesHtml).toContain('tab-btn in-pane');
       expect(ctrlCurvesHtml).toContain('2×');
-      expect(ctrlCurvesHtml).toContain('aria-label="Abrir Command Bar"');
+      expect(ctrlCurvesHtml).toContain('aria-label="Abrir Concierge"');
       // Pure PointerEvents: no HTML5 draggable anywhere on empty Effect Controls + Curves shell
       expect(ctrlCurvesHtml).not.toContain('draggable="true"');
     } finally {
@@ -220,13 +222,31 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
       expect(zoomedHtml).toContain('class="curves-root');
 
       // 4. Command Bar dialog renders Linux-terminal prompt & split actions
-      useAlbertStore.setState({ commandBarOpen: true });
+      useAlbertStore.setState({ commandBarOpen: true, commandBarMode: 'cmd' });
       const cmdHtml = renderToStaticMarkup(React.createElement(App));
       expect(cmdHtml).toContain('aria-label="Comandos de Workspace"');
       expect(cmdHtml).toContain('albert ❯');
       expect(cmdHtml).toContain('split r curves');
       expect(cmdHtml).toContain('auto curves');
       expect(cmdHtml).toContain('aria-label="Rotacionar orientação do split"');
+
+      // 5. Etiquette + Folio preset & Concierge TopBar integration
+      const etqFolio = createWorkspacePreset('etiquette-folio');
+      useAlbertStore.getState().setWorkspace(etqFolio);
+      useAlbertStore.setState({ commandBarOpen: false });
+      const efHtml = renderToStaticMarkup(React.createElement(App));
+      expect(efHtml).toContain('class="etq-panel"');
+      expect(efHtml).toContain('class="folio-panel"');
+      expect(efHtml).toContain('aria-label="Abrir Concierge"');
+      expect(efHtml).toContain('Etiquette');
+      expect(efHtml).toContain('Folio');
+
+      // 6. Concierge Spotlight mode renders unified filter pills & target footer
+      useAlbertStore.getState().openConcierge('concierge');
+      const conciergeHtml = renderToStaticMarkup(React.createElement(App));
+      expect(conciergeHtml).toContain('concierge-modal');
+      expect(conciergeHtml).toContain('Presets &amp; Plates');
+      expect(conciergeHtml).toContain('&gt; Comandos');
     } finally {
       useAlbertStore.setState({
         workspace: prevWs,
@@ -264,6 +284,12 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
     expect(css).toContain('.tab-label {');
     expect(css).toContain('@media (max-width: 470px)');
     expect(css).toContain('.ec-external-drop-overlay');
+    expect(css).toContain('.concierge-modal');
+    expect(css).toContain('.etq-panel');
+    expect(css).toContain('container-name: etq-pane;');
+    expect(css).toContain('.folio-panel');
+    expect(css).toContain('container-name: folio-pane;');
+    expect(css).toContain('white-space: pre-wrap;');
     const media300Idx = css.indexOf('@media (max-width: 300px)');
     expect(media300Idx).toBeGreaterThan(-1);
     expect(css.slice(media300Idx)).toContain('.ec-param-row');

@@ -3585,4 +3585,242 @@ describe('useAlbertStore Etapa 3 Transform, Curve Meta, Presets & Preview', () =
       vi.useRealTimers();
     }
   });
+
+  it('batch-removes Effect Controls & Curves keyframes and resets animated Motion / Effect parameters to original values', async () => {
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(true);
+    const removeKfSpy = vi.spyOn(cepBridge.hostApi, 'removeClipEffectKeyframe').mockResolvedValue({
+      ok: true,
+      removedCount: 2,
+      remainingKeys: 0,
+    });
+    const setParamSpy = vi.spyOn(cepBridge.hostApi, 'setClipEffectParam').mockResolvedValue({ ok: true });
+    const resetCompSpy = vi.spyOn(cepBridge.hostApi, 'resetClipEffectComponent').mockResolvedValue({
+      ok: true,
+      resetCount: 2,
+    });
+    const getEffectsSpy = vi.spyOn(cepBridge.hostApi, 'getClipEffectsState').mockResolvedValue({
+      hasSequence: true,
+      clipNodeId: 'clip-fix-1',
+      clipName: 'Shot.mp4',
+      trackLabel: 'V1',
+      mediaType: 'video',
+      durationSeconds: 3,
+      fps: 30,
+      playheadRatio: 0.25,
+      components: [],
+    });
+    const animSpy = vi.spyOn(cepBridge.hostApi, 'getAnimatedProperties').mockResolvedValue({
+      hasSequence: true,
+      clipNodeId: 'clip-fix-1',
+      clipName: 'Shot.mp4',
+      fps: 30,
+      ticksPerFrame: Math.round(TICKS_PER_SECOND / 30),
+      properties: [],
+    });
+
+    try {
+      const sampleState: ClipEffectsSelectionState = {
+        hasSequence: true,
+        clipNodeId: 'clip-fix-1',
+        clipName: 'Shot.mp4',
+        trackLabel: 'V1',
+        mediaType: 'video',
+        durationSeconds: 3,
+        fps: 30,
+        playheadRatio: 0.25,
+        components: [
+          {
+            componentIndex: 0,
+            displayName: 'Motion',
+            matchName: 'AE.ADBE Motion',
+            mediaType: 'video',
+            isIntrinsic: true,
+            properties: [
+              {
+                paramIndex: 0,
+                displayName: 'Position',
+                kind: 'point2d',
+                value: [0.75, 0.2],
+                isTimeVarying: true,
+                keyCount: 2,
+                keyframes: [
+                  { ticks: '0', offsetRatio: 0, relSeconds: 0, value: [0.5, 0.5], interp: 0 },
+                  { ticks: '254016000000', offsetRatio: 0.33, relSeconds: 1, value: [0.75, 0.2], interp: 0 },
+                ],
+              },
+              {
+                paramIndex: 1,
+                displayName: 'Scale',
+                kind: 'number',
+                value: 145,
+                isTimeVarying: false,
+                keyCount: 0,
+              },
+            ],
+          },
+          {
+            componentIndex: 1,
+            displayName: 'Transform',
+            matchName: 'AE.ADBE Geometry2',
+            mediaType: 'video',
+            isIntrinsic: false,
+            properties: [
+              { paramIndex: 2, displayName: 'Uniform Scale', kind: 'boolean', value: false, isTimeVarying: false, keyCount: 0 },
+              {
+                paramIndex: 3,
+                displayName: 'Scale Height',
+                kind: 'number',
+                value: 160,
+                isTimeVarying: true,
+                keyCount: 2,
+                keyframes: [
+                  { ticks: '0', offsetRatio: 0, relSeconds: 0, value: 100, interp: 0 },
+                  { ticks: '254016000000', offsetRatio: 0.33, relSeconds: 1, value: 160, interp: 0 },
+                ],
+              },
+              { paramIndex: 4, displayName: 'Scale Width', kind: 'number', value: 80, isTimeVarying: false, keyCount: 0 },
+            ],
+          },
+        ],
+      };
+
+      useAlbertStore.setState({
+        clipEffectsState: sampleState,
+        selectedTransformByClip: { 'clip-fix-1': 1 },
+        errorMessage: null,
+      });
+
+      // 1. Batch keyframe deletion sends ONE ticksList call per (componentIndex, paramIndex)
+      await useAlbertStore.getState().removeClipEffectKeyframes([
+        { clipNodeId: 'clip-fix-1', componentIndex: 0, paramIndex: 0, ticks: '0' },
+        { clipNodeId: 'clip-fix-1', componentIndex: 0, paramIndex: 0, ticks: '254016000000' },
+      ]);
+      expect(removeKfSpy).toHaveBeenCalledWith({
+        clipNodeId: 'clip-fix-1',
+        componentIndex: 0,
+        paramIndex: 0,
+        ticksList: ['0', '254016000000'],
+      });
+
+      // 2. Single-param reset on animated Motion Position clears keyframes AND restores [0.5, 0.5]
+      useAlbertStore.setState({ clipEffectsState: sampleState });
+      await useAlbertStore.getState().resetClipEffectParam({
+        clipNodeId: 'clip-fix-1',
+        componentIndex: 0,
+        paramIndex: 0,
+      });
+      expect(setParamSpy).toHaveBeenCalledWith({
+        clipNodeId: 'clip-fix-1',
+        componentIndex: 0,
+        paramIndex: 0,
+        kind: 'point2d',
+        setTimeVarying: false,
+        value: [0.5, 0.5],
+      });
+
+      // 3. Component reset on Motion passes clean Motion defaults atomically
+      useAlbertStore.setState({ clipEffectsState: sampleState });
+      await useAlbertStore.getState().resetClipEffectComponent({
+        clipNodeId: 'clip-fix-1',
+        componentIndex: 0,
+      });
+      expect(resetCompSpy).toHaveBeenCalledWith({
+        clipNodeId: 'clip-fix-1',
+        componentIndex: 0,
+        params: [
+          { paramIndex: 0, kind: 'point2d', value: [0.5, 0.5] },
+          { paramIndex: 1, kind: 'number', value: 100 },
+        ],
+      });
+
+      // 4. Curves row reset on animated Scale (while Uniform Scale is false) resets Scale Width -> Uniform Scale -> Scale Height
+      useAlbertStore.setState({ clipEffectsState: sampleState });
+      setParamSpy.mockClear();
+      await useAlbertStore.getState().setCurvesTransformParam({
+        clipNodeId: 'clip-fix-1',
+        controlId: 'scale',
+        setTimeVarying: false,
+        value: 100,
+      });
+      const callParams = setParamSpy.mock.calls.map((c) => c[0]);
+      expect(callParams[0]).toMatchObject({ paramIndex: 4, value: 100 });
+      expect(callParams[1]).toMatchObject({ paramIndex: 2, value: true });
+      expect(callParams[2]).toMatchObject({ paramIndex: 3, setTimeVarying: false, value: 100 });
+    } finally {
+      useAlbertStore.setState({ clipEffectsState: null, selectedTransformByClip: {}, errorMessage: null });
+      cepSpy.mockRestore();
+      removeKfSpy.mockRestore();
+      setParamSpy.mockRestore();
+      resetCompSpy.mockRestore();
+      getEffectsSpy.mockRestore();
+      animSpy.mockRestore();
+    }
+  });
+
+  it('saves Plates with Plates folder default and manages Folio notebook notes, trash undo, and Etiquette prefs', async () => {
+    const os = await import('node:os');
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'albert-store-efp-'));
+
+    try {
+      // 1. Catalog preset defaults to Plates folderPath
+      const savedPlate = await useAlbertStore
+        .getState()
+        .saveCatalogEffectsPreset('Glow Plate', [{ name: 'S_Glow', kind: 'videoEffect' }]);
+      expect(savedPlate).toBe(true);
+      const latestPlate = useAlbertStore
+        .getState()
+        .albertEffectPresets.find((p) => p.name === 'Glow Plate');
+      expect(latestPlate?.folderPath).toBe('Plates');
+
+      // 2. Folio store integration: set project dir via folioProjectState -> create, save, toggle task, trash & undo
+      const prprojPath = path.join(tmpDir, 'Film', 'Cut.prproj');
+      fs.mkdirSync(path.dirname(prprojPath), { recursive: true });
+      useAlbertStore.setState({
+        folioScope: 'project',
+        folioProjectState: {
+          hasProject: true,
+          projectPath: prprojPath,
+          projectName: 'Cut',
+          activeSequence: { id: 's1', name: 'Main Cut' },
+        },
+      });
+      await useAlbertStore.getState().refreshFolioWorkspace({ preserveActive: false });
+      expect(useAlbertStore.getState().folioUnsavedProject).toBe(false);
+      expect(useAlbertStore.getState().folioNotebookDir).toBe(
+        path.join(tmpDir, 'Film', 'Folio', 'Cut'),
+      );
+
+      const createdNote = useAlbertStore.getState().createFolioNote('Checklist Audio');
+      expect(createdNote).toBeTruthy();
+      useAlbertStore.getState().saveFolioActiveNote('# Checklist Audio\n- [ ] Etiquette nas falas\n');
+      expect(useAlbertStore.getState().folioActiveNote?.todoOpenCount).toBe(1);
+
+      useAlbertStore.getState().toggleFolioTask(createdNote!.file, 1, true);
+      expect(useAlbertStore.getState().folioActiveNote?.todoDoneCount).toBe(1);
+
+      useAlbertStore.getState().trashFolioNote(createdNote!.file);
+      expect(useAlbertStore.getState().folioNotes).toHaveLength(0);
+      expect(useAlbertStore.getState().folioTrashToast?.originalFile).toBe(createdNote!.file);
+
+      useAlbertStore.getState().undoFolioTrash();
+      expect(useAlbertStore.getState().folioNotes).toHaveLength(1);
+
+      // 3. Etiquette prefs update cleanly in-memory/config
+      useAlbertStore.getState().updateEtiquettePrefs({ targetDb: -16, mode: 'replace' });
+      expect(useAlbertStore.getState().etiquettePrefs.targetDb).toBe(-16);
+      expect(useAlbertStore.getState().etiquettePrefs.mode).toBe('replace');
+    } finally {
+      useAlbertStore.setState({
+        albertEffectPresets: [],
+        folioNotebookDir: null,
+        folioNotes: [],
+        folioActiveNote: null,
+        folioTrashToast: null,
+        folioProjectState: null,
+      });
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

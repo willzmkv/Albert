@@ -753,7 +753,8 @@ describe('CurvesPanel renderToStaticMarkup states', () => {
       expect(smoothifyHtml).not.toContain('keyframes 31 → 32');
       expect(smoothifyHtml).toContain('Aplicar em:');
       expect(smoothifyHtml).toContain('Effect Controls');
-      expect(smoothifyHtml).toContain('Curvas · Smoothify');
+      expect(smoothifyHtml).toContain('>Curves<');
+      expect(smoothifyHtml).not.toContain('Smoothify');
       expect(smoothifyHtml).toContain('aria-label="Inverter posição dos painéis"');
       expect(smoothifyHtml).toContain('aria-label="Empilhar painéis verticalmente"');
       expect(smoothifyHtml).toContain('class="curves-inspector-splitter"');

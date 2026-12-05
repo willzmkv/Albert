@@ -141,6 +141,24 @@ export const BUILTIN_WORKSPACE_COMMANDS: readonly CommandPaletteSuggestion[] = [
     hint: '1 painel',
   },
   {
+    id: 'cmd-split-etiquette',
+    label: 'Abrir Etiquette à direita (Nivelador WAV)',
+    commandText: 'split r etiquette',
+    hint: 'áudio',
+  },
+  {
+    id: 'cmd-split-folio',
+    label: 'Abrir Folio à direita (Notas & Timecodes)',
+    commandText: 'split r folio',
+    hint: 'notas',
+  },
+  {
+    id: 'cmd-preset-etq-folio',
+    label: 'Layout: Etiquette + Folio',
+    commandText: 'preset etiquette+folio',
+    hint: '2 painéis',
+  },
+  {
     id: 'cmd-unstack',
     label: 'Desacoplar aba ativa para Split',
     commandText: 'unstack',
@@ -193,6 +211,21 @@ function parseModuleToken(raw?: string): {
     mod = 'curves';
   } else if (modPart === 'effects' || modPart === 'fx' || modPart === 'effect' || modPart === 'efeitos') {
     mod = 'effects';
+  } else if (
+    modPart === 'etiquette' ||
+    modPart === 'etq' ||
+    modPart === 'leveler' ||
+    modPart === 'nivelador' ||
+    modPart === 'audio'
+  ) {
+    mod = 'etiquette';
+  } else if (
+    modPart === 'folio' ||
+    modPart === 'notes' ||
+    modPart === 'notas' ||
+    modPart === 'md'
+  ) {
+    mod = 'folio';
   }
   if (!mod) return null;
 
@@ -215,7 +248,7 @@ function parsePresetToken(raw: string): WorkspacePresetId | null {
     normalized === 'controls-curves' ||
     normalized === 'ec+curves' ||
     normalized === 'effectcontrols+curves' ||
-    normalized === 'smoothify'
+    normalized === 'curves'
   ) {
     return 'controls-curves';
   }
@@ -237,6 +270,9 @@ function parsePresetToken(raw: string): WorkspacePresetId | null {
   }
   if (normalized === 'edit+curves' || normalized === 'edit-curves' || normalized === 'mogrt') {
     return 'edit-curves';
+  }
+  if (normalized === 'etiquette+folio' || normalized === 'etiquette-folio' || normalized === 'folio') {
+    return 'etiquette-folio';
   }
   if (normalized === 'studio' || normalized === '3' || normalized === 'completo') {
     return 'studio';

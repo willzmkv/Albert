@@ -31,6 +31,7 @@ import {
   type TransformControlId,
 } from '../../shared/curvesTransform';
 import { resolveTargetTransformComponent, useAlbertStore } from '../state/useAlbertStore';
+import { isKeyboardEditableTarget } from './effectControlsHelpers';
 import {
   buildMiniCurveSvgPath,
   buildNormalizedPositionFromAxisEdit,
@@ -697,6 +698,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
   const resetCurvesTransformEffect = useAlbertStore((s) => s.resetCurvesTransformEffect);
   const moveCurvesTransformKeyframe = useAlbertStore((s) => s.moveCurvesTransformKeyframe);
   const removeCurvesTransformKeyframe = useAlbertStore((s) => s.removeCurvesTransformKeyframe);
+  const removeCurvesTransformKeyframes = useAlbertStore((s) => s.removeCurvesTransformKeyframes);
   const applyCurveToTransformTargets = useAlbertStore((s) => s.applyCurveToTransformTargets);
   const clearAppliedCurvesToEndpoints = useAlbertStore((s) => s.clearAppliedCurvesToEndpoints);
   const saveCustomCurvePreset = useAlbertStore((s) => s.saveCustomCurvePreset);
@@ -1750,6 +1752,31 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
         }).finally(() => {
           setKfDragPreview(null);
         });
+      } else if (ev.shiftKey || ev.ctrlKey || ev.metaKey) {
+        setKfDragPreview(null);
+        setMarqueeAnchorTicksByControl((prev) => {
+          const next: Partial<Record<TransformControlId, string[]>> = { ...prev };
+          if (
+            Object.keys(next).length === 0 &&
+            selectedAnchorTicks &&
+            activeRow.anchors.some((a) => a.ticks === selectedAnchorTicks)
+          ) {
+            next[activeRow.spec.id] = [selectedAnchorTicks];
+          }
+          const curList = next[row.spec.id] ?? [];
+          if (curList.includes(oldTicks)) {
+            const filtered = curList.filter((t) => t !== oldTicks);
+            if (filtered.length > 0) next[row.spec.id] = filtered;
+            else delete next[row.spec.id];
+          } else {
+            next[row.spec.id] = [...curList, oldTicks];
+          }
+          return next;
+        });
+        if (clipNodeId) {
+          setSelectedControlByClip((prev) => ({ ...prev, [clipNodeId]: row.spec.id }));
+        }
+        setSelectedAnchorTicks(oldTicks);
       } else {
         setKfDragPreview(null);
         setMarqueeAnchorTicksByControl({});
@@ -1759,6 +1786,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
         setSelectedAnchorTicks(oldTicks);
         void scrubClipPlayhead(anchor.clampedRatio);
       }
+      rootRef.current?.focus({ preventScroll: true });
     };
 
     cleanupTimelineDragRef.current = cleanup;
@@ -1881,6 +1909,102 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
     const idx = activeRow.anchors.findIndex((a) => a.ticks === selectedAnchorTicks);
     return idx >= 0 ? { anchor: activeRow.anchors[idx], index: idx } : null;
   }, [activeRow, selectedAnchorTicks]);
+
+  const selectedKeyframeDeleteTargets = useMemo(() => {
+    if (!hasVideoClip) return [];
+    const marqueeTargets: Array<{
+      clipNodeId?: string;
+      componentIndex: number;
+      paramIndex: number;
+      ticks: string;
+    }> = [];
+    for (const row of controlRows) {
+      const list = marqueeAnchorTicksByControl[row.spec.id];
+      if (!list || list.length === 0 || row.componentIndex === null) continue;
+      for (const ticks of list) {
+        if (row.anchors.some((a) => a.ticks === ticks)) {
+          marqueeTargets.push({
+            clipNodeId: clipNodeId ?? undefined,
+            componentIndex: row.componentIndex,
+            paramIndex: row.spec.paramIndex,
+            ticks,
+          });
+        }
+      }
+    }
+    if (marqueeTargets.length > 0) return marqueeTargets;
+    if (selectedAnchorMatch && activeRow.componentIndex !== null) {
+      return [
+        {
+          clipNodeId: clipNodeId ?? undefined,
+          componentIndex: activeRow.componentIndex,
+          paramIndex: activeRow.spec.paramIndex,
+          ticks: selectedAnchorMatch.anchor.ticks,
+        },
+      ];
+    }
+    if (activeRow.keyAtPlayhead && activeRow.componentIndex !== null) {
+      return [
+        {
+          clipNodeId: clipNodeId ?? undefined,
+          componentIndex: activeRow.componentIndex,
+          paramIndex: activeRow.spec.paramIndex,
+          ticks: activeRow.keyAtPlayhead.ticks,
+        },
+      ];
+    }
+    return [];
+  }, [
+    hasVideoClip,
+    controlRows,
+    marqueeAnchorTicksByControl,
+    clipNodeId,
+    selectedAnchorMatch,
+    activeRow,
+  ]);
+
+  const canDeleteSelectedKeyframes = Boolean(
+    hasVideoClip && selectedKeyframeDeleteTargets.length > 0 && !applying && !applyingEffects,
+  );
+
+  const handleDeleteSelectedKeyframes = async () => {
+    if (!canDeleteSelectedKeyframes || selectedKeyframeDeleteTargets.length === 0) return;
+    const targets = selectedKeyframeDeleteTargets;
+    setSelectedAnchorTicks(null);
+    setMarqueeAnchorTicksByControl({});
+    await removeCurvesTransformKeyframes(targets);
+  };
+
+  const handleCurvesRootKeyDown = (e: KeyboardEvent | React.KeyboardEvent) => {
+    if (isKeyboardEditableTarget(e.target)) return;
+    if (e.key === 'Delete' || e.key === 'Backspace') {
+      if (canDeleteSelectedKeyframes && selectedKeyframeDeleteTargets.length > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        void handleDeleteSelectedKeyframes();
+      }
+      return;
+    }
+    if (e.key === 'Escape') {
+      if (selectedAnchorTicks || Object.keys(marqueeAnchorTicksByControl).length > 0) {
+        setSelectedAnchorTicks(null);
+        setMarqueeAnchorTicksByControl({});
+      }
+    }
+  };
+
+  useEffect(() => {
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Delete' && e.key !== 'Backspace' && e.key !== 'Escape') return;
+      const rootEl = rootRef.current;
+      if (!rootEl) return;
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      if (!activeEl || !rootEl.contains(activeEl)) return;
+      handleCurvesRootKeyDown(e);
+    };
+    window.addEventListener('keydown', onWindowKeyDown);
+    return () => window.removeEventListener('keydown', onWindowKeyDown);
+  });
 
   const eraseTargetRows = useMemo(
     () =>
@@ -2236,6 +2360,23 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
 
                     <button
                       type="button"
+                      className="curves-kf-delete-btn"
+                      disabled={!canDeleteSelectedKeyframes}
+                      title={
+                        canDeleteSelectedKeyframes
+                          ? selectedKeyframeDeleteTargets.length > 1
+                            ? `Apagar ${selectedKeyframeDeleteTargets.length} keyframes selecionados (Delete)`
+                            : 'Apagar keyframe selecionado ou no playhead (Delete)'
+                          : 'Selecione um keyframe para apagar (Delete)'
+                      }
+                      aria-label="Apagar keyframes selecionados"
+                      onClick={() => void handleDeleteSelectedKeyframes()}
+                    >
+                      <Trash2 size={10} />
+                    </button>
+
+                    <button
+                      type="button"
                       className="curves-global-reset-btn"
                       disabled={!canResetAllTransform}
                       title={
@@ -2532,21 +2673,39 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                           <button
                             type="button"
                             className="curves-row-reset-btn"
-                            title={`Resetar ${row.spec.label} para padrão`}
+                            title={
+                              row.isTimeVarying || row.anchors.length > 0
+                                ? `Resetar ${row.spec.label} para padrão e remover keyframes`
+                                : `Resetar ${row.spec.label} para padrão`
+                            }
                             aria-label={`Resetar ${row.spec.label}`}
                             onClick={(e) => {
                               e.stopPropagation();
                               selectControlRow(row.spec.id);
+                              setSelectedAnchorTicks(null);
+                              setMarqueeAnchorTicksByControl((prev) => {
+                                if (!(row.spec.id in prev)) return prev;
+                                const next = { ...prev };
+                                delete next[row.spec.id];
+                                return next;
+                              });
                               setRowResetTokens((prev) => ({
                                 ...prev,
                                 [row.spec.id]: (prev[row.spec.id] ?? 0) + 1,
                               }));
-                              if (!activeTransform && valuesMatch(row.value, row.spec.defaultValue)) {
+                              if (
+                                !activeTransform &&
+                                !row.isTimeVarying &&
+                                row.anchors.length === 0 &&
+                                valuesMatch(row.value, row.spec.defaultValue)
+                              ) {
                                 return;
                               }
+                              const hadAnims = row.isTimeVarying || row.anchors.length > 0;
                               void setCurvesTransformParam({
                                 clipNodeId: clipNodeId ?? undefined,
                                 controlId: row.spec.id,
+                                ...(hadAnims ? { setTimeVarying: false } : {}),
                                 value: row.spec.defaultValue,
                               });
                             }}
@@ -2803,7 +2962,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                   {...blockHtml5DragProps}
                 >
                   <GripVertical size={11} className="curves-pane-grip-icon" />
-                  <span className="curves-pane-header-title">Curvas · Smoothify</span>
+                  <span className="curves-pane-header-title">Curves</span>
                 </div>
                 <div className="curves-pane-header-actions">
                   {selectedTargetEntries.length > 0 && (
@@ -3212,7 +3371,14 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
   return (
     <div
       ref={rootRef}
+      tabIndex={-1}
       className={rootClassName}
+      onKeyDown={(e) => handleCurvesRootKeyDown(e)}
+      onPointerDown={(e) => {
+        if (!isKeyboardEditableTarget(e.target)) {
+          rootRef.current?.focus({ preventScroll: true });
+        }
+      }}
       {...blockHtml5DragProps}
     >
       {/* 1. Header Strip */}

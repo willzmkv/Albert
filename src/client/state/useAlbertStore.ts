@@ -25,7 +25,24 @@ import type {
   RgbaColor01,
   SavedCurvePreset,
   TransitionPlacement,
+  ConciergeUsageMap,
+  EtiquetteDspOptions,
+  EtiquetteHostState,
+  EtiquettePrefs,
+  EtiquetteRunSummary,
+  EtiquetteScope,
+  FolioNoteDocument,
+  FolioNoteSummary,
+  FolioPlayheadInfo,
+  FolioProjectState,
+  FolioScope,
+  FolioSequenceInfo,
 } from '../../shared/types';
+import { PLATES_FOLDER_NAME } from '../../shared/types';
+import {
+  DEFAULT_CONCIERGE_COMMAND_SHORTCUT,
+  DEFAULT_CONCIERGE_SHORTCUT,
+} from '../../shared/shortcuts';
 import {
   bakeCurveSegment,
   bakePropertySegments,
@@ -56,10 +73,32 @@ import {
   ensureHostInitialized,
   hostApi,
   isRunningInCep,
+  openDirectoryInExplorer,
   pickFolderDialog,
+  pickLocalFilesDialog,
   pickPrfpsetFileDialog,
   subscribeHostEvent,
 } from '../cepBridge';
+import {
+  EtiquetteCancelledError,
+  resolveEtiquetteOutputDir,
+  runEtiquettePipeline,
+  type EtiquetteCancelToken,
+  type EtiquetteProgressEvent,
+} from '../../node/etiquetteRunner';
+import {
+  createFolioNote as createFolioNoteFile,
+  importFolioImageFromUrlOrData,
+  importFolioMarkdownFiles,
+  listFolioNotes,
+  readFolioNote as readFolioNoteFile,
+  renameFolioNote as renameFolioNoteFile,
+  resolveFolioNotebookDir,
+  restoreFolioNote as restoreFolioNoteFile,
+  saveFolioNote as saveFolioNoteFile,
+  toggleFolioTaskInFile,
+  trashFolioNote as trashFolioNoteFile,
+} from '../../node/folioStore';
 import { buildEnrichedPropertyTree, patchPropertyTreeValue } from './selectionEnricher';
 import {
   activateTab,
@@ -88,6 +127,10 @@ import {
   type WorkspacePresetId,
 } from '../workspace/workspaceTree';
 import type { WorkspaceCommand } from '../workspace/workspaceCommands';
+import {
+  buildComponentResetParams,
+  inferEffectParamResetSpec,
+} from '../components/effectControlsHelpers';
 
 export type ActiveTab = WorkspaceModuleId;
 
@@ -322,6 +365,14 @@ interface AlbertStoreState {
     paramIndex: number;
     ticks: string;
   }) => Promise<void>;
+  removeCurvesTransformKeyframes: (
+    targets: Array<{
+      clipNodeId?: string;
+      componentIndex: number;
+      paramIndex: number;
+      ticks: string;
+    }>,
+  ) => Promise<void>;
   applyCurveToTransformSegment: (opts: {
     clipNodeId?: string;
     controlId?: TransformControlId;
@@ -385,6 +436,15 @@ interface AlbertStoreState {
     newValue?: unknown;
   }) => Promise<void>;
   applyInstalledEffect: (effectName: string, effectKind: InstalledEffectCategory) => Promise<void>;
+  applyConciergeCatalogEffect: (
+    effectName: string,
+    effectKind: InstalledEffectCategory,
+    itemId: string,
+  ) => Promise<void>;
+  applyConciergePreset: (preset: EffectStackPreset, itemId: string) => Promise<void>;
+  recordConciergeUse: (itemId: string) => void;
+  openConcierge: (mode?: 'concierge' | 'cmd') => void;
+  refreshConciergeTargetState: () => Promise<void>;
   applySelectedCatalogEffects: (
     entries: Array<{ name: string; kind: InstalledEffectCategory }>,
   ) => Promise<void>;
@@ -426,6 +486,29 @@ interface AlbertStoreState {
     setTimeVarying?: boolean;
     toggleKeyframeAtPlayhead?: boolean;
   }) => Promise<void>;
+  removeClipEffectKeyframe: (opts: {
+    clipNodeId?: string;
+    componentIndex: number;
+    paramIndex: number;
+    ticks: string;
+  }) => Promise<void>;
+  removeClipEffectKeyframes: (
+    items: Array<{
+      clipNodeId?: string;
+      componentIndex: number;
+      paramIndex: number;
+      ticks: string;
+    }>,
+  ) => Promise<void>;
+  resetClipEffectParam: (opts: {
+    clipNodeId?: string;
+    componentIndex: number;
+    paramIndex: number;
+  }) => Promise<void>;
+  resetClipEffectComponent: (opts: {
+    clipNodeId?: string;
+    componentIndex: number;
+  }) => Promise<void>;
   saveMultiEffectPreset: (name: string, componentIndices: number[], folderPath?: string) => Promise<boolean>;
   saveCatalogEffectsPreset: (
     name: string,
@@ -439,6 +522,68 @@ interface AlbertStoreState {
 
   clearEffectsError: () => void;
   clearError: () => void;
+
+  commandBarMode: 'concierge' | 'cmd';
+  conciergeUsage: ConciergeUsageMap;
+  conciergeTargetState: {
+    hasSequence: boolean;
+    selectedCount: number;
+    playheadCount: number;
+    hasTargetedTrack: boolean;
+    mode: 'selection' | 'playhead' | 'none';
+  } | null;
+
+  etiquetteState: EtiquetteHostState | null;
+  etiquettePrefs: EtiquettePrefs;
+  etiquetteRunning: boolean;
+  etiquetteProgress: EtiquetteProgressEvent | null;
+  etiquetteSummary: EtiquetteRunSummary | null;
+  etiquetteError: string | null;
+
+  folioScope: FolioScope;
+  folioProjectState: FolioProjectState | null;
+  folioUnsavedProject: boolean;
+  folioNotebookDir: string | null;
+  folioNotes: FolioNoteSummary[];
+  folioActiveNote: FolioNoteDocument | null;
+  folioSequences: FolioSequenceInfo[];
+  folioTrashToast: { trashedName: string; originalFile: string; dir: string; title: string } | null;
+  folioStatus: string | null;
+  folioError: string | null;
+
+  refreshEtiquetteState: () => Promise<void>;
+  updateEtiquettePrefs: (patch: Partial<EtiquettePrefs>) => void;
+  runEtiquetteLeveling: (
+    trackIndices?: number[],
+    advancedOpts?: Partial<EtiquetteDspOptions>,
+  ) => Promise<void>;
+  cancelEtiquetteLeveling: () => void;
+  openEtiquetteOutputFolder: (dir?: string) => void;
+
+  refreshFolioWorkspace: (opts?: { scope?: FolioScope; preserveActive?: boolean }) => Promise<void>;
+  setFolioScope: (scope: FolioScope) => Promise<void>;
+  selectFolioNote: (file: string) => void;
+  createFolioNote: (title?: string) => FolioNoteDocument | null;
+  saveFolioActiveNote: (
+    markdown: string,
+    opts?: { overwriteExternal?: boolean },
+  ) => { conflictBackupFile?: string } | null;
+  renameFolioNote: (oldFile: string, newTitle: string) => void;
+  trashFolioNote: (file: string) => void;
+  undoFolioTrash: () => void;
+  dismissFolioTrashToast: () => void;
+  toggleFolioTask: (file: string, line: number, checked: boolean) => void;
+  importFolioNotesFromDialog: () => Promise<void>;
+  importFolioImageFromDialog: () => Promise<string | null>;
+  importFolioImageFromUrlOrFile: (src: string, slug?: string) => Promise<string | null>;
+  openFolioFolderInExplorer: () => void;
+  listFolioSequences: () => Promise<FolioSequenceInfo[]>;
+  getFolioPlayheadForChip: () => Promise<FolioPlayheadInfo | null>;
+  jumpToFolioChip: (chip: {
+    sequenceID?: string;
+    name?: string;
+    ticks?: string;
+  }) => Promise<boolean>;
 
   setCommandBarOpen: (open: boolean) => void;
   setWorkspace: (
@@ -472,6 +617,245 @@ const inFlightEnsureTransformByClip = new Map<string, Promise<number | null>>();
 const inFlightUniformScaleFixByComp = new Map<string, Promise<void>>();
 const clipEffectsSyncSubscribers = new Set<symbol>();
 let clipEffectsSyncTimer: ReturnType<typeof setInterval> | null = null;
+const initialEffectBaselinesByClip = new Map<string, Map<string, ClipEffectComponentInfo>>();
+
+function recordInitialBaselines(state: ClipEffectsSelectionState | null | undefined): void {
+  if (!state || !state.clipNodeId || state.components.length === 0) return;
+  let clipMap = initialEffectBaselinesByClip.get(state.clipNodeId);
+  if (!clipMap) {
+    if (initialEffectBaselinesByClip.size >= 80) {
+      const oldestKey = initialEffectBaselinesByClip.keys().next().value;
+      if (oldestKey !== undefined) initialEffectBaselinesByClip.delete(oldestKey);
+    }
+    clipMap = new Map<string, ClipEffectComponentInfo>();
+    initialEffectBaselinesByClip.set(state.clipNodeId, clipMap);
+  }
+  for (const comp of state.components) {
+    const compKey = `${comp.componentIndex}:${comp.matchName || comp.displayName}`;
+    if (!clipMap.has(compKey)) {
+      clipMap.set(compKey, {
+        ...comp,
+        properties: comp.properties.map((p) => ({
+          ...p,
+          value: Array.isArray(p.value) ? [...p.value] : p.value,
+          ...(p.colorValue ? { colorValue: [...p.colorValue] as [number, number, number, number] } : {}),
+        })),
+      });
+    }
+  }
+}
+
+function getRecordedBaselineComp(
+  clipNodeId: string | null | undefined,
+  comp: ClipEffectComponentInfo,
+): ClipEffectComponentInfo | undefined {
+  if (!clipNodeId) return undefined;
+  const clipMap = initialEffectBaselinesByClip.get(clipNodeId);
+  if (!clipMap) return undefined;
+  return clipMap.get(`${comp.componentIndex}:${comp.matchName || comp.displayName}`);
+}
+
+function clearPendingEffectsChannelRefresh(
+  componentIndex: number,
+  paramIndex?: number,
+): void {
+  for (const [key, ch] of coalescedChannels.entries()) {
+    if (!key.startsWith('fx:')) continue;
+    const parts = key.split(':');
+    const cIdx = Number(parts[2]);
+    const pIdx = Number(parts[3]);
+    if (cIdx !== componentIndex) continue;
+    if (paramIndex !== undefined && pIdx !== paramIndex) continue;
+    if (ch.refreshTimer) {
+      clearTimeout(ch.refreshTimer);
+      ch.refreshTimer = null;
+    }
+  }
+}
+
+async function deleteKeyframesBatch(
+  set: (partial: Partial<AlbertStoreState> | ((s: AlbertStoreState) => Partial<AlbertStoreState>)) => void,
+  get: () => AlbertStoreState,
+  items: Array<{
+    clipNodeId?: string;
+    componentIndex: number;
+    paramIndex: number;
+    ticks: string;
+  }>,
+  options?: { pruneCurveMeta?: boolean; statusReadout?: boolean },
+): Promise<number> {
+  if (items.length === 0) return 0;
+  const fallbackClipId =
+    items[0].clipNodeId ??
+    get().clipEffectsState?.clipNodeId ??
+    get().animatedPropsState?.clipNodeId ??
+    null;
+
+  const grouped = new Map<
+    string,
+    { clipNodeId: string | null; componentIndex: number; paramIndex: number; ticksList: string[] }
+  >();
+  for (const item of items) {
+    const resolvedClip = item.clipNodeId ?? fallbackClipId;
+    const ticks = String(item.ticks ?? '').trim();
+    if (!ticks) continue;
+    const gKey = `${resolvedClip ?? 'sel'}:${item.componentIndex}:${item.paramIndex}`;
+    let group = grouped.get(gKey);
+    if (!group) {
+      group = {
+        clipNodeId: resolvedClip,
+        componentIndex: item.componentIndex,
+        paramIndex: item.paramIndex,
+        ticksList: [],
+      };
+      grouped.set(gKey, group);
+    }
+    if (!group.ticksList.includes(ticks)) {
+      group.ticksList.push(ticks);
+    }
+  }
+  if (grouped.size === 0) return 0;
+
+  let totalDeletedKeys = 0;
+
+  try {
+    for (const group of grouped.values()) {
+      clearPendingEffectsChannelRefresh(group.componentIndex, group.paramIndex);
+      const targetClipId = group.clipNodeId;
+      const metaKey = targetClipId
+        ? makeCurveMetaKey(targetClipId, group.componentIndex, group.paramIndex)
+        : null;
+      const existingMeta = metaKey ? get().curveMetaByClip[metaKey] : undefined;
+
+      let clearRangeStartTicks: string | undefined;
+      let clearRangeEndTicks: string | undefined;
+
+      if (targetClipId) {
+        const { rawKeys, ticksPerFrame } = findParamKeyframesForClip(
+          get(),
+          targetClipId,
+          group.componentIndex,
+          group.paramIndex,
+        );
+        if (rawKeys.length > 0 || existingMeta) {
+          const reconciled = reconcileWithExternalDenseCollapse(rawKeys, existingMeta, ticksPerFrame);
+          const validatedTouching = reconciled.segments.filter(
+            (seg) =>
+              (seg.appliedCurve !== undefined || Boolean(seg.isExternalDense)) &&
+              group.ticksList.some(
+                (t) => ticksMatch(seg.startTicks, t) || ticksMatch(seg.endTicks, t),
+              ),
+          );
+          const fallbackTouching =
+            rawKeys.length === 0 && existingMeta
+              ? Object.values(existingMeta.segments).filter((seg) =>
+                  group.ticksList.some(
+                    (t) => ticksMatch(seg.startTicks, t) || ticksMatch(seg.endTicks, t),
+                  ),
+                )
+              : [];
+          const touchingForClear =
+            validatedTouching.length > 0 ? validatedTouching : fallbackTouching;
+          if (touchingForClear.length > 0) {
+            let minStart = touchingForClear[0].startTicks;
+            let maxEnd = touchingForClear[0].endTicks;
+            for (const seg of touchingForClear) {
+              if (Number(seg.startTicks) < Number(minStart)) minStart = seg.startTicks;
+              if (Number(seg.endTicks) > Number(maxEnd)) maxEnd = seg.endTicks;
+            }
+            clearRangeStartTicks = minStart;
+            clearRangeEndTicks = maxEnd;
+          }
+        }
+      }
+
+      if (isRunningInCep()) {
+        await hostApi.removeClipEffectKeyframe({
+          ...(targetClipId ? { clipNodeId: targetClipId } : {}),
+          componentIndex: group.componentIndex,
+          paramIndex: group.paramIndex,
+          ...(group.ticksList.length === 1
+            ? { ticks: group.ticksList[0] }
+            : { ticksList: group.ticksList }),
+          ...(clearRangeStartTicks && clearRangeEndTicks
+            ? { clearRangeStartTicks, clearRangeEndTicks }
+            : {}),
+        });
+      } else {
+        set((s) => {
+          const cur = s.clipEffectsState;
+          if (!cur || (targetClipId && cur.clipNodeId !== targetClipId)) return s;
+          return {
+            clipEffectsState: {
+              ...cur,
+              components: cur.components.map((c) => {
+                if (c.componentIndex !== group.componentIndex) return c;
+                return {
+                  ...c,
+                  properties: c.properties.map((p) => {
+                    if (p.paramIndex !== group.paramIndex || !p.keyframes) return p;
+                    const nextKfs = p.keyframes.filter((kf) => {
+                      const kt = String(kf.ticks ?? '');
+                      if (group.ticksList.some((t) => ticksMatch(kt, t))) return false;
+                      if (clearRangeStartTicks && clearRangeEndTicks) {
+                        const n = Number(kt);
+                        const sNum = Number(clearRangeStartTicks);
+                        const eNum = Number(clearRangeEndTicks);
+                        if (Number.isFinite(n) && n > sNum + 100 && n < eNum - 100) {
+                          return false;
+                        }
+                      }
+                      return true;
+                    });
+                    return {
+                      ...p,
+                      keyframes: nextKfs,
+                      keyCount: nextKfs.length,
+                      isTimeVarying: nextKfs.length > 0,
+                    };
+                  }),
+                };
+              }),
+            },
+          };
+        });
+      }
+
+      totalDeletedKeys += group.ticksList.length;
+
+      if (metaKey && existingMeta && (options?.pruneCurveMeta ?? true)) {
+        const remainingAnchors = existingMeta.anchors.filter(
+          (a) => !group.ticksList.some((t) => ticksMatch(a.ticks, t)),
+        );
+        pruneSegmentsFromCurveMeta(
+          set,
+          metaKey,
+          existingMeta,
+          (seg) =>
+            group.ticksList.some(
+              (t) => ticksMatch(seg.startTicks, t) || ticksMatch(seg.endTicks, t),
+            ),
+          { nextAnchors: remainingAnchors },
+        );
+      }
+    }
+
+    if (totalDeletedKeys > 0) {
+      set({
+        effectsStatusNote: `${totalDeletedKeys} keyframe(s) apagado(s).`,
+        ...(options?.statusReadout ? { curveStatusReadout: `removed / ${totalDeletedKeys} kf` } : {}),
+      });
+    }
+    if (isRunningInCep()) {
+      await get().refreshClipEffects();
+      await get().refreshAnimatedProperties();
+    }
+    return totalDeletedKeys;
+  } catch (err) {
+    set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    return 0;
+  }
+}
 let previewTimer: ReturnType<typeof setTimeout> | null = null;
 let previewInFlightPromise: Promise<void> | null = null;
 let previewRunToken = 0;
@@ -1334,6 +1718,22 @@ function recomputeFiltered(state: {
   });
 }
 
+let activeEtiquetteCancelToken: EtiquetteCancelToken | null = null;
+
+const DEFAULT_ETIQUETTE_PREFS: EtiquettePrefs = {
+  scope: 'track',
+  mode: 'safe',
+  merge: 'separate',
+  destIndex: null,
+  targetDb: -18,
+  peakDb: -1,
+  noiseDb: -42,
+  highpassHz: 63,
+  gainLimitDb: 30,
+  downDbPerSec: 20,
+  riseSec: 3,
+};
+
 const DEFAULT_CONFIG: AlbertConfig = {
   libraries: [],
   bricksEnabled: false,
@@ -1343,6 +1743,10 @@ const DEFAULT_CONFIG: AlbertConfig = {
   includeAudioOnInsert: true,
   keepTextsOnReplace: true,
   keepColorsOnReplace: true,
+  conciergePlayheadFallback: true,
+  conciergeExactCurve: false,
+  conciergeShortcut: DEFAULT_CONCIERGE_SHORTCUT,
+  conciergeCommandShortcut: DEFAULT_CONCIERGE_COMMAND_SHORTCUT,
 };
 
 export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
@@ -1359,6 +1763,28 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   workspace: readPersistedWorkspaceLayout(),
   workspacePresets: readPersistedWorkspacePresets(),
   commandBarOpen: false,
+  commandBarMode: 'cmd',
+  conciergeUsage: {},
+  conciergeTargetState: null,
+
+  etiquetteState: null,
+  etiquettePrefs: DEFAULT_ETIQUETTE_PREFS,
+  etiquetteRunning: false,
+  etiquetteProgress: null,
+  etiquetteSummary: null,
+  etiquetteError: null,
+
+  folioScope: 'project',
+  folioProjectState: null,
+  folioUnsavedProject: false,
+  folioNotebookDir: null,
+  folioNotes: [],
+  folioActiveNote: null,
+  folioSequences: [],
+  folioTrashToast: null,
+  folioStatus: null,
+  folioError: null,
+
   config: DEFAULT_CONFIG,
   tree: [],
   items: [],
@@ -1421,6 +1847,20 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       const palettes = backend.cfg.getPalettes();
       const fonts = listSystemFonts();
       const albertEffectPresets = backend.cfg.getEffectPresets();
+      const conciergeUsage = (() => {
+        try {
+          return backend.cfg.getConciergeUsage();
+        } catch {
+          return {};
+        }
+      })();
+      const etiquettePrefs = (() => {
+        try {
+          return backend.cfg.getEtiquettePrefs();
+        } catch {
+          return DEFAULT_ETIQUETTE_PREFS;
+        }
+      })();
       const cachedIndex = backend.cfg.getCachedLibraryIndex();
       const premiereEffectPresets = loadAllPremierePresets(
         collectExtraPrfpsetPaths(config, cachedIndex),
@@ -1471,6 +1911,8 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         albertEffectPresets,
         premiereEffectPresets,
         favoriteEffects,
+        conciergeUsage,
+        etiquettePrefs,
         expandedFolders,
         curvePresets,
         curveMetaByClip,
@@ -1503,6 +1945,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       get().refreshSelection().catch(() => {});
       get().refreshAnimatedProperties().catch(() => {});
       get().refreshClipEffects().catch(() => {});
+      get().refreshEtiquetteState().catch(() => {});
     });
     subscribeHostEvent('com.albert.sequenceActivated', () => {
       if (get().previewingCurveSegment) {
@@ -1511,6 +1954,8 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       get().refreshSelection().catch(() => {});
       get().refreshAnimatedProperties().catch(() => {});
       get().refreshClipEffects().catch(() => {});
+      get().refreshEtiquetteState().catch(() => {});
+      get().refreshFolioWorkspace().catch(() => {});
     });
 
     // Run host queries concurrently when host script initialized; never block disk scans on host errors
@@ -1520,6 +1965,8 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         get().refreshAnimatedProperties(),
         get().refreshEffectsCatalog(),
         get().refreshClipEffects(),
+        get().refreshEtiquetteState(),
+        get().refreshFolioWorkspace(),
       ]);
     }
     void get().refreshLibraries();
@@ -1605,7 +2052,95 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     get().focusOrOpenModuleInWorkspace(activeTab);
   },
 
-  setCommandBarOpen: (commandBarOpen) => set({ commandBarOpen }),
+  setCommandBarOpen: (commandBarOpen) =>
+    set({
+      commandBarOpen,
+      ...(commandBarOpen ? { commandBarMode: 'cmd' as const } : {}),
+    }),
+
+  openConcierge: (mode = 'concierge') => {
+    set({
+      commandBarOpen: true,
+      commandBarMode: mode,
+    });
+    void get().refreshConciergeTargetState();
+  },
+
+  refreshConciergeTargetState: async () => {
+    if (!isRunningInCep()) return;
+    try {
+      const targetState = await hostApi.getConciergeTargetState();
+      set({ conciergeTargetState: targetState });
+    } catch {
+      // Ignore transient host state query errors
+    }
+  },
+
+  recordConciergeUse: (itemId) => {
+    const backend = getBackend();
+    if (backend) {
+      try {
+        const nextUsage = backend.cfg.recordConciergeUsage(itemId);
+        set({ conciergeUsage: nextUsage });
+        return;
+      } catch {
+        // Fallback to in-memory update below
+      }
+    }
+    const prev = get().conciergeUsage;
+    const prevEntry = prev[itemId];
+    set({
+      conciergeUsage: {
+        ...prev,
+        [itemId]: {
+          count: (prevEntry?.count ?? 0) + 1,
+          lastUsedMs: Date.now(),
+        },
+      },
+    });
+  },
+
+  applyConciergeCatalogEffect: async (effectName, effectKind, itemId) => {
+    const edge = get().transitionEdge;
+    const isTrans = effectKind === 'videoTransition' || effectKind === 'audioTransition';
+    const usePlayheadFallback = get().config.conciergePlayheadFallback !== false;
+    await executeGuardedEffectsApply(set, get, async () => {
+      const res = await hostApi.applyInstalledEffect({
+        effectName,
+        effectKind,
+        ...(isTrans && edge !== 'auto' ? { transitionEdge: edge } : {}),
+        ...(usePlayheadFallback ? { usePlayheadFallback: true } : {}),
+      });
+      get().recordConciergeUse(itemId);
+      return `"${effectName}" aplicado em ${res.appliedCount} clipe(s).`;
+    });
+  },
+
+  applyConciergePreset: async (preset, itemId) => {
+    const edge = get().transitionEdge;
+    const cfg = get().config;
+    const usePlayheadFallback = cfg.conciergePlayheadFallback !== false;
+    const exactCurve = cfg.conciergeExactCurve === true;
+    await executeGuardedEffectsApply(set, get, async () => {
+      const res = await hostApi.applyEffectStackPreset({
+        components: preset.components,
+        ...(edge !== 'auto' ? { transitionEdge: edge } : {}),
+        usePlayheadFallback,
+        exactCurve,
+      });
+      if (res.appliedComponents === 0 && res.skippedComponents.length > 0) {
+        throw new Error(
+          `Preset "${preset.name}": nenhum efeito aplicado (${res.skippedComponents.join(', ')}).`,
+        );
+      }
+      get().recordConciergeUse(itemId);
+      const skipMsg =
+        res.skippedComponents.length > 0
+          ? ` | Não aplicados: ${res.skippedComponents.join(', ')}`
+          : '';
+      return `Preset "${preset.name}": ${res.appliedComponents} efeito(s) aplicado(s), ${res.updatedParams} param(s)${skipMsg}.`;
+    });
+  },
 
   setWorkspace: (updater) => {
     const prev = get().workspace;
@@ -2599,8 +3134,9 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       (c) => c.componentIndex === componentIndex,
     );
 
-    if (opts.controlId === 'scale' && opts.setTimeVarying !== false) {
+    if (opts.controlId === 'scale') {
       const uniformParamIndex = spec.uniformScaleParamIndex ?? 2;
+      const scaleWidthParamIndex = spec.scaleWidthParamIndex ?? 4;
       const uniformKey = `${resolvedClipId ?? 'sel'}:${componentIndex}:${uniformParamIndex}`;
       const pendingFix = inFlightUniformScaleFixByComp.get(uniformKey);
       if (pendingFix) {
@@ -2612,16 +3148,47 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       const uniformParam = (latestComp ?? resolvedComp)?.properties.find(
         (p) => p.paramIndex === uniformParamIndex,
       );
-      if (uniformParam !== undefined && !Boolean(uniformParam.value)) {
+      const scaleWidthParam = (latestComp ?? resolvedComp)?.properties.find(
+        (p) => p.paramIndex === scaleWidthParamIndex,
+      );
+      const isUniformFalse = uniformParam !== undefined && !Boolean(uniformParam.value);
+      const scaleWidthDirtyOrAnim = Boolean(
+        opts.setTimeVarying === false &&
+          scaleWidthParam &&
+          (scaleWidthParam.isTimeVarying ||
+            (scaleWidthParam.keyframes?.length ?? 0) > 0 ||
+            (isUniformFalse && !valuesMatch(scaleWidthParam.value, 100))),
+      );
+      const needsUniformRestore = Boolean(
+        (isUniformFalse && (opts.setTimeVarying !== false || opts.value !== undefined)) ||
+          (opts.setTimeVarying === false && uniformParam?.isTimeVarying),
+      );
+
+      if (scaleWidthDirtyOrAnim || needsUniformRestore) {
         const fixTask = (async () => {
           try {
-            await get().setClipEffectParam({
-              ...(resolvedClipId ? { clipNodeId: resolvedClipId } : {}),
-              componentIndex,
-              paramIndex: uniformParamIndex,
-              kind: 'boolean',
-              value: true,
-            });
+            if (scaleWidthDirtyOrAnim) {
+              await get().setClipEffectParam({
+                ...(resolvedClipId ? { clipNodeId: resolvedClipId } : {}),
+                componentIndex,
+                paramIndex: scaleWidthParamIndex,
+                kind: 'number',
+                ...(scaleWidthParam?.isTimeVarying || (scaleWidthParam?.keyframes?.length ?? 0) > 0
+                  ? { setTimeVarying: false }
+                  : {}),
+                value: 100,
+              });
+            }
+            if (needsUniformRestore) {
+              await get().setClipEffectParam({
+                ...(resolvedClipId ? { clipNodeId: resolvedClipId } : {}),
+                componentIndex,
+                paramIndex: uniformParamIndex,
+                kind: 'boolean',
+                ...(uniformParam?.isTimeVarying ? { setTimeVarying: false } : {}),
+                value: true,
+              });
+            }
           } finally {
             inFlightUniformScaleFixByComp.delete(uniformKey);
           }
@@ -2900,77 +3467,11 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   },
 
   removeCurvesTransformKeyframe: async (opts) => {
-    const targetClipId =
-      opts.clipNodeId ??
-      get().clipEffectsState?.clipNodeId ??
-      get().animatedPropsState?.clipNodeId ??
-      null;
-    const metaKey = targetClipId
-      ? makeCurveMetaKey(targetClipId, opts.componentIndex, opts.paramIndex)
-      : null;
-    const existingMeta = metaKey ? get().curveMetaByClip[metaKey] : undefined;
+    await deleteKeyframesBatch(set, get, [opts], { pruneCurveMeta: true });
+  },
 
-    let clearRangeStartTicks: string | undefined;
-    let clearRangeEndTicks: string | undefined;
-
-    if (targetClipId) {
-      const { rawKeys, ticksPerFrame } = findParamKeyframesForClip(
-        get(),
-        targetClipId,
-        opts.componentIndex,
-        opts.paramIndex,
-      );
-      const reconciled = reconcileWithExternalDenseCollapse(rawKeys, existingMeta, ticksPerFrame);
-      const validatedTouching = reconciled.segments.filter(
-        (seg) =>
-          (seg.appliedCurve !== undefined || Boolean(seg.isExternalDense)) &&
-          (ticksMatch(seg.startTicks, opts.ticks) || ticksMatch(seg.endTicks, opts.ticks)),
-      );
-      const fallbackTouching =
-        rawKeys.length === 0 && existingMeta
-          ? Object.values(existingMeta.segments).filter(
-              (seg) => ticksMatch(seg.startTicks, opts.ticks) || ticksMatch(seg.endTicks, opts.ticks),
-            )
-          : [];
-      const touchingForClear =
-        validatedTouching.length > 0 ? validatedTouching : fallbackTouching;
-
-      if (touchingForClear.length > 0) {
-        let minStart = touchingForClear[0].startTicks;
-        let maxEnd = touchingForClear[0].endTicks;
-        for (const seg of touchingForClear) {
-          if (Number(seg.startTicks) < Number(minStart)) minStart = seg.startTicks;
-          if (Number(seg.endTicks) > Number(maxEnd)) maxEnd = seg.endTicks;
-        }
-        clearRangeStartTicks = minStart;
-        clearRangeEndTicks = maxEnd;
-      }
-    }
-
-    try {
-      await hostApi.removeClipEffectKeyframe({
-        ...(targetClipId ? { clipNodeId: targetClipId } : {}),
-        componentIndex: opts.componentIndex,
-        paramIndex: opts.paramIndex,
-        ticks: opts.ticks,
-        ...(clearRangeStartTicks && clearRangeEndTicks
-          ? { clearRangeStartTicks, clearRangeEndTicks }
-          : {}),
-      });
-
-      pruneSegmentsFromCurveMeta(
-        set,
-        metaKey,
-        existingMeta,
-        (seg) => ticksMatch(seg.startTicks, opts.ticks) || ticksMatch(seg.endTicks, opts.ticks),
-        { removeAnchorTicks: opts.ticks },
-      );
-
-      await get().refreshClipEffects();
-      await get().refreshAnimatedProperties();
-    } catch (err) {
-      set({ errorMessage: err instanceof Error ? err.message : String(err) });
-    }
+  removeCurvesTransformKeyframes: async (targets) => {
+    await deleteKeyframesBatch(set, get, targets, { pruneCurveMeta: true, statusReadout: true });
   },
 
   applyCurveToTransformSegment: async (opts) => {
@@ -3373,6 +3874,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
               break;
             }
             missedClipEffectsRefreshDuringInteraction = false;
+            recordInitialBaselines(clipEffectsState);
             if (
               get().previewingCurveSegment &&
               previewOriginClipNodeId &&
@@ -3575,7 +4077,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     });
   },
 
-  saveCombinedPresetsAsStack: async (name, presets, folderPath = 'Albert Stacks') => {
+  saveCombinedPresetsAsStack: async (name, presets, folderPath = PLATES_FOLDER_NAME) => {
     const cleanName = name.trim();
     if (!cleanName || presets.length === 0) return false;
     const mergedComponents: EffectPresetComponentSnapshot[] = [];
@@ -3591,12 +4093,12 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         const albertEffectPresets = backend.cfg.saveEffectPreset(preset);
         set({
           albertEffectPresets,
-          effectsStatusNote: `Stack "${cleanName}" salvo combinando ${presets.length} preset(s) (${mergedComponents.length} efeito(s)).`,
+          effectsStatusNote: `Plate "${cleanName}" salvo combinando ${presets.length} preset(s) (${mergedComponents.length} efeito(s)).`,
         });
       } else {
         set((s) => ({
           albertEffectPresets: [...s.albertEffectPresets, preset],
-          effectsStatusNote: `Stack "${cleanName}" salvo combinando ${presets.length} preset(s) (${mergedComponents.length} efeito(s)).`,
+          effectsStatusNote: `Plate "${cleanName}" salvo combinando ${presets.length} preset(s) (${mergedComponents.length} efeito(s)).`,
         }));
       }
       return true;
@@ -3821,7 +4323,161 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     }
   },
 
-  saveMultiEffectPreset: async (name, componentIndices, folderPath = 'Albert Stacks') => {
+  removeClipEffectKeyframe: async (opts) => {
+    await deleteKeyframesBatch(set, get, [opts], { pruneCurveMeta: true });
+  },
+
+  removeClipEffectKeyframes: async (items) => {
+    await deleteKeyframesBatch(set, get, items, { pruneCurveMeta: true });
+  },
+
+  resetClipEffectParam: async (opts) => {
+    clearPendingEffectsChannelRefresh(opts.componentIndex, opts.paramIndex);
+    const clipFx = get().clipEffectsState;
+    const targetClipId = opts.clipNodeId ?? clipFx?.clipNodeId ?? null;
+    if (!clipFx || (targetClipId && clipFx.clipNodeId !== targetClipId)) return;
+    const comp = clipFx.components.find((c) => c.componentIndex === opts.componentIndex);
+    const param = comp?.properties.find((p) => p.paramIndex === opts.paramIndex);
+    if (!comp || !param) return;
+
+    const baselineComp = getRecordedBaselineComp(clipFx.clipNodeId, comp);
+    const baselineParam = baselineComp?.properties.find((p) => p.paramIndex === opts.paramIndex);
+    const resetSpec = inferEffectParamResetSpec(param, comp, baselineParam);
+    if (!resetSpec) return;
+
+    const wasAnimated = Boolean(param.isTimeVarying) || (param.keyframes?.length ?? 0) > 0;
+    const resolvedClipId = clipFx.clipNodeId ?? undefined;
+    if (resolvedClipId) {
+      const metaKey = makeCurveMetaKey(resolvedClipId, comp.componentIndex, param.paramIndex);
+      if (get().curveMetaByClip[metaKey]) {
+        persistCurveMetaUpdate(set, metaKey, null);
+      }
+    }
+
+    set((s) => {
+      const cur = s.clipEffectsState;
+      if (!cur || cur.clipNodeId !== clipFx.clipNodeId) return s;
+      return {
+        clipEffectsState: {
+          ...cur,
+          components: cur.components.map((c) => {
+            if (c.componentIndex !== opts.componentIndex) return c;
+            return {
+              ...c,
+              properties: c.properties.map((p) => {
+                if (p.paramIndex !== opts.paramIndex) return p;
+                return {
+                  ...p,
+                  ...(resetSpec.kind === 'color' && resetSpec.colorValue
+                    ? { colorValue: [...resetSpec.colorValue] as [number, number, number, number] }
+                    : { value: Array.isArray(resetSpec.value) ? [...resetSpec.value] : resetSpec.value }),
+                  isTimeVarying: false,
+                  keyCount: 0,
+                  keyframes: [],
+                };
+              }),
+            };
+          }),
+        },
+        effectsStatusNote: `Parâmetro "${param.displayName}" restaurado.`,
+      };
+    });
+
+    if (!isRunningInCep()) return;
+    try {
+      await hostApi.setClipEffectParam({
+        ...(resolvedClipId ? { clipNodeId: resolvedClipId } : {}),
+        componentIndex: opts.componentIndex,
+        paramIndex: opts.paramIndex,
+        kind: resetSpec.kind,
+        ...(wasAnimated ? { setTimeVarying: false } : {}),
+        ...(resetSpec.kind === 'color' && resetSpec.colorValue
+          ? { colorValue: resetSpec.colorValue }
+          : { value: resetSpec.value }),
+      });
+      await get().refreshClipEffects();
+      await get().refreshAnimatedProperties();
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+      await get().refreshClipEffects({ fromPoll: true });
+    }
+  },
+
+  resetClipEffectComponent: async (opts) => {
+    clearPendingEffectsChannelRefresh(opts.componentIndex);
+    if (get().previewingCurveSegment || previewInFlightPromise !== null || previewTimer !== null) {
+      await stopPreviewLoop(set, get, { restorePlayhead: true });
+    }
+    const clipFx = get().clipEffectsState;
+    const targetClipId = opts.clipNodeId ?? clipFx?.clipNodeId ?? null;
+    if (!clipFx || (targetClipId && clipFx.clipNodeId !== targetClipId)) return;
+    const comp = clipFx.components.find((c) => c.componentIndex === opts.componentIndex);
+    if (!comp) return;
+
+    const baselineComp = getRecordedBaselineComp(clipFx.clipNodeId, comp);
+    const paramsToReset = buildComponentResetParams(comp, baselineComp);
+    const resolvedClipId = clipFx.clipNodeId ?? undefined;
+    const metaPrefix = resolvedClipId ? `${resolvedClipId}:${comp.componentIndex}:` : null;
+    if (metaPrefix) {
+      for (const key of Object.keys(get().curveMetaByClip)) {
+        if (key.startsWith(metaPrefix)) {
+          persistCurveMetaUpdate(set, key, null);
+        }
+      }
+    }
+
+    if (paramsToReset.length === 0) {
+      set({ effectsStatusNote: `"${comp.displayName}" já está na posição original.` });
+      return;
+    }
+
+    const byParam = new Map(paramsToReset.map((p) => [p.paramIndex, p]));
+    set((s) => {
+      const cur = s.clipEffectsState;
+      if (!cur || cur.clipNodeId !== clipFx.clipNodeId) return s;
+      return {
+        clipEffectsState: {
+          ...cur,
+          components: cur.components.map((c) => {
+            if (c.componentIndex !== opts.componentIndex) return c;
+            return {
+              ...c,
+              properties: c.properties.map((p) => {
+                const spec = byParam.get(p.paramIndex);
+                if (!spec) return p;
+                return {
+                  ...p,
+                  ...(spec.kind === 'color' && spec.colorValue
+                    ? { colorValue: [...spec.colorValue] as [number, number, number, number] }
+                    : { value: Array.isArray(spec.value) ? [...spec.value] : spec.value }),
+                  isTimeVarying: false,
+                  keyCount: 0,
+                  keyframes: [],
+                };
+              }),
+            };
+          }),
+        },
+        effectsStatusNote: `"${comp.displayName}" restaurado para o original.`,
+      };
+    });
+
+    if (!isRunningInCep()) return;
+    try {
+      await hostApi.resetClipEffectComponent({
+        ...(resolvedClipId ? { clipNodeId: resolvedClipId } : {}),
+        componentIndex: opts.componentIndex,
+        params: paramsToReset,
+      });
+      await get().refreshClipEffects();
+      await get().refreshAnimatedProperties();
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+      await get().refreshClipEffects({ fromPoll: true });
+    }
+  },
+
+  saveMultiEffectPreset: async (name, componentIndices, folderPath = PLATES_FOLDER_NAME) => {
     const cleanName = name.trim();
     if (!cleanName || componentIndices.length === 0) return false;
     const { clipEffectsState } = get();
@@ -3855,7 +4511,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     }
   },
 
-  saveCatalogEffectsPreset: async (name, entries, folderPath = 'Albert Stacks') => {
+  saveCatalogEffectsPreset: async (name, entries, folderPath = PLATES_FOLDER_NAME) => {
     const cleanName = name.trim();
     if (!cleanName || entries.length === 0) return false;
 
@@ -3978,5 +4634,386 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         clipEffectsSyncTimer = null;
       }
     };
+  },
+
+  refreshEtiquetteState: async () => {
+    if (!isRunningInCep()) return;
+    try {
+      const state = await hostApi.getEtiquetteState();
+      set({ etiquetteState: state, etiquetteError: null });
+    } catch (err) {
+      set({ etiquetteError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  updateEtiquettePrefs: (patch) => {
+    const next: EtiquettePrefs = { ...get().etiquettePrefs, ...patch };
+    const backend = getBackend();
+    if (backend) {
+      try {
+        const saved = backend.cfg.saveEtiquettePrefs(next);
+        set({ etiquettePrefs: saved });
+        return;
+      } catch {
+        // Fallback in-memory
+      }
+    }
+    set({ etiquettePrefs: next });
+  },
+
+  runEtiquetteLeveling: async (trackIndices, advancedOpts) => {
+    if (get().etiquetteRunning) return;
+    const prefs = get().etiquettePrefs;
+    const st = get().etiquetteState ?? (isRunningInCep() ? await hostApi.getEtiquetteState() : null);
+    if (!st || !st.hasSequence) {
+      set({ etiquetteError: 'Abra uma sequência ativa no Premiere Pro antes de usar o Etiquette.' });
+      return;
+    }
+
+    const cancelToken: EtiquetteCancelToken = { cancelled: false };
+    activeEtiquetteCancelToken = cancelToken;
+    set({
+      etiquetteRunning: true,
+      etiquetteError: null,
+      etiquetteProgress: { stage: 'planning', percent: 2, detail: 'Preparando Etiquette...' },
+    });
+
+    try {
+      const summary = await runEtiquettePipeline({
+        projectPath: st.projectPath,
+        sequenceName: st.sequenceName,
+        scope: prefs.scope,
+        trackIndices,
+        mode: prefs.mode,
+        merge: prefs.merge,
+        destIndex: prefs.destIndex,
+        dspOptions: {
+          targetDb: prefs.targetDb,
+          peakDb: prefs.peakDb,
+          noiseDb: prefs.noiseDb,
+          highpassHz: prefs.highpassHz,
+          gainLimitDb: prefs.gainLimitDb,
+          downDbPerSec: prefs.downDbPerSec,
+          riseSec: prefs.riseSec,
+          ...advancedOpts,
+        },
+        cancelToken,
+        onProgress: (ev) => set({ etiquetteProgress: ev }),
+        host: {
+          planTargets: (payload) => hostApi.planEtiquetteTargets(payload),
+          renderTracks: (payload) => hostApi.renderEtiquetteTracks(payload),
+          placeLeveled: (payload) => hostApi.placeEtiquetteLeveled(payload),
+        },
+      });
+      set({
+        etiquetteRunning: false,
+        etiquetteProgress: null,
+        etiquetteSummary: summary,
+        etiquetteError: null,
+        statusMessage: `Etiquette: ${summary.processedCount} trecho(s) nivelado(s) em ${summary.destTrackName}.`,
+      });
+      await get().refreshEtiquetteState();
+    } catch (err) {
+      const msg =
+        err instanceof EtiquetteCancelledError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : String(err);
+      set({
+        etiquetteRunning: false,
+        etiquetteProgress: null,
+        etiquetteError: msg,
+      });
+    } finally {
+      if (activeEtiquetteCancelToken === cancelToken) {
+        activeEtiquetteCancelToken = null;
+      }
+    }
+  },
+
+  cancelEtiquetteLeveling: () => {
+    if (activeEtiquetteCancelToken) {
+      activeEtiquetteCancelToken.cancelled = true;
+    }
+  },
+
+  openEtiquetteOutputFolder: (dir) => {
+    const target =
+      dir ||
+      get().etiquetteSummary?.outputDir ||
+      resolveEtiquetteOutputDir(
+        get().etiquetteState?.projectPath,
+        get().etiquetteState?.sequenceName,
+      );
+    if (target) {
+      openDirectoryInExplorer(target);
+    }
+  },
+
+  refreshFolioWorkspace: async (opts) => {
+    const scope = opts?.scope ?? get().folioScope;
+    let projectState = get().folioProjectState;
+    if (isRunningInCep()) {
+      try {
+        projectState = await hostApi.getFolioProjectState();
+      } catch {
+        // Keep last known projectState
+      }
+    }
+
+    if (!isNodeAvailable()) {
+      set({ folioScope: scope, folioProjectState: projectState });
+      return;
+    }
+
+    const resolved = resolveFolioNotebookDir(
+      scope,
+      projectState?.projectPath,
+      projectState?.projectName,
+    );
+    if (resolved.unsavedProject || !resolved.dir) {
+      set({
+        folioScope: scope,
+        folioProjectState: projectState,
+        folioUnsavedProject: true,
+        folioNotebookDir: null,
+        folioNotes: [],
+        folioActiveNote: null,
+      });
+      return;
+    }
+
+    try {
+      const notes = listFolioNotes(resolved.dir);
+      const prevActiveFile = opts?.preserveActive !== false ? get().folioActiveNote?.file : undefined;
+      const targetFile =
+        prevActiveFile && notes.some((n) => n.file === prevActiveFile)
+          ? prevActiveFile
+          : notes[0]?.file;
+      const activeNote = targetFile ? readFolioNoteFile(resolved.dir, targetFile) : null;
+      set({
+        folioScope: scope,
+        folioProjectState: projectState,
+        folioUnsavedProject: false,
+        folioNotebookDir: resolved.dir,
+        folioNotes: notes,
+        folioActiveNote: activeNote,
+        folioError: null,
+      });
+    } catch (err) {
+      set({ folioError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  setFolioScope: async (scope) => {
+    set({ folioScope: scope });
+    await get().refreshFolioWorkspace({ scope, preserveActive: false });
+  },
+
+  selectFolioNote: (file) => {
+    const dir = get().folioNotebookDir;
+    if (!dir || !isNodeAvailable()) return;
+    try {
+      const note = readFolioNoteFile(dir, file);
+      set({ folioActiveNote: note, folioError: null });
+    } catch (err) {
+      set({ folioError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  createFolioNote: (title = 'Sem título') => {
+    const dir = get().folioNotebookDir;
+    if (!dir || !isNodeAvailable()) return null;
+    try {
+      const created = createFolioNoteFile(dir, title);
+      const notes = listFolioNotes(dir);
+      set({ folioNotes: notes, folioActiveNote: created, folioError: null });
+      return created;
+    } catch (err) {
+      set({ folioError: err instanceof Error ? err.message : String(err) });
+      return null;
+    }
+  },
+
+  saveFolioActiveNote: (markdown, opts) => {
+    const dir = get().folioNotebookDir;
+    const active = get().folioActiveNote;
+    if (!dir || !active || !isNodeAvailable()) return null;
+    try {
+      const res = saveFolioNoteFile(dir, active.file, markdown, active.mtimeMs, opts);
+      const notes = listFolioNotes(dir);
+      set({
+        folioNotes: notes,
+        folioActiveNote: res.note,
+        folioError: null,
+        ...(res.conflictBackupFile
+          ? { folioStatus: `Conflito salvo em: ${res.conflictBackupFile}` }
+          : {}),
+      });
+      return { conflictBackupFile: res.conflictBackupFile };
+    } catch (err) {
+      set({ folioError: err instanceof Error ? err.message : String(err) });
+      return null;
+    }
+  },
+
+  renameFolioNote: (oldFile, newTitle) => {
+    const dir = get().folioNotebookDir;
+    if (!dir || !isNodeAvailable()) return;
+    try {
+      const renamed = renameFolioNoteFile(dir, oldFile, newTitle);
+      const notes = listFolioNotes(dir);
+      set({ folioNotes: notes, folioActiveNote: renamed, folioError: null });
+    } catch (err) {
+      set({ folioError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  trashFolioNote: (file) => {
+    const dir = get().folioNotebookDir;
+    if (!dir || !isNodeAvailable()) return;
+    try {
+      const title = get().folioNotes.find((n) => n.file === file)?.title || file;
+      const trashed = trashFolioNoteFile(dir, file);
+      const notes = listFolioNotes(dir);
+      const nextActive =
+        get().folioActiveNote?.file === file
+          ? notes[0]
+            ? readFolioNoteFile(dir, notes[0].file)
+            : null
+          : get().folioActiveNote;
+      set({
+        folioNotes: notes,
+        folioActiveNote: nextActive,
+        folioTrashToast: {
+          trashedName: trashed.trashedName,
+          originalFile: trashed.originalFile,
+          dir,
+          title,
+        },
+        folioError: null,
+      });
+    } catch (err) {
+      set({ folioError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  undoFolioTrash: () => {
+    const toast = get().folioTrashToast;
+    if (!toast || !isNodeAvailable()) return;
+    try {
+      const restored = restoreFolioNoteFile(toast.dir, toast.trashedName, toast.originalFile);
+      const notes = listFolioNotes(toast.dir);
+      set({
+        folioNotes: notes,
+        folioActiveNote: restored,
+        folioTrashToast: null,
+        folioError: null,
+      });
+    } catch (err) {
+      set({ folioError: err instanceof Error ? err.message : String(err), folioTrashToast: null });
+    }
+  },
+
+  dismissFolioTrashToast: () => set({ folioTrashToast: null }),
+
+  toggleFolioTask: (file, line, checked) => {
+    const dir = get().folioNotebookDir;
+    if (!dir || !isNodeAvailable()) return;
+    try {
+      const updated = toggleFolioTaskInFile(dir, file, line, checked);
+      const notes = listFolioNotes(dir);
+      const isActive = get().folioActiveNote?.file === file;
+      set({
+        folioNotes: notes,
+        ...(isActive ? { folioActiveNote: updated } : {}),
+        folioError: null,
+      });
+    } catch (err) {
+      set({ folioError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  importFolioNotesFromDialog: async () => {
+    const dir = get().folioNotebookDir;
+    if (!dir || !isNodeAvailable()) return;
+    const files = pickLocalFilesDialog('Importar notas Markdown (.md)', ['md'], true);
+    if (files.length === 0) return;
+    try {
+      const imported = importFolioMarkdownFiles(dir, files);
+      const notes = listFolioNotes(dir);
+      set({
+        folioNotes: notes,
+        ...(imported[0] ? { folioActiveNote: imported[0] } : {}),
+        folioStatus: `${imported.length} nota(s) importada(s).`,
+      });
+    } catch (err) {
+      set({ folioError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  importFolioImageFromDialog: async () => {
+    const dir = get().folioNotebookDir;
+    if (!dir || !isNodeAvailable()) return null;
+    const files = pickLocalFilesDialog(
+      'Inserir imagem no Folio',
+      ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'],
+      false,
+    );
+    if (files.length === 0) return null;
+    return get().importFolioImageFromUrlOrFile(files[0]);
+  },
+
+  importFolioImageFromUrlOrFile: async (src, slug) => {
+    const dir = get().folioNotebookDir;
+    if (!dir || !isNodeAvailable()) return null;
+    try {
+      const saved = await importFolioImageFromUrlOrData(dir, src, slug);
+      return saved.relativePath;
+    } catch (err) {
+      set({ folioError: err instanceof Error ? err.message : String(err) });
+      return null;
+    }
+  },
+
+  openFolioFolderInExplorer: () => {
+    const dir = get().folioNotebookDir;
+    if (dir) openDirectoryInExplorer(dir);
+  },
+
+  listFolioSequences: async () => {
+    if (!isRunningInCep()) return get().folioSequences;
+    try {
+      const seqs = await hostApi.listFolioSequences();
+      set({ folioSequences: seqs });
+      return seqs;
+    } catch {
+      return get().folioSequences;
+    }
+  },
+
+  getFolioPlayheadForChip: async () => {
+    if (!isRunningInCep()) return null;
+    try {
+      return await hostApi.getFolioPlayhead();
+    } catch (err) {
+      set({ folioError: err instanceof Error ? err.message : String(err) });
+      return null;
+    }
+  },
+
+  jumpToFolioChip: async (chip) => {
+    if (!isRunningInCep()) return false;
+    try {
+      const res = await hostApi.goToFolioLocation(chip);
+      if (res.relinked) {
+        set({ folioStatus: `Chip religado automaticamente à sequência "${res.name}".` });
+      }
+      return true;
+    } catch (err) {
+      set({ folioError: err instanceof Error ? err.message : String(err) });
+      return false;
+    }
   },
 }));

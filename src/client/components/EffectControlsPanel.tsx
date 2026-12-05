@@ -38,6 +38,14 @@ import {
   hasEffectDragInDataTransfer,
   markInternalEffectDragDropped,
 } from '../workspace/effectDragBridge';
+import {
+  inferEffectParamBounds,
+  isKeyboardEditableTarget,
+  makeEffectKeyframeId,
+  parseEffectKeyframeId,
+  pruneValidEffectKeyframeIds,
+  toggleEffectKeyframeSelection,
+} from './effectControlsHelpers';
 
 export interface EffectControlsPanelProps {
   /** Override visibility detection when hosted inside WorkspaceGroupPane (split/tabs). */
@@ -82,59 +90,6 @@ const blockHtml5DragProps = {
   },
 };
 
-function inferEffectParamBounds(
-  name: string,
-  val: number,
-  minValue?: number,
-  maxValue?: number,
-): { min: number; max: number; step: number } {
-  if (
-    typeof minValue === 'number' &&
-    typeof maxValue === 'number' &&
-    Number.isFinite(minValue) &&
-    Number.isFinite(maxValue) &&
-    maxValue > minValue
-  ) {
-    const span = maxValue - minValue;
-    return { min: minValue, max: maxValue, step: span <= 5 ? 0.05 : span <= 50 ? 0.5 : 1 };
-  }
-  const n = name.toLowerCase();
-  if (/opacity|feather|blend|strength|opacidade/.test(n)) return { min: 0, max: 100, step: 0.5 };
-  if (/scale|escala/.test(n)) {
-    return { min: 0, max: Math.max(300, Math.ceil(val * 1.5)), step: 0.5 };
-  }
-  if (/rotation|angle|hue|phase|twirl|tilt|yaw|pitch|roll|rota/.test(n)) {
-    return { min: -360, max: 360, step: 0.5 };
-  }
-  if (/skew/.test(n)) return { min: -70, max: 70, step: 0.5 };
-  if (/blur|radius|soft|size|glow|spread|dist|crop|desfoque/.test(n)) {
-    return { min: 0, max: Math.max(200, Math.ceil(val * 2)), step: 0.5 };
-  }
-  if (/bright|contrast|expos|highl|shadow|satur|vibran|temp|tint/.test(n)) {
-    return { min: -100, max: 100, step: 0.5 };
-  }
-  const min = Math.min(0, Math.floor(val - 50));
-  const max = Math.max(100, Math.ceil(val * 2 + 50));
-  return { min, max, step: 0.5 };
-}
-
-function inferEffectParamResetValue(param: ClipEffectParamInfo): {
-  kind: string;
-  value?: unknown;
-  colorValue?: [number, number, number, number];
-} {
-  if (param.kind === 'boolean') {
-    const defBool = /uniform|comp/i.test(param.displayName);
-    return { kind: 'boolean', value: defBool };
-  }
-  if (param.kind === 'point2d') return { kind: 'point2d', value: [0.5, 0.5] };
-  if (param.kind === 'color') return { kind: 'color', colorValue: [255, 255, 255, 255] };
-  const n = param.displayName.toLowerCase();
-  if (/scale|opacity|opacidade|escala/.test(n)) return { kind: 'number', value: 100 };
-  if (/gamma/.test(n)) return { kind: 'number', value: 1 };
-  return { kind: 'number', value: 0 };
-}
-
 interface CurveKeyframeDragPreview {
   oldTicks: string;
   offsetRatio: number;
@@ -157,6 +112,9 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
   const removeClipEffect = useAlbertStore((s) => s.removeClipEffect);
   const reorderClipEffects = useAlbertStore((s) => s.reorderClipEffects);
   const setClipEffectParam = useAlbertStore((s) => s.setClipEffectParam);
+  const removeClipEffectKeyframes = useAlbertStore((s) => s.removeClipEffectKeyframes);
+  const resetClipEffectParam = useAlbertStore((s) => s.resetClipEffectParam);
+  const resetClipEffectComponent = useAlbertStore((s) => s.resetClipEffectComponent);
   const scrubClipPlayhead = useAlbertStore((s) => s.scrubClipPlayhead);
   const moveClipEffectKeyframe = useAlbertStore((s) => s.moveClipEffectKeyframe);
   const beginEffectsInteraction = useAlbertStore((s) => s.beginEffectsInteraction);
@@ -180,8 +138,11 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
   const [dragOverCompIndex, setDragOverCompIndex] = useState<number | null>(null);
   const [effectDropActive, setEffectDropActive] = useState<boolean>(false);
   const [effectDropLabel, setEffectDropLabel] = useState<string>('');
+  const [selectedKfIds, setSelectedKfIds] = useState<string[]>([]);
+  const [selectedCompIndex, setSelectedCompIndex] = useState<number | null>(null);
   const dragEnterDepthRef = useRef<number>(0);
 
+  const panelRef = useRef<HTMLDivElement | null>(null);
   const lastClipIdRef = useRef<string | null>(null);
   const lastCompIndicesRef = useRef<Set<number>>(new Set());
   const dragGhostRef = useRef<HTMLDivElement | null>(null);
@@ -209,6 +170,99 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
     if (!syncActive) return;
     return registerClipEffectsSync();
   }, [syncActive, registerClipEffectsSync]);
+
+  // Clear or prune keyframe/component selections across clip switches and updates
+  const currentClipId = clipEffectsState?.clipNodeId ?? null;
+  useEffect(() => {
+    setSelectedKfIds([]);
+    setSelectedCompIndex(null);
+  }, [currentClipId]);
+
+  useEffect(() => {
+    const comps = clipEffectsState?.components;
+    setSelectedKfIds((prev) => {
+      const pruned = pruneValidEffectKeyframeIds(prev, comps);
+      return pruned.length === prev.length ? prev : pruned;
+    });
+    if (selectedCompIndex !== null && (!comps || !comps.some((c) => c.componentIndex === selectedCompIndex))) {
+      setSelectedCompIndex(null);
+    }
+  }, [clipEffectsState?.components, selectedCompIndex]);
+
+  const selectedKfSet = useMemo(() => new Set(selectedKfIds), [selectedKfIds]);
+
+  const focusPanel = () => {
+    panelRef.current?.focus({ preventScroll: true });
+  };
+
+  const handleSelectKeyframe = (kfId: string, additive: boolean, offsetRatio?: number) => {
+    focusPanel();
+    setSelectedKfIds((prev) => toggleEffectKeyframeSelection(prev, kfId, additive));
+    if (!additive && typeof offsetRatio === 'number' && Number.isFinite(offsetRatio)) {
+      void scrubClipPlayhead(clamp01(offsetRatio));
+    }
+  };
+
+  const handleDeleteSelectedKeyframes = async (overrideIds?: string[]) => {
+    const ids = overrideIds ?? selectedKfIds;
+    if (ids.length === 0 || !clipEffectsState?.clipNodeId) return;
+    const parsed = ids
+      .map(parseEffectKeyframeId)
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+      .map((x) => ({
+        clipNodeId: clipEffectsState.clipNodeId!,
+        componentIndex: x.componentIndex,
+        paramIndex: x.paramIndex,
+        ticks: x.ticks,
+      }));
+    if (parsed.length === 0) return;
+    setSelectedKfIds((prev) => prev.filter((id) => !ids.includes(id)));
+    await removeClipEffectKeyframes(parsed);
+  };
+
+  const handlePanelKeyDown = (e: KeyboardEvent | React.KeyboardEvent) => {
+    if (isKeyboardEditableTarget(e.target)) return;
+    if (e.key === 'Delete' || e.key === 'Backspace') {
+      if (selectedKfIds.length > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        void handleDeleteSelectedKeyframes();
+        return;
+      }
+      if (selectedCompIndex !== null && clipEffectsState?.components) {
+        const targetComp = clipEffectsState.components.find(
+          (c) => c.componentIndex === selectedCompIndex,
+        );
+        if (targetComp && !targetComp.isIntrinsic) {
+          e.preventDefault();
+          e.stopPropagation();
+          setSelectedCompIndex(null);
+          void removeClipEffect(targetComp.componentIndex);
+        }
+      }
+      return;
+    }
+    if (e.key === 'Escape') {
+      if (selectedKfIds.length > 0 || selectedCompIndex !== null) {
+        setSelectedKfIds([]);
+        setSelectedCompIndex(null);
+      }
+    }
+  };
+
+  useEffect(() => {
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Delete' && e.key !== 'Backspace' && e.key !== 'Escape') return;
+      const rootEl = panelRef.current;
+      if (!rootEl) return;
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      const focusInThisPanel = Boolean(activeEl && rootEl.contains(activeEl));
+      if (!focusInThisPanel) return;
+      handlePanelKeyDown(e);
+    };
+    window.addEventListener('keydown', onWindowKeyDown);
+    return () => window.removeEventListener('keydown', onWindowKeyDown);
+  });
 
   const startPlayheadScrub = (e: React.PointerEvent<HTMLElement>) => {
     if (e.button !== 0) return;
@@ -417,7 +471,15 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
 
   return (
     <div
+      ref={panelRef}
+      tabIndex={-1}
       className={`effects-container effect-controls-panel ${effectDropActive ? 'ec-external-drop-active' : ''}`}
+      onKeyDown={(e) => handlePanelKeyDown(e)}
+      onPointerDown={(e) => {
+        if (!isKeyboardEditableTarget(e.target)) {
+          focusPanel();
+        }
+      }}
       onDragEnter={handlePanelDragEnter}
       onDragOver={handlePanelDragOver}
       onDragLeave={handlePanelDragLeave}
@@ -446,6 +508,18 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
           )}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          {selectedKfIds.length > 0 && (
+            <button
+              type="button"
+              className="icon-btn ec-delete-kf-btn"
+              title={`Apagar ${selectedKfIds.length} keyframe(s) selecionado(s) (Delete)`}
+              aria-label="Apagar keyframes selecionados"
+              onClick={() => void handleDeleteSelectedKeyframes()}
+            >
+              <Trash2 size={11} />
+              <span>Apagar ({selectedKfIds.length} kf)</span>
+            </button>
+          )}
           <button
             type="button"
             className="icon-btn"
@@ -505,7 +579,7 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
             <form className="effects-stack-box" onSubmit={handleSaveStack}>
               <div className="curves-section-head">
                 <span style={{ fontWeight: 600, fontSize: 11 }}>
-                  Salvar efeitos aplicados em 1 Stack ({selectedStackIndices.length} marcado(s))
+                  Salvar efeitos aplicados em 1 Plate ({selectedStackIndices.length} marcado(s))
                 </span>
                 <span className="curves-badge">Marque "Preset" nos fx abaixo</span>
               </div>
@@ -651,6 +725,25 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
                     canMoveDown={canMoveDown}
                     reorderingDisabled={applyingEffects}
                     isDragTarget={dragOverCompIndex === comp.componentIndex && draggedCompIndex !== comp.componentIndex}
+                    isCardSelected={selectedCompIndex === comp.componentIndex}
+                    selectedKfSet={selectedKfSet}
+                    onSelectCard={() => setSelectedCompIndex(comp.componentIndex)}
+                    onSelectKeyframe={handleSelectKeyframe}
+                    onDeleteKeyframes={(ids) => void handleDeleteSelectedKeyframes(ids)}
+                    onClearKeyframeSelection={() => setSelectedKfIds([])}
+                    onResetParam={(paramIndex) =>
+                      void resetClipEffectParam({
+                        clipNodeId: clipEffectsState.clipNodeId!,
+                        componentIndex: comp.componentIndex,
+                        paramIndex,
+                      })
+                    }
+                    onResetComponent={() =>
+                      void resetClipEffectComponent({
+                        clipNodeId: clipEffectsState.clipNodeId!,
+                        componentIndex: comp.componentIndex,
+                      })
+                    }
                     onToggleExpanded={() => toggleExpanded(comp.componentIndex)}
                     onToggleChecked={() => toggleCheckedForStack(comp.componentIndex)}
                     onMoveUp={() => moveByDelta(comp.componentIndex, -1)}
@@ -692,6 +785,8 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
 };
 
 const EffectKeyframeCurveSvg: React.FC<{
+  componentIndex: number;
+  paramIndex: number;
   keyframes: ClipEffectKeyframeSpec[];
   paramKind: ClipEffectParamKind;
   paramDisplayName: string;
@@ -699,7 +794,10 @@ const EffectKeyframeCurveSvg: React.FC<{
   maxValue?: number;
   playheadRatio: number;
   durationSeconds: number;
+  selectedKfSet: ReadonlySet<string>;
   dragPreview: CurveKeyframeDragPreview | null;
+  onSelectKeyframe: (kfId: string, additive: boolean, offsetRatio?: number) => void;
+  onClearKeyframeSelection: () => void;
   onPreviewKeyframe: (preview: CurveKeyframeDragPreview | null) => void;
   onCommitKeyframeMove: (opts: {
     oldTicks: string;
@@ -711,6 +809,8 @@ const EffectKeyframeCurveSvg: React.FC<{
   onEndInteraction: () => void;
   onOpenCurves: () => void;
 }> = ({
+  componentIndex,
+  paramIndex,
   keyframes,
   paramKind,
   paramDisplayName,
@@ -718,7 +818,10 @@ const EffectKeyframeCurveSvg: React.FC<{
   maxValue,
   playheadRatio,
   durationSeconds,
+  selectedKfSet,
   dragPreview,
+  onSelectKeyframe,
+  onClearKeyframeSelection,
   onPreviewKeyframe,
   onCommitKeyframeMove,
   onScrubPlayheadRatio,
@@ -774,6 +877,9 @@ const EffectKeyframeCurveSvg: React.FC<{
     if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
+    if (!e.shiftKey && !e.ctrlKey && !e.metaKey) {
+      onClearKeyframeSelection();
+    }
     const svgEl = svgRef.current;
     if (!svgEl) return;
     cleanupSvgDragRef.current?.();
@@ -865,6 +971,8 @@ const EffectKeyframeCurveSvg: React.FC<{
 
     const startX = e.clientX;
     const startY = e.clientY;
+    const additiveSelect = e.shiftKey || e.ctrlKey || e.metaKey;
+    const kfId = makeEffectKeyframeId(componentIndex, paramIndex, String(pt.ticks));
     let didMove = false;
     onBeginInteraction();
     let latest = computeNext(e.clientX, e.clientY);
@@ -912,6 +1020,7 @@ const EffectKeyframeCurveSvg: React.FC<{
         });
       } else {
         onPreviewKeyframe(null);
+        onSelectKeyframe(kfId, additiveSelect, pt.offsetRatio);
       }
     };
 
@@ -960,15 +1069,18 @@ const EffectKeyframeCurveSvg: React.FC<{
           {geom.channels.map((ch) =>
             ch.points.map((pt, idx) => {
               const isDragging = dragPreview !== null && dragPreview.oldTicks === pt.ticks;
-              const fill =
-                geom.mode === '2d'
+              const kfId = pt.ticks ? makeEffectKeyframeId(componentIndex, paramIndex, String(pt.ticks)) : '';
+              const isSelected = Boolean(kfId && selectedKfSet.has(kfId));
+              const fill = isSelected
+                ? '#3d8bff'
+                : geom.mode === '2d'
                   ? ch.color
                   : pt.interp !== 0
                     ? '#4cc9b0'
                     : '#f5b942';
               const strokeColor = pt.outOfTrim
                 ? '#ff7a7a'
-                : isDragging
+                : isSelected || isDragging
                   ? '#ffffff'
                   : '#141418';
               const keyId = `${ch.id}-${pt.ticks || idx}`;
@@ -977,7 +1089,7 @@ const EffectKeyframeCurveSvg: React.FC<{
               return (
                 <rect
                   key={keyId}
-                  className={`ec-curve-kf-handle ${pt.outOfTrim ? 'out-of-trim' : ''} ${isDragging ? 'dragging' : ''}`}
+                  className={`ec-curve-kf-handle ${pt.outOfTrim ? 'out-of-trim' : ''} ${isSelected ? 'selected' : ''} ${isDragging ? 'dragging' : ''}`}
                   x={pt.cx - 3}
                   y={pt.cy - 3}
                   width={6}
@@ -985,11 +1097,11 @@ const EffectKeyframeCurveSvg: React.FC<{
                   transform={`rotate(45 ${pt.cx} ${pt.cy})`}
                   fill={fill}
                   stroke={strokeColor}
-                  strokeWidth={pt.outOfTrim || isDragging ? '1.2' : '0.9'}
+                  strokeWidth={pt.outOfTrim || isSelected || isDragging ? '1.2' : '0.9'}
                   onPointerDown={(e) => handlePointPointerDown(e, ch.min, ch.max, pt)}
                 >
                   <title>
-                    {`${ch.label}: ${valLabel} | t=${pt.relSeconds.toFixed(2)}s${trimTag} — arraste para editar`}
+                    {`${ch.label}: ${valLabel} | t=${pt.relSeconds.toFixed(2)}s${trimTag} — clique para selecionar, arraste para editar ou pressione Delete`}
                   </title>
                 </rect>
               );
@@ -1054,6 +1166,14 @@ interface EffectComponentCardProps {
   canMoveDown: boolean;
   reorderingDisabled: boolean;
   isDragTarget: boolean;
+  isCardSelected: boolean;
+  selectedKfSet: ReadonlySet<string>;
+  onSelectCard: () => void;
+  onSelectKeyframe: (kfId: string, additive: boolean, offsetRatio?: number) => void;
+  onDeleteKeyframes: (ids: string[]) => void;
+  onClearKeyframeSelection: () => void;
+  onResetParam: (paramIndex: number) => void;
+  onResetComponent: () => void;
   onToggleExpanded: () => void;
   onToggleChecked: () => void;
   onMoveUp: () => void;
@@ -1104,6 +1224,14 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
   canMoveDown,
   reorderingDisabled,
   isDragTarget,
+  isCardSelected,
+  selectedKfSet,
+  onSelectCard,
+  onSelectKeyframe,
+  onDeleteKeyframes,
+  onClearKeyframeSelection,
+  onResetParam,
+  onResetComponent,
   onToggleExpanded,
   onToggleChecked,
   onMoveUp,
@@ -1124,7 +1252,7 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
   const canReorder = !component.isIntrinsic && (canMoveUp || canMoveDown);
   return (
     <div
-      className={`prop-group ${isDragTarget ? 'ec-card-drop-target' : ''}`}
+      className={`prop-group ${isCardSelected ? 'ec-card-selected' : ''} ${isDragTarget ? 'ec-card-drop-target' : ''}`}
       onDragOver={(e) => {
         if (hasEffectDragInDataTransfer(e.dataTransfer)) return;
         if (!canReorder || reorderingDisabled) return;
@@ -1143,7 +1271,10 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
       <div className="prop-group-header" style={{ justifyContent: 'space-between', gap: 6 }}>
         <div
           style={{ display: 'flex', alignItems: 'center', gap: 5, flex: 1, minWidth: 0, cursor: 'pointer' }}
-          onClick={onToggleExpanded}
+          onClick={() => {
+            onSelectCard();
+            onToggleExpanded();
+          }}
         >
           {canReorder && (
             <span
@@ -1199,19 +1330,33 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
           )}
           <label
             className={`effects-stack-pill ${checkedForStack ? 'active' : ''}`}
-            title="Marcar para incluir ao salvar múltiplos efeitos como 1 Preset Stack"
+            title="Marcar para incluir ao salvar múltiplos efeitos como 1 Plate"
             onClick={(e) => e.stopPropagation()}
           >
             <input type="checkbox" checked={checkedForStack} onChange={onToggleChecked} {...blockHtml5DragProps} />
             <Check size={10} />
             <span>Preset</span>
           </label>
+          <button
+            type="button"
+            className="icon-btn ec-comp-reset-btn"
+            style={{ height: 20, padding: '0 5px' }}
+            title={`Restaurar "${component.displayName}" para valores originais e remover keyframes`}
+            aria-label={`Restaurar efeito ${component.displayName}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectCard();
+              onResetComponent();
+            }}
+          >
+            <RotateCcw size={11} />
+          </button>
           {!component.isIntrinsic && (
             <button
               type="button"
               className="icon-btn ec-remove-btn"
               style={{ height: 20, padding: '0 5px' }}
-              title="Remover este efeito do clipe"
+              title="Remover este efeito do clipe (Delete)"
               onClick={(e) => {
                 e.stopPropagation();
                 onRemoveComponent();
@@ -1241,6 +1386,11 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
                 fps={fps}
                 seqWidth={seqWidth}
                 seqHeight={seqHeight}
+                selectedKfSet={selectedKfSet}
+                onSelectKeyframe={onSelectKeyframe}
+                onDeleteKeyframes={onDeleteKeyframes}
+                onClearKeyframeSelection={onClearKeyframeSelection}
+                onResetParam={() => onResetParam(param.paramIndex)}
                 onUpdateParam={onUpdateParam}
                 onMoveKeyframe={onMoveKeyframe}
                 onScrubPlayhead={onScrubPlayhead}
@@ -1266,6 +1416,11 @@ interface EffectParamControlProps {
   fps: number;
   seqWidth: number;
   seqHeight: number;
+  selectedKfSet: ReadonlySet<string>;
+  onSelectKeyframe: (kfId: string, additive: boolean, offsetRatio?: number) => void;
+  onDeleteKeyframes: (ids: string[]) => void;
+  onClearKeyframeSelection: () => void;
+  onResetParam: () => void;
   onUpdateParam: EffectComponentCardProps['onUpdateParam'];
   onMoveKeyframe: EffectComponentCardProps['onMoveKeyframe'];
   onScrubPlayhead: (e: React.PointerEvent<HTMLElement>) => void;
@@ -1284,6 +1439,11 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
   fps,
   seqWidth,
   seqHeight,
+  selectedKfSet,
+  onSelectKeyframe,
+  onDeleteKeyframes,
+  onClearKeyframeSelection,
+  onResetParam,
   onUpdateParam,
   onMoveKeyframe,
   onScrubPlayhead,
@@ -1385,6 +1545,8 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
     };
 
     const oldTicks = String(kf.ticks);
+    const kfId = makeEffectKeyframeId(componentIndex, param.paramIndex, oldTicks);
+    const additiveSelect = e.shiftKey || e.ctrlKey || e.metaKey;
     const startX = e.clientX;
     const startY = e.clientY;
     let didMove = false;
@@ -1432,6 +1594,7 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
         });
       } else {
         setDragPreview(null);
+        onSelectKeyframe(kfId, additiveSelect, kf.offsetRatio);
       }
     };
 
@@ -1461,7 +1624,9 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
   const sliderMin = Math.min(bounds.min, Math.floor(numVal));
   const sliderMax = Math.max(bounds.max, Math.ceil(numVal));
 
-  const resetSpec = inferEffectParamResetValue(param);
+  const selectedIdsInParam = kfs
+    .map((kf) => (kf.ticks ? makeEffectKeyframeId(componentIndex, param.paramIndex, String(kf.ticks)) : ''))
+    .filter((id) => Boolean(id && selectedKfSet.has(id)));
 
   return (
     <div className="ec-param-wrap">
@@ -1509,12 +1674,28 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
             <span className="ec-param-name" title={param.displayName}>
               {param.displayName}
             </span>
+            {selectedIdsInParam.length > 0 && (
+              <button
+                type="button"
+                className="ec-param-del-kf-btn"
+                title={`Apagar ${selectedIdsInParam.length} keyframe(s) selecionado(s) (Delete)`}
+                aria-label={`Apagar keyframes selecionados de ${param.displayName}`}
+                onClick={() => onDeleteKeyframes(selectedIdsInParam)}
+              >
+                <Trash2 size={10} />
+              </button>
+            )}
             {param.kind !== 'opaque' && (
               <button
                 type="button"
                 className="ec-reset-btn"
-                title="Resetar parâmetro"
-                onClick={() => send(resetSpec)}
+                title={
+                  param.isTimeVarying || kfs.length > 0
+                    ? 'Restaurar parâmetro e remover keyframes'
+                    : 'Resetar parâmetro'
+                }
+                aria-label={`Resetar ${param.displayName}`}
+                onClick={onResetParam}
               >
                 <RotateCcw size={10} />
               </button>
@@ -1663,23 +1844,31 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
           className="ec-param-timeline"
           title={
             kfs.length > 0
-              ? `${kfs.length} keyframe(s) — clique/arraste para mover playhead · arraste losangos para reajustar tempo`
+              ? `${kfs.length} keyframe(s) — clique no losango para selecionar (Delete apaga) ou arraste para mover`
               : 'Clique ou arraste para mover o playhead no clipe'
           }
-          onPointerDown={onScrubPlayhead}
+          onPointerDown={(e) => {
+            if (!e.shiftKey && !e.ctrlKey && !e.metaKey) {
+              onClearKeyframeSelection();
+            }
+            onScrubPlayhead(e);
+          }}
           {...blockHtml5DragProps}
         >
           <div className="ec-track-line" />
           <div className="ec-playhead-marker" style={{ left: `${clamp01(playheadRatio) * 100}%` }} />
           {kfs.map((kf, idx) => {
             const outOfTrim = kf.offsetRatio < -0.0005 || kf.offsetRatio > 1.0005;
+            const kfTicks = kf.ticks ? String(kf.ticks) : '';
+            const kfId = kfTicks ? makeEffectKeyframeId(componentIndex, param.paramIndex, kfTicks) : '';
+            const isSelected = Boolean(kfId && selectedKfSet.has(kfId));
             const isDragging = dragPreview !== null && String(kf.ticks ?? '') === dragPreview.oldTicks;
             return (
               <span
                 key={kf.ticks ? kf.ticks : `kf-${idx}`}
-                className={`ec-kf-diamond ${kf.interp !== 0 ? 'bezier' : ''}${outOfTrim ? ' out-of-trim' : ''}${isDragging ? ' dragging' : ''}`}
+                className={`ec-kf-diamond ${kf.interp !== 0 ? 'bezier' : ''}${outOfTrim ? ' out-of-trim' : ''}${isSelected ? ' selected' : ''}${isDragging ? ' dragging' : ''}`}
                 style={{ left: `${clamp01(kf.offsetRatio) * 100}%` }}
-                title={`t=${kf.relSeconds.toFixed(2)}s${outOfTrim ? ' (fora do corte)' : ''} — arraste para mover`}
+                title={`t=${kf.relSeconds.toFixed(2)}s${outOfTrim ? ' (fora do corte)' : ''} — clique para selecionar, Delete para apagar ou arraste para mover`}
                 onPointerDown={(e) => handleLaneKeyframePointerDown(e, kf)}
                 {...blockHtml5DragProps}
               />
@@ -1690,6 +1879,8 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
 
       {showCurveDrawer && (
         <EffectKeyframeCurveSvg
+          componentIndex={componentIndex}
+          paramIndex={param.paramIndex}
           keyframes={kfs}
           paramKind={param.kind}
           paramDisplayName={param.displayName}
@@ -1697,7 +1888,10 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
           maxValue={param.maxValue}
           playheadRatio={playheadRatio}
           durationSeconds={durationSeconds}
+          selectedKfSet={selectedKfSet}
           dragPreview={dragPreview}
+          onSelectKeyframe={onSelectKeyframe}
+          onClearKeyframeSelection={onClearKeyframeSelection}
           onPreviewKeyframe={setDragPreview}
           onCommitKeyframeMove={async ({ oldTicks, newOffsetRatio, newValue }) => {
             await onMoveKeyframe({

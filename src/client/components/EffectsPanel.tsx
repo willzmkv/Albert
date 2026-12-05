@@ -24,6 +24,7 @@ import {
   type CatalogEffectEntry,
   type CatalogFolderNode,
 } from '../../shared/effectsUtils';
+import { createConciergeSearcher } from '../../shared/conciergeSearch';
 import type {
   EffectPresetComponentSnapshot,
   EffectStackPreset,
@@ -168,26 +169,50 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
     return ['all', ...Array.from(set).sort((a, b) => a.localeCompare(b))];
   }, [allCatalog]);
 
+  const catalogSearcher = useMemo(
+    () =>
+      createConciergeSearcher(
+        allCatalog.map((entry) => ({
+          id: entry.key,
+          name: entry.name,
+          extra: `${entry.vendor} ${entry.folderLabel}`,
+          category: entry.kind,
+          meta: entry,
+        })),
+      ),
+    [allCatalog],
+  );
+
   const filteredCatalog = useMemo(() => {
-    const q = catalogQuery.trim().toLowerCase();
-    return allCatalog.filter((entry) => {
-      if (kindFilter === 'favorites') {
-        if (!favoriteEffects.has(entry.key)) return false;
-      } else if (kindFilter !== 'all' && entry.kind !== kindFilter) {
-        return false;
-      }
-      if (vendorFilter !== 'all' && entry.vendor !== vendorFilter) return false;
-      if (
-        q &&
-        !entry.name.toLowerCase().includes(q) &&
-        !entry.vendor.toLowerCase().includes(q) &&
-        !entry.folderLabel.toLowerCase().includes(q)
-      ) {
-        return false;
-      }
-      return true;
-    });
-  }, [allCatalog, kindFilter, vendorFilter, catalogQuery, favoriteEffects]);
+    const q = catalogQuery.trim();
+    if (!q) {
+      return allCatalog.filter((entry) => {
+        if (kindFilter === 'favorites') {
+          if (!favoriteEffects.has(entry.key)) return false;
+        } else if (kindFilter !== 'all' && entry.kind !== kindFilter) {
+          return false;
+        }
+        if (vendorFilter !== 'all' && entry.vendor !== vendorFilter) return false;
+        return true;
+      });
+    }
+    return catalogSearcher
+      .search(q, {
+        filterKey: `${kindFilter}:${vendorFilter}`,
+        favoriteIds: favoriteEffects,
+        limit: 500,
+        predicate: (item) => {
+          const entry = item.meta;
+          if (kindFilter === 'favorites' && !favoriteEffects.has(entry.key)) return false;
+          if (kindFilter !== 'favorites' && kindFilter !== 'all' && entry.kind !== kindFilter) {
+            return false;
+          }
+          if (vendorFilter !== 'all' && entry.vendor !== vendorFilter) return false;
+          return true;
+        },
+      })
+      .map((h) => h.item.meta);
+  }, [allCatalog, catalogSearcher, kindFilter, vendorFilter, catalogQuery, favoriteEffects]);
 
   const catalogTree = useMemo(() => buildCatalogFolderTree(filteredCatalog), [filteredCatalog]);
 
@@ -244,19 +269,42 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
     return ['all', ...Array.from(set).sort((a, b) => a.localeCompare(b))];
   }, [combinedPresets]);
 
+  const presetSearcher = useMemo(
+    () =>
+      createConciergeSearcher(
+        combinedPresets.map((p) => ({
+          id: p.id,
+          name: p.name,
+          extra: `${p.folderPath} ${p.components.map((c) => `${c.displayName} ${c.matchName}`).join(' ')}`,
+          category: p.source,
+          meta: p,
+        })),
+      ),
+    [combinedPresets],
+  );
+
   const filteredPresets = useMemo(() => {
-    const q = presetQuery.trim().toLowerCase();
-    return combinedPresets.filter((p) => {
-      if (presetSourceFilter !== 'all' && p.source !== presetSourceFilter) return false;
-      if (presetFolderFilter !== 'all' && p.folderPath !== presetFolderFilter) return false;
-      if (q) {
-        const compNames = p.components.map((c) => `${c.displayName} ${c.matchName}`).join(' ');
-        const hay = `${p.name} ${p.folderPath} ${compNames}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-  }, [combinedPresets, presetSourceFilter, presetFolderFilter, presetQuery]);
+    const q = presetQuery.trim();
+    if (!q) {
+      return combinedPresets.filter((p) => {
+        if (presetSourceFilter !== 'all' && p.source !== presetSourceFilter) return false;
+        if (presetFolderFilter !== 'all' && p.folderPath !== presetFolderFilter) return false;
+        return true;
+      });
+    }
+    return presetSearcher
+      .search(q, {
+        filterKey: `${presetSourceFilter}:${presetFolderFilter}`,
+        limit: 400,
+        predicate: (item) => {
+          const p = item.meta;
+          if (presetSourceFilter !== 'all' && p.source !== presetSourceFilter) return false;
+          if (presetFolderFilter !== 'all' && p.folderPath !== presetFolderFilter) return false;
+          return true;
+        },
+      })
+      .map((h) => h.item.meta);
+  }, [combinedPresets, presetSearcher, presetSourceFilter, presetFolderFilter, presetQuery]);
 
   const groupedPresetsByFolder = useMemo(() => {
     const map = new Map<string, EffectStackPreset[]>();
@@ -649,7 +697,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
         </div>
       )}
 
-      {/* SUBVIEW 2: PRESETS (User .prfpset from Premiere + Albert Multi-Effect Stacks) */}
+      {/* SUBVIEW 2: PRESETS (User .prfpset from Premiere + Albert Plates) */}
       {subView === 'presets' && (
         <div className="effects-body">
           <div className="effects-filters">
@@ -680,7 +728,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
               {(
                 [
                   ['all', `Todos (${combinedPresets.length})`],
-                  ['albert', `Albert Stacks (${albertEffectPresets.length})`],
+                  ['albert', `Plates (${albertEffectPresets.length})`],
                   ['prfpset', `Premiere .prfpset (${premiereEffectPresets.length})`],
                 ] as const
               ).map(([src, label]) => (
@@ -741,8 +789,8 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
               unitLabel="preset(s)"
               orderSummary={`Ordem: ${selectedPresetItems.map((p) => p.name).join(' + ')} (${selectedPresetItems.reduce((sum, p) => sum + p.components.length, 0)} efeito(s))`}
               presetName={presetStackName}
-              savePlaceholder="Nome do Stack..."
-              saveLabel="Salvar Stack"
+              savePlaceholder="Nome do Plate..."
+              saveLabel="Salvar Plate"
               applying={applyingEffects}
               bricksEnabled={bricksEnabled}
               onDragStart={(e) => handleEffectDragStart(e, buildPresetDragPayload(selectedPresetItems))}
@@ -756,7 +804,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
             <div className="effects-catalog-hint">
               {bricksEnabled
                 ? 'Marque múltiplos presets para lote ou arraste direto para um clipe/corte na timeline.'
-                : 'Marque múltiplos presets abaixo para aplicar em lote ou salvar como Stack.'}
+                : 'Marque múltiplos presets abaixo para aplicar em lote ou salvar como Plate.'}
             </div>
           )}
 
@@ -765,7 +813,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
               <div className="empty-state">
                 <div style={{ fontWeight: 600 }}>Nenhum preset encontrado</div>
                 <div style={{ fontSize: 11 }}>
-                  Marque múltiplos presets ou efeitos em <strong>Efeitos</strong>/<strong>Effect Controls</strong> para criar um Stack, ou clique em <strong>Importar .prfpset</strong>.
+                  Marque múltiplos presets ou efeitos em <strong>Efeitos</strong>/<strong>Effect Controls</strong> para criar um Plate, ou clique em <strong>Importar .prfpset</strong>.
                 </div>
               </div>
             ) : presetViewMode === 'tree' ? (
@@ -925,7 +973,7 @@ const PresetRowCard: React.FC<PresetRowCardProps> = ({
       </span>
       <label
         className="effects-catalog-check"
-        title="Selecionar para aplicar em lote ou salvar como Stack"
+        title="Selecionar para aplicar em lote ou salvar como Plate"
         onClick={(e) => e.stopPropagation()}
       >
         <input type="checkbox" checked={selected} onChange={onToggleSelect} />
@@ -939,10 +987,18 @@ const PresetRowCard: React.FC<PresetRowCardProps> = ({
         <div className="effects-row-title">
           <span>{preset.name}</span>
           <span className={`effects-source-badge ${preset.source}`}>
-            {preset.source === 'albert' ? 'Albert Stack' : '.prfpset'}
+            {preset.source === 'albert' ? 'Plate' : '.prfpset'}
           </span>
           {hasTransition && (
             <span className="effects-source-badge transition">Transição</span>
+          )}
+          {preset.maskLostEffects && preset.maskLostEffects.length > 0 && (
+            <span
+              className="effects-source-badge mask-warn"
+              title={`Máscaras paramétricas não são restauradas pelo Premiere (${preset.maskLostEffects.join(', ')})`}
+            >
+              Sem máscara
+            </span>
           )}
         </div>
         <div className="effects-row-sub">

@@ -1,21 +1,27 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  AudioLines,
   ChevronDown,
   Columns2,
   FolderPlus,
   LayoutGrid,
+  NotebookPen,
   RefreshCw,
   Search,
   Settings,
   Sliders,
   SlidersHorizontal,
+  Sparkles,
   Star,
-  Terminal,
   Wand2,
   X,
 } from 'lucide-react';
 import { useAlbertStore } from '../state/useAlbertStore';
+import {
+  DEFAULT_CONCIERGE_SHORTCUT,
+  resolveEffectiveShortcut,
+} from '../../shared/shortcuts';
 import { getGroupOrder, type WorkspaceModuleId } from '../workspace/workspaceTree';
 
 export const TopBar: React.FC = () => {
@@ -23,11 +29,17 @@ export const TopBar: React.FC = () => {
   const workspace = useAlbertStore((s) => s.workspace);
   const workspacePresets = useAlbertStore((s) => s.workspacePresets);
   const commandBarOpen = useAlbertStore((s) => s.commandBarOpen);
+  const conciergeShortcutRaw = useAlbertStore((s) => s.config.conciergeShortcut);
+  const conciergeShortcut = resolveEffectiveShortcut(
+    conciergeShortcutRaw,
+    DEFAULT_CONCIERGE_SHORTCUT,
+  );
   const focusOrOpenModuleInWorkspace = useAlbertStore((s) => s.focusOrOpenModuleInWorkspace);
   const applyBuiltinWorkspacePreset = useAlbertStore((s) => s.applyBuiltinWorkspacePreset);
   const saveCustomWorkspacePreset = useAlbertStore((s) => s.saveCustomWorkspacePreset);
   const applyCustomWorkspacePreset = useAlbertStore((s) => s.applyCustomWorkspacePreset);
   const deleteCustomWorkspacePreset = useAlbertStore((s) => s.deleteCustomWorkspacePreset);
+  const openConcierge = useAlbertStore((s) => s.openConcierge);
   const setCommandBarOpen = useAlbertStore((s) => s.setCommandBarOpen);
   const searchQuery = useAlbertStore((s) => s.searchQuery);
   const setSearchQuery = useAlbertStore((s) => s.setSearchQuery);
@@ -151,6 +163,24 @@ export const TopBar: React.FC = () => {
           <span className="tab-label">Curves</span>
           {animatedCount > 0 && <span className="tab-badge">{animatedCount}</span>}
         </button>
+        <button
+          type="button"
+          title="Etiquette (Nivelador WAV 24-bit) — clique para focar ou Alt+Clique para dividir à direita"
+          className={`tab-btn ${activeTab === 'etiquette' ? 'active' : openModules.has('etiquette') ? 'in-pane' : ''}`}
+          onClick={(e) => handleModuleClick(e, 'etiquette')}
+        >
+          <AudioLines size={13} />
+          <span className="tab-label">Etiquette</span>
+        </button>
+        <button
+          type="button"
+          title="Folio (Notas & Chips de Timecode) — clique para focar ou Alt+Clique para dividir à direita"
+          className={`tab-btn ${activeTab === 'folio' ? 'active' : openModules.has('folio') ? 'in-pane' : ''}`}
+          onClick={(e) => handleModuleClick(e, 'folio')}
+        >
+          <NotebookPen size={13} />
+          <span className="tab-label">Folio</span>
+        </button>
       </div>
 
       {hasVisibleBrowse && (
@@ -191,7 +221,7 @@ export const TopBar: React.FC = () => {
                 }}
               >
                 <span>Effect Controls + Curves</span>
-                <span className="ws-layout-hint">Smoothify</span>
+                <span className="ws-layout-hint">EC + Curves</span>
               </button>
               <button
                 type="button"
@@ -236,6 +266,17 @@ export const TopBar: React.FC = () => {
               >
                 <span>Edit + Curves</span>
                 <span className="ws-layout-hint">MOGRT</span>
+              </button>
+              <button
+                type="button"
+                className="ws-layout-item"
+                onClick={() => {
+                  applyBuiltinWorkspacePreset('etiquette-folio');
+                  setLayoutsOpen(false);
+                }}
+              >
+                <span>Etiquette + Folio</span>
+                <span className="ws-layout-hint">Áudio + Notas</span>
               </button>
               <button
                 type="button"
@@ -303,11 +344,14 @@ export const TopBar: React.FC = () => {
         <button
           type="button"
           className={`icon-btn ${commandBarOpen ? 'active' : ''}`}
-          title="Comandos rápidos e Splits estilo terminal (Ctrl+K)"
-          aria-label="Abrir Command Bar"
-          onClick={() => setCommandBarOpen(!commandBarOpen)}
+          title={`Concierge — Buscar efeitos, transições, Plates e comandos (${conciergeShortcut})`}
+          aria-label="Abrir Concierge"
+          onClick={() => {
+            if (commandBarOpen) setCommandBarOpen(false);
+            else openConcierge('concierge');
+          }}
         >
-          <Terminal size={13} />
+          <Sparkles size={13} />
         </button>
 
         <button

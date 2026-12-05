@@ -1,4 +1,11 @@
-export type WorkspaceModuleId = 'browse' | 'edit' | 'effects' | 'controls' | 'curves';
+export type WorkspaceModuleId =
+  | 'browse'
+  | 'edit'
+  | 'effects'
+  | 'controls'
+  | 'curves'
+  | 'etiquette'
+  | 'folio';
 export type SplitDirection = 'horizontal' | 'vertical';
 export type WorkspaceDropZone = 'center' | 'left' | 'right' | 'top' | 'bottom';
 export type EffectsSubViewMode = 'presets' | 'catalog';
@@ -8,6 +15,7 @@ export type WorkspacePresetId =
   | 'effects-controls'
   | 'effects-curves'
   | 'edit-curves'
+  | 'etiquette-folio'
   | 'studio';
 
 export interface WorkspaceTabSpec {
@@ -57,6 +65,8 @@ export const MODULE_DEFAULT_TITLES: Record<WorkspaceModuleId, string> = {
   effects: 'Effects',
   controls: 'Effect Controls',
   curves: 'Curves',
+  etiquette: 'Etiquette',
+  folio: 'Folio',
 };
 
 let uidCounter = 1;
@@ -86,7 +96,9 @@ export function isWorkspaceModuleId(val: unknown): val is WorkspaceModuleId {
     val === 'edit' ||
     val === 'effects' ||
     val === 'controls' ||
-    val === 'curves'
+    val === 'curves' ||
+    val === 'etiquette' ||
+    val === 'folio'
   );
 }
 
@@ -163,6 +175,36 @@ export function createSinglePaneWorkspace(
 export function createWorkspacePreset(presetId: WorkspacePresetId): WorkspaceLayoutState {
   if (presetId === 'single') {
     return createSinglePaneWorkspace('browse');
+  }
+
+  if (presetId === 'etiquette-folio') {
+    return {
+      version: 1,
+      root: {
+        kind: 'split',
+        id: 'split-main',
+        direction: 'horizontal',
+        ratio: 0.45,
+        first: {
+          kind: 'group',
+          id: 'grp-etiquette',
+          tabIds: ['tab-etiquette'],
+          activeTabId: 'tab-etiquette',
+        },
+        second: {
+          kind: 'group',
+          id: 'grp-folio',
+          tabIds: ['tab-folio'],
+          activeTabId: 'tab-folio',
+        },
+      },
+      tabsById: {
+        'tab-etiquette': { id: 'tab-etiquette', module: 'etiquette' },
+        'tab-folio': { id: 'tab-folio', module: 'folio' },
+      },
+      focusedGroupId: 'grp-folio',
+      maximizedGroupId: null,
+    };
   }
 
   if (presetId === 'controls-curves') {

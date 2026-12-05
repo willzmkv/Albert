@@ -474,4 +474,90 @@ describe('prfpsetParser', () => {
     expect(blur.params[0].keyframes![0].outOffsetSeconds).toBeCloseTo(1.5, 6);
     expect(blur.params[0].keyframes![1].outOffsetSeconds).toBeCloseTo(0, 6);
   });
+
+  it('skips shortcut presets, flags ArbVideoComponentParam masks, and reads audio channel info', () => {
+    const EDGE_CASE_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<PremiereData Version="3">
+  <BinTree ObjectID="99" Version="1">
+    <RootBin ObjectRef="1"/>
+  </BinTree>
+  <BinTreeItem ObjectID="1" Version="1">
+    <Name>Presets</Name>
+    <Items Version="1">
+      <Item Index="0" ObjectRef="60"/>
+      <Item Index="1" ObjectRef="61"/>
+    </Items>
+  </BinTreeItem>
+  <TreeItem ObjectID="60" Version="1">
+    <Name>Shortcut Should Skip</Name>
+    <Data ObjectRef="2"/>
+  </TreeItem>
+  <TreeItem ObjectID="61" Version="1">
+    <Name>Masked Audio Combo</Name>
+    <Data ObjectRef="3"/>
+  </TreeItem>
+  <FilterPresetItem ObjectID="2" Version="1">
+    <EffectIsShorcut>true</EffectIsShorcut>
+    <FilterPresets Version="1">
+      <FilterPreset Index="0" ObjectRef="10"/>
+    </FilterPresets>
+  </FilterPresetItem>
+  <FilterPresetItem ObjectID="3" Version="1">
+    <EffectIsShorcut>false</EffectIsShorcut>
+    <FilterPresets Version="1">
+      <FilterPreset Index="0" ObjectRef="10"/>
+      <FilterPreset Index="1" ObjectRef="11"/>
+    </FilterPresets>
+  </FilterPresetItem>
+  <FilterPreset ObjectID="10" Version="1">
+    <Component ObjectRef="20"/>
+    <Type>0</Type>
+  </FilterPreset>
+  <FilterPreset ObjectID="11" Version="1">
+    <Component ObjectRef="21"/>
+    <Type>0</Type>
+  </FilterPreset>
+  <VideoFilterComponent ObjectID="20" Version="1">
+    <DisplayName>Gaussian Blur</DisplayName>
+    <MatchName>AE.ADBE Gaussian Blur 2</MatchName>
+    <Params Version="1">
+      <Param Index="0" ObjectRef="50"/>
+    </Params>
+  </VideoFilterComponent>
+  <AudioFilterComponent ObjectID="21" Version="1">
+    <DisplayName>Multiband Compressor</DisplayName>
+    <AudioComponent ObjectRef="41"/>
+    <MatchName>AE.ADBE MultibandCompressor</MatchName>
+    <Params Version="1"/>
+  </AudioFilterComponent>
+  <AudioComponent ObjectID="41" Version="1">
+    <ChannelType>2</ChannelType>
+    <ChannelLayout>
+      <ChannelLabel>0</ChannelLabel>
+      <ChannelLabel>1</ChannelLabel>
+      <ChannelLabel>2</ChannelLabel>
+      <ChannelLabel>3</ChannelLabel>
+      <ChannelLabel>4</ChannelLabel>
+      <ChannelLabel>5</ChannelLabel>
+    </ChannelLayout>
+  </AudioComponent>
+  <ArbVideoComponentParam ObjectID="50" Version="1">
+    <Name>Mask Path</Name>
+    <ParameterID>99</ParameterID>
+  </ArbVideoComponentParam>
+</PremiereData>`;
+
+    const presets = parsePrfpsetXml(EDGE_CASE_XML, 'edge.prfpset');
+    expect(presets).toHaveLength(1);
+    expect(presets[0].name).toBe('Masked Audio Combo');
+    expect(presets[0].maskLostEffects).toEqual(['Gaussian Blur']);
+
+    const vfx = presets[0].components[0];
+    expect(vfx.maskLost).toBe(true);
+
+    const afx = presets[0].components[1];
+    expect(afx.mediaType).toBe('audio');
+    expect(afx.channelType).toBe(2);
+    expect(afx.channelCount).toBe(6);
+  });
 });
