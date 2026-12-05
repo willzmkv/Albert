@@ -14,6 +14,39 @@ import {
   resolvePortableFreezePngPath,
 } from '../src/node/clipboardImageBridge';
 
+const VALID_PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+
+type ExecFileCallback = (err: Error | null, stdout: string, stderr: string) => void;
+type ExecFileHandler = (
+  file: string,
+  args: string[],
+  options: Record<string, unknown>,
+  cb: ExecFileCallback,
+) => void;
+
+function mockWindowsExecFile(handler: ExecFileHandler) {
+  const origGetNodeModule = fsBridge.getNodeModule;
+  vi.spyOn(fsBridge, 'getNodeProcess').mockReturnValue({
+    ...process,
+    platform: 'win32',
+  } as NodeJS.Process);
+  const execFileMock = vi.fn(handler);
+  vi.spyOn(fsBridge, 'getNodeModule').mockImplementation(((name: string) => {
+    if (name === 'child_process') return { execFile: execFileMock } as never;
+    return origGetNodeModule(name as never);
+  }) as typeof fsBridge.getNodeModule);
+  return execFileMock;
+}
+
+function extractTargetPathFromScript(encodedArg: string): string {
+  const script = Buffer.from(encodedArg, 'base64').toString('utf16le');
+  const match = /\$targetPath = '([^']+)'/.exec(script);
+  if (!match) {
+    throw new Error('Could not locate $targetPath in decoded PowerShell script');
+  }
+  return match[1].replace(/''/g, "'");
+}
+
 describe('clipboardImageBridge', () => {
   let tmpDir: string;
 
@@ -114,7 +147,7 @@ describe('clipboardImageBridge', () => {
       expect(() => buildCopyPngClipboardScript('   ')).toThrow();
     });
 
-    it('builds safe single-quoted read-clipboard PowerShell script handling image, file drop list, and NO_IMAGE', () => {
+    it('builds safe single-quoted read-clipboard PowerShell script validating all FileDropList files in try/catch', () => {
       const readPs = buildReadClipboardImageScript("C:\\Users\\O\u2019Brien\\frame'1.png");
       expect(readPs).toContain("$ErrorActionPreference = 'Stop'");
       expect(readPs).toContain('Add-Type -AssemblyName System.Windows.Forms,System.Drawing');
@@ -130,6 +163,14 @@ describe('clipboardImageBridge', () => {
       expect(readPs).toContain('.tiff');
       expect(readPs).toContain('OK_FILE');
       expect(readPs).toContain('NO_IMAGE');
+
+      const dropIdx = readPs.indexOf('ContainsFileDropList()');
+      const tryIdx = readPs.indexOf('try {', dropIdx);
+      const fromStreamIdx = readPs.indexOf('[System.Drawing.Image]::FromStream', dropIdx);
+      const pngBranchIdx = readPs.indexOf("if ($ext -eq '.png')", dropIdx);
+      expect(tryIdx).toBeGreaterThan(dropIdx);
+      expect(fromStreamIdx).toBeGreaterThan(tryIdx);
+      expect(pngBranchIdx).toBeGreaterThan(fromStreamIdx);
 
       expect(() => buildReadClipboardImageScript('')).toThrow();
     });
@@ -165,33 +206,39 @@ describe('clipboardImageBridge', () => {
   });
 
   describe('async execution helpers (mocked child_process, zero clipboard mutation)', () => {
-    it('returns { ok: false } without spawning PowerShell when copy source PNG is missing or blank', async () => {
-      const execFileMock = vi.fn();
-      const origGetNodeModule = fsBridge.getNodeModule;
-      vi.spyOn(fsBridge, 'getNodeModule').mockImplementation(((name: string) => {
-        if (name === 'child_process') return { execFile: execFileMock } as never;
-        return origGetNodeModule(name as never);
-      }) as typeof fsBridge.getNodeModule);
+    it('returns { ok: false } without spawning PowerShell for missing, blank, directory, 0-byte, or non-PNG inputs', async () => {
+      const execFileMock = mockWindowsExecFile((_f, _a, _o, cb) => cb(null, 'OK_COPIED\r\n', ''));
 
       const missingRes = await copyPngToClipboard(path.join(tmpDir, 'missing.png'));
       expect(missingRes.ok).toBe(false);
       expect(missingRes.error).toBeTruthy();
-      expect(execFileMock).not.toHaveBeenCalled();
 
       const blankRes = await copyPngToClipboard('   ');
       expect(blankRes.ok).toBe(false);
       expect(blankRes.error).toBeTruthy();
-      expect(execFileMock).not.toHaveBeenCalled();
 
       const dirRes = await copyPngToClipboard(tmpDir);
       expect(dirRes.ok).toBe(false);
       expect(dirRes.error).toBeTruthy();
+
+      const emptyPng = path.join(tmpDir, 'empty.png');
+      fs.writeFileSync(emptyPng, Buffer.alloc(0));
+      const emptyRes = await copyPngToClipboard(emptyPng);
+      expect(emptyRes.ok).toBe(false);
+      expect(emptyRes.error).toMatch(/PNG/i);
+
+      const bogusPng = path.join(tmpDir, 'fake.png');
+      fs.writeFileSync(bogusPng, Buffer.from('not-a-real-png-header'));
+      const bogusRes = await copyPngToClipboard(bogusPng);
+      expect(bogusRes.ok).toBe(false);
+      expect(bogusRes.error).toMatch(/PNG/i);
+
       expect(execFileMock).not.toHaveBeenCalled();
     });
 
     it('returns { ok: false } cleanly on non-win32 platforms without spawning PowerShell', async () => {
       const fakePng = path.join(tmpDir, 'sample.png');
-      fs.writeFileSync(fakePng, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      fs.writeFileSync(fakePng, VALID_PNG_BYTES);
 
       const execFileMock = vi.fn();
       const origGetNodeModule = fsBridge.getNodeModule;
@@ -216,37 +263,20 @@ describe('clipboardImageBridge', () => {
       expect(fs.existsSync(path.join(tmpDir, 'Fallback', 'Clipboard'))).toBe(false);
     });
 
-    it('encodes UTF-16LE Base64 PowerShell command with -STA when copying existing PNG', async () => {
+    it('encodes UTF-16LE Base64 PowerShell command with -STA when copying existing PNG and requires OK_COPIED', async () => {
       const fakePng = path.join(tmpDir, "clip'test.png");
-      fs.writeFileSync(fakePng, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]));
+      fs.writeFileSync(fakePng, VALID_PNG_BYTES);
 
       let capturedFile = '';
       let capturedArgs: string[] = [];
       let capturedOptions: Record<string, unknown> = {};
 
-      const origGetNodeModule = fsBridge.getNodeModule;
-      vi.spyOn(fsBridge, 'getNodeProcess').mockReturnValue({
-        ...process,
-        platform: 'win32',
-      } as NodeJS.Process);
-      vi.spyOn(fsBridge, 'getNodeModule').mockImplementation(((name: string) => {
-        if (name === 'child_process') {
-          return {
-            execFile: (
-              file: string,
-              args: string[],
-              options: Record<string, unknown>,
-              cb: (err: Error | null, stdout: string, stderr: string) => void,
-            ) => {
-              capturedFile = file;
-              capturedArgs = args;
-              capturedOptions = options;
-              cb(null, 'OK_COPIED\r\n', '');
-            },
-          } as never;
-        }
-        return origGetNodeModule(name as never);
-      }) as typeof fsBridge.getNodeModule);
+      mockWindowsExecFile((file, args, options, cb) => {
+        capturedFile = file;
+        capturedArgs = args;
+        capturedOptions = options;
+        cb(null, 'OK_COPIED\r\n', '');
+      });
 
       const res = await copyPngToClipboard(fakePng);
       expect(res).toEqual({ ok: true });
@@ -261,105 +291,72 @@ describe('clipboardImageBridge', () => {
 
       const decoded = Buffer.from(capturedArgs[4], 'base64').toString('utf16le');
       expect(decoded).toBe(buildCopyPngClipboardScript(fakePng));
+
+      mockWindowsExecFile((_file, _args, _options, cb) => {
+        cb(null, '\r\n', '');
+      });
+      const missingAck = await copyPngToClipboard(fakePng);
+      expect(missingAck.ok).toBe(false);
+      expect(missingAck.error).toBeTruthy();
+
+      mockWindowsExecFile((_file, _args, _options, cb) => {
+        cb(null, 'WRONG_TOKEN\r\n', '');
+      });
+      const wrongAck = await copyPngToClipboard(fakePng);
+      expect(wrongAck.ok).toBe(false);
+      expect(wrongAck.error).toContain('WRONG_TOKEN');
     });
 
-    it('returns { ok: false } cleanly and strips CLIXML wrapper when PowerShell copy fails', async () => {
+    it('returns { ok: false } cleanly, strips CLIXML anywhere, decodes hex escapes single-pass, and never leaks -EncodedCommand', async () => {
       const fakePng = path.join(tmpDir, 'clip.png');
-      fs.writeFileSync(fakePng, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      fs.writeFileSync(fakePng, VALID_PNG_BYTES);
 
-      const origGetNodeModule = fsBridge.getNodeModule;
-      vi.spyOn(fsBridge, 'getNodeProcess').mockReturnValue({
-        ...process,
-        platform: 'win32',
-      } as NodeJS.Process);
-      const execFileMock = vi
-        .fn()
-        .mockImplementationOnce(
-          (
-            _file: string,
-            _args: string[],
-            _options: Record<string, unknown>,
-            cb: (err: Error | null, stdout: string, stderr: string) => void,
-          ) => {
-            cb(
-              new Error('Command failed'),
-              '',
-              '#< CLIXML\r\n<Objs Version="1.1.0.1"><PR>Preparing</PR></Objs>\r\nAccess denied',
-            );
-          },
-        )
-        .mockImplementationOnce(
-          (
-            _file: string,
-            _args: string[],
-            _options: Record<string, unknown>,
-            cb: (err: Error | null, stdout: string, stderr: string) => void,
-          ) => {
-            cb(
-              new Error('Command failed: exit 1'),
-              '',
-              '#< CLIXML\r\n<Objs Version="1.1.0.1"><PR>Preparing</PR></Objs>',
-            );
-          },
-        )
-        .mockImplementationOnce(
-          (
-            _file: string,
-            _args: string[],
-            _options: Record<string, unknown>,
-            cb: (err: Error | null, stdout: string, stderr: string) => void,
-          ) => {
-            cb(
-              new Error('Command failed'),
-              '',
-              '#< CLIXML\r\n<Objs Version="1.1.0.1"><S S="Error">PNG &amp; path missing._x000D__x000A_</S></Objs>',
-            );
-          },
-        );
-      vi.spyOn(fsBridge, 'getNodeModule').mockImplementation(((name: string) => {
-        if (name === 'child_process') {
-          return { execFile: execFileMock } as never;
-        }
-        return origGetNodeModule(name as never);
-      }) as typeof fsBridge.getNodeModule);
+      const execFileMock = mockWindowsExecFile((_f, _a, _o, cb) => cb(null, 'OK_COPIED\r\n', ''));
+      execFileMock
+        .mockImplementationOnce((_f, _a, _o, cb) => {
+          cb(
+            new Error('Command failed: powershell.exe -EncodedCommand AAAA'),
+            '',
+            'Pre-warning\r\n#< CLIXML\r\n<Objs Version="1.1.0.1"><PR>Preparing</PR></Objs>\r\nAccess denied',
+          );
+        })
+        .mockImplementationOnce((_f, _a, _o, cb) => {
+          cb(
+            new Error('Command failed: powershell.exe -NoProfile -EncodedCommand SECRET_B64'),
+            '',
+            '#< CLIXML\r\n<Objs Version="1.1.0.1"><PR>Preparing</PR></Objs>',
+          );
+        })
+        .mockImplementationOnce((_f, _a, _o, cb) => {
+          cb(
+            new Error('Command failed'),
+            '',
+            '#< CLIXML\r\n<Objs Version="1.1.0.1"><S S="Error">PNG &amp; literal _x005F_x000A_ end._x000D__x000A_</S></Objs>\r\nExtra note',
+          );
+        });
 
       const res1 = await copyPngToClipboard(fakePng);
       expect(res1.ok).toBe(false);
-      expect(res1.error).toBe('Access denied');
+      expect(res1.error).toBe('Pre-warning\nAccess denied');
 
       const res2 = await copyPngToClipboard(fakePng);
       expect(res2.ok).toBe(false);
-      expect(res2.error).toBe('Command failed: exit 1');
+      expect(res2.error).toBe('PowerShell clipboard helper failed.');
+      expect(res2.error).not.toContain('-EncodedCommand');
+      expect(res2.error).not.toContain('SECRET_B64');
 
       const res3 = await copyPngToClipboard(fakePng);
       expect(res3.ok).toBe(false);
-      expect(res3.error).toBe('PNG & path missing.');
+      expect(res3.error).toBe('PNG & literal _x000A_ end.\nExtra note');
     });
 
     it('returns Portuguese NO_IMAGE error cleanly when clipboard has no image', async () => {
       const projPath = path.join(tmpDir, 'Proj', 'edit.prproj');
       const fallbackDir = path.join(tmpDir, 'Fallback');
 
-      const origGetNodeModule = fsBridge.getNodeModule;
-      vi.spyOn(fsBridge, 'getNodeProcess').mockReturnValue({
-        ...process,
-        platform: 'win32',
-      } as NodeJS.Process);
-      vi.spyOn(fsBridge, 'getNodeModule').mockImplementation(((name: string) => {
-        if (name === 'child_process') {
-          return {
-            execFile: (
-              _file: string,
-              _args: string[],
-              _options: Record<string, unknown>,
-              cb: (err: Error | null, stdout: string, stderr: string) => void,
-            ) => {
-              cb(null, 'NO_IMAGE\r\n', '');
-            },
-          } as never;
-        }
-        return origGetNodeModule(name as never);
-      }) as typeof fsBridge.getNodeModule);
+      mockWindowsExecFile((_f, _a, _o, cb) => {
+        cb(null, 'NO_IMAGE\r\n', '');
+      });
 
       const res = await readClipboardImageToPng(projPath, fallbackDir);
       expect(res).toEqual({
@@ -369,43 +366,23 @@ describe('clipboardImageBridge', () => {
       expect(fs.existsSync(path.join(tmpDir, 'Proj', 'Albert', 'Clipboard'))).toBe(true);
     });
 
-    it('reads clipboard image to portable project path when OK_IMAGE produces a non-empty PNG', async () => {
+    it('reads clipboard image to portable project path when OK_IMAGE produces a valid PNG', async () => {
       const projPath = path.join(tmpDir, 'Proj', 'edit.prproj');
       const fallbackDir = path.join(tmpDir, 'Fallback');
 
-      const origGetNodeModule = fsBridge.getNodeModule;
-      vi.spyOn(fsBridge, 'getNodeProcess').mockReturnValue({
-        ...process,
-        platform: 'win32',
-      } as NodeJS.Process);
-      vi.spyOn(fsBridge, 'getNodeModule').mockImplementation(((name: string) => {
-        if (name === 'child_process') {
-          return {
-            execFile: (
-              file: string,
-              args: string[],
-              options: Record<string, unknown>,
-              cb: (err: Error | null, stdout: string, stderr: string) => void,
-            ) => {
-              expect(file).toBe('powershell.exe');
-              expect(args.slice(0, 4)).toEqual([
-                '-NoProfile',
-                '-NonInteractive',
-                '-STA',
-                '-EncodedCommand',
-              ]);
-              expect(options).toMatchObject({ windowsHide: true, timeout: 15000 });
-              const script = Buffer.from(args[4], 'base64').toString('utf16le');
-              const match = /\$targetPath = '([^']+)'/.exec(script);
-              expect(match).not.toBeNull();
-              const outPng = match![1].replace(/''/g, "'");
-              fs.writeFileSync(outPng, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01, 0x02]));
-              cb(null, 'OK_IMAGE\r\n', '');
-            },
-          } as never;
-        }
-        return origGetNodeModule(name as never);
-      }) as typeof fsBridge.getNodeModule);
+      mockWindowsExecFile((file, args, options, cb) => {
+        expect(file).toBe('powershell.exe');
+        expect(args.slice(0, 4)).toEqual([
+          '-NoProfile',
+          '-NonInteractive',
+          '-STA',
+          '-EncodedCommand',
+        ]);
+        expect(options).toMatchObject({ windowsHide: true, timeout: 15000 });
+        const outPng = extractTargetPathFromScript(args[4]);
+        fs.writeFileSync(outPng, VALID_PNG_BYTES);
+        cb(null, 'OK_IMAGE\r\n', '');
+      });
 
       const res = await readClipboardImageToPng(projPath, fallbackDir);
       expect(res.ok).toBe(true);
@@ -413,33 +390,14 @@ describe('clipboardImageBridge', () => {
       expect(fs.existsSync(res.pngPath!)).toBe(true);
     });
 
-    it('reads clipboard file drop image to fallback path when OK_FILE produces a non-empty PNG', async () => {
+    it('reads clipboard file drop image to fallback path when OK_FILE produces a valid PNG', async () => {
       const fallbackDir = path.join(tmpDir, 'Fallback');
 
-      const origGetNodeModule = fsBridge.getNodeModule;
-      vi.spyOn(fsBridge, 'getNodeProcess').mockReturnValue({
-        ...process,
-        platform: 'win32',
-      } as NodeJS.Process);
-      vi.spyOn(fsBridge, 'getNodeModule').mockImplementation(((name: string) => {
-        if (name === 'child_process') {
-          return {
-            execFile: (
-              _file: string,
-              args: string[],
-              _options: Record<string, unknown>,
-              cb: (err: Error | null, stdout: string, stderr: string) => void,
-            ) => {
-              const script = Buffer.from(args[4], 'base64').toString('utf16le');
-              const match = /\$targetPath = '([^']+)'/.exec(script);
-              const outPng = match![1].replace(/''/g, "'");
-              fs.writeFileSync(outPng, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]));
-              cb(null, 'OK_FILE\r\n', '');
-            },
-          } as never;
-        }
-        return origGetNodeModule(name as never);
-      }) as typeof fsBridge.getNodeModule);
+      mockWindowsExecFile((_file, args, _options, cb) => {
+        const outPng = extractTargetPathFromScript(args[4]);
+        fs.writeFileSync(outPng, VALID_PNG_BYTES);
+        cb(null, 'OK_FILE\r\n', '');
+      });
 
       const res = await readClipboardImageToPng('', fallbackDir);
       expect(res.ok).toBe(true);
@@ -447,53 +405,47 @@ describe('clipboardImageBridge', () => {
       expect(fs.existsSync(res.pngPath!)).toBe(true);
     });
 
-    it('rejects empty or missing PNG output even when PowerShell returns OK_IMAGE or OK_FILE', async () => {
+    it('rejects unexpected status and cleans up 0-byte, corrupt, or missing PNG outputs', async () => {
       const fallbackDir = path.join(tmpDir, 'Fallback');
-      const origGetNodeModule = fsBridge.getNodeModule;
-      vi.spyOn(fsBridge, 'getNodeProcess').mockReturnValue({
-        ...process,
-        platform: 'win32',
-      } as NodeJS.Process);
-      const execFileMock = vi
-        .fn()
-        .mockImplementationOnce(
-          (
-            _file: string,
-            args: string[],
-            _options: Record<string, unknown>,
-            cb: (err: Error | null, stdout: string, stderr: string) => void,
-          ) => {
-            const script = Buffer.from(args[4], 'base64').toString('utf16le');
-            const match = /\$targetPath = '([^']+)'/.exec(script);
-            const outPng = match![1].replace(/''/g, "'");
-            fs.writeFileSync(outPng, Buffer.alloc(0));
-            cb(null, 'OK_FILE\r\n', '');
-          },
-        )
-        .mockImplementationOnce(
-          (
-            _file: string,
-            _args: string[],
-            _options: Record<string, unknown>,
-            cb: (err: Error | null, stdout: string, stderr: string) => void,
-          ) => {
-            // Intentionally do not write the PNG file
-            cb(null, 'OK_IMAGE\r\n', '');
-          },
-        );
+      let emptyOutPng = '';
+      let corruptOutPng = '';
 
-      vi.spyOn(fsBridge, 'getNodeModule').mockImplementation(((name: string) => {
-        if (name === 'child_process') return { execFile: execFileMock } as never;
-        return origGetNodeModule(name as never);
-      }) as typeof fsBridge.getNodeModule);
+      const execFileMock = mockWindowsExecFile((_f, _a, _o, cb) => cb(null, 'NO_IMAGE\r\n', ''));
+      execFileMock
+        .mockImplementationOnce((_file, args, _options, cb) => {
+          emptyOutPng = extractTargetPathFromScript(args[4]);
+          fs.writeFileSync(emptyOutPng, Buffer.alloc(0));
+          cb(null, 'OK_FILE\r\n', '');
+        })
+        .mockImplementationOnce((_file, args, _options, cb) => {
+          corruptOutPng = extractTargetPathFromScript(args[4]);
+          fs.writeFileSync(corruptOutPng, Buffer.from('corrupt-bytes-here'));
+          cb(null, 'OK_IMAGE\r\n', '');
+        })
+        .mockImplementationOnce((_file, _args, _options, cb) => {
+          cb(null, 'OK_IMAGE\r\n', '');
+        })
+        .mockImplementationOnce((_file, _args, _options, cb) => {
+          cb(null, 'WEIRD_STATUS\r\n', '');
+        });
 
       const emptyRes = await readClipboardImageToPng('', fallbackDir);
       expect(emptyRes.ok).toBe(false);
       expect(emptyRes.error).toBeTruthy();
+      expect(fs.existsSync(emptyOutPng)).toBe(false);
+
+      const corruptRes = await readClipboardImageToPng('', fallbackDir);
+      expect(corruptRes.ok).toBe(false);
+      expect(corruptRes.error).toBeTruthy();
+      expect(fs.existsSync(corruptOutPng)).toBe(false);
 
       const missingRes = await readClipboardImageToPng('', fallbackDir);
       expect(missingRes.ok).toBe(false);
       expect(missingRes.error).toBeTruthy();
+
+      const weirdRes = await readClipboardImageToPng('', fallbackDir);
+      expect(weirdRes.ok).toBe(false);
+      expect(weirdRes.error).toContain('WEIRD_STATUS');
     });
 
     it('never throws unhandled rejections on blank paths or execFile failures in readClipboardImageToPng', async () => {
@@ -502,26 +454,9 @@ describe('clipboardImageBridge', () => {
       expect(blankRes.error).toBeTruthy();
 
       const fallbackDir = path.join(tmpDir, 'Fallback');
-      const origGetNodeModule = fsBridge.getNodeModule;
-      vi.spyOn(fsBridge, 'getNodeProcess').mockReturnValue({
-        ...process,
-        platform: 'win32',
-      } as NodeJS.Process);
-      vi.spyOn(fsBridge, 'getNodeModule').mockImplementation(((name: string) => {
-        if (name === 'child_process') {
-          return {
-            execFile: (
-              _file: string,
-              _args: string[],
-              _options: Record<string, unknown>,
-              cb: (err: Error | null, stdout: string, stderr: string) => void,
-            ) => {
-              cb(new Error('spawn ENOENT'), '', '');
-            },
-          } as never;
-        }
-        return origGetNodeModule(name as never);
-      }) as typeof fsBridge.getNodeModule);
+      mockWindowsExecFile((_file, _args, _options, cb) => {
+        cb(new Error('spawn ENOENT'), '', '');
+      });
 
       const errRes = await readClipboardImageToPng('', fallbackDir);
       expect(errRes.ok).toBe(false);

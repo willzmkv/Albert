@@ -13,13 +13,65 @@ export interface ClipboardReadResult {
 
 const NO_IMAGE_ERROR = 'Nenhuma imagem encontrada na area de transferencia.';
 const WIN_ONLY_ERROR = 'Area de transferencia de imagens suportada apenas no Windows.';
+const GENERIC_PS_ERROR = 'PowerShell clipboard helper failed.';
 const POWERSHELL_TIMEOUT_MS = 15000;
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
+
+function sanitizeNonEmptyPathInput(value: unknown): string {
+  return typeof value === 'string' ? value.replace(/\0/g, '').trim() : '';
+}
 
 function sanitizeStamp(stamp?: number): number {
   if (typeof stamp === 'number' && Number.isFinite(stamp)) {
     return Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(stamp)));
   }
   return Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(Date.now())));
+}
+
+function getLastOutputLine(stdout: string): string {
+  return (
+    stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .pop() ?? ''
+  );
+}
+
+function hasValidPngSignature(
+  filePath: string,
+  fsModule: ReturnType<typeof getNodeModule<'fs'>>,
+): boolean {
+  const stat = typeof fsModule.statSync === 'function' ? fsModule.statSync(filePath) : null;
+  if (stat && (!stat.isFile() || stat.size < PNG_SIGNATURE.length)) {
+    return false;
+  }
+
+  const NodeBuffer = getNodeBuffer();
+  let header: Uint8Array;
+  if (typeof fsModule.openSync === 'function' && typeof fsModule.readSync === 'function') {
+    const buf = NodeBuffer.alloc(PNG_SIGNATURE.length);
+    const fd = fsModule.openSync(filePath, 'r');
+    let bytesRead = 0;
+    try {
+      bytesRead = fsModule.readSync(fd, buf, 0, PNG_SIGNATURE.length, 0);
+    } finally {
+      if (typeof fsModule.closeSync === 'function') {
+        fsModule.closeSync(fd);
+      }
+    }
+    if (bytesRead < PNG_SIGNATURE.length) return false;
+    header = buf;
+  } else {
+    const raw = fsModule.readFileSync(filePath);
+    if (!raw || raw.length < PNG_SIGNATURE.length) return false;
+    header = raw;
+  }
+
+  for (let i = 0; i < PNG_SIGNATURE.length; i += 1) {
+    if (header[i] !== PNG_SIGNATURE[i]) return false;
+  }
+  return true;
 }
 
 function resolvePortableMediaPath(
@@ -30,8 +82,8 @@ function resolvePortableMediaPath(
   stamp?: number,
 ): string {
   const path = getNodeModule('path');
-  const cleanProject = typeof projectPath === 'string' ? projectPath.replace(/\0/g, '').trim() : '';
-  const cleanFallback = typeof fallbackDir === 'string' ? fallbackDir.replace(/\0/g, '').trim() : '';
+  const cleanProject = sanitizeNonEmptyPathInput(projectPath);
+  const cleanFallback = sanitizeNonEmptyPathInput(fallbackDir);
   const fileName = `${filePrefix}-${sanitizeStamp(stamp)}.png`;
 
   if (cleanProject && path.isAbsolute(cleanProject)) {
@@ -94,7 +146,7 @@ export function escapePsSingleQuoted(value: string): string {
  * Windows clipboard without holding a file lock on disk.
  */
 export function buildCopyPngClipboardScript(pngPath: string): string {
-  const cleanPath = typeof pngPath === 'string' ? pngPath.replace(/\0/g, '').trim() : '';
+  const cleanPath = sanitizeNonEmptyPathInput(pngPath);
   if (!cleanPath) {
     throw new Error('pngPath must be a non-empty string.');
   }
@@ -131,7 +183,7 @@ export function buildCopyPngClipboardScript(pngPath: string): string {
  * Windows clipboard (bitmap or supported image file drop list) and writes it as PNG.
  */
 export function buildReadClipboardImageScript(targetPngPath: string): string {
-  const cleanPath = typeof targetPngPath === 'string' ? targetPngPath.replace(/\0/g, '').trim() : '';
+  const cleanPath = sanitizeNonEmptyPathInput(targetPngPath);
   if (!cleanPath) {
     throw new Error('targetPngPath must be a non-empty string.');
   }
@@ -171,13 +223,6 @@ export function buildReadClipboardImageScript(targetPngPath: string): string {
     '      if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }',
     '      $ext = [System.IO.Path]::GetExtension($candidate).ToLowerInvariant()',
     '      if ($allowed -notcontains $ext) { continue }',
-    "      if ($ext -eq '.png') {",
-    '        if (-not [string]::Equals($candidate, $targetPath, [System.StringComparison]::OrdinalIgnoreCase)) {',
-    '          [System.IO.File]::Copy($candidate, $targetPath, $true)',
-    '        }',
-    "        Write-Output 'OK_FILE'",
-    '        exit 0',
-    '      }',
     '      $msIn = $null',
     '      $msOut = $null',
     '      $srcImg = $null',
@@ -185,9 +230,15 @@ export function buildReadClipboardImageScript(targetPngPath: string): string {
     '        $bytes = [System.IO.File]::ReadAllBytes($candidate)',
     '        $msIn = New-Object System.IO.MemoryStream(,$bytes)',
     '        $srcImg = [System.Drawing.Image]::FromStream($msIn)',
-    '        $msOut = New-Object System.IO.MemoryStream',
-    '        $srcImg.Save($msOut, [System.Drawing.Imaging.ImageFormat]::Png)',
-    '        [System.IO.File]::WriteAllBytes($targetPath, $msOut.ToArray())',
+    "        if ($ext -eq '.png') {",
+    '          if (-not [string]::Equals($candidate, $targetPath, [System.StringComparison]::OrdinalIgnoreCase)) {',
+    '            [System.IO.File]::WriteAllBytes($targetPath, $bytes)',
+    '          }',
+    '        } else {',
+    '          $msOut = New-Object System.IO.MemoryStream',
+    '          $srcImg.Save($msOut, [System.Drawing.Imaging.ImageFormat]::Png)',
+    '          [System.IO.File]::WriteAllBytes($targetPath, $msOut.ToArray())',
+    '        }',
     "        Write-Output 'OK_FILE'",
     '        exit 0',
     '      } catch {',
@@ -204,32 +255,47 @@ export function buildReadClipboardImageScript(targetPngPath: string): string {
   ].join('\n');
 }
 
+function decodeClixmlErrorText(raw: string): string {
+  return raw
+    .replace(/_x([0-9a-fA-F]{4})_/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&')
+    .replace(/\r\n?/g, '\n')
+    .trim();
+}
+
 function cleanPowerShellStderr(stderr: string): string {
   const trimmed = stderr.trim();
   if (!trimmed) return '';
-  if (!/^#< CLIXML/i.test(trimmed)) return trimmed;
-
-  const withoutClixml = trimmed
-    .replace(/^#< CLIXML\r?\n?/i, '')
-    .replace(/<Objs[\s\S]*?<\/Objs>/gi, '')
-    .trim();
-  if (withoutClixml) return withoutClixml;
 
   const errorSegments: string[] = [];
-  const errRe = /<S S="Error">([\s\S]*?)<\/S>/gi;
+  const errRe = /<S\s+S="Error">([\s\S]*?)<\/S>/gi;
   let match: RegExpExecArray | null;
   while ((match = errRe.exec(trimmed)) !== null) {
-    const cleaned = match[1]
-      .replace(/_x000D__x000A_|_x000A_|_x000D_/g, '\n')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/&apos;/g, "'")
-      .replace(/&amp;/g, '&')
-      .trim();
+    const cleaned = decodeClixmlErrorText(match[1]);
     if (cleaned) errorSegments.push(cleaned);
   }
+
+  const plainText = trimmed
+    .replace(/#<\s*CLIXML\r?\n?/gi, '')
+    .replace(/<Objs\b[\s\S]*?<\/Objs>\r?\n?/gi, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/\n{2,}/g, '\n')
+    .trim();
+
+  if (plainText) errorSegments.push(plainText);
   return errorSegments.join('\n').trim();
+}
+
+function sanitizeExecErrorMessage(err: Error): string {
+  const msg = (err.message || '').trim();
+  if (!msg || /-EncodedCommand\b|#<\s*CLIXML|<Objs\b/i.test(msg)) {
+    return GENERIC_PS_ERROR;
+  }
+  return msg;
 }
 
 function runPowerShellStaScript(
@@ -254,7 +320,7 @@ function runPowerShellStaScript(
               ok: false,
               stdout: outStr,
               stderr: errStr,
-              error: cleanErr || err.message || 'PowerShell execution failed.',
+              error: cleanErr || sanitizeExecErrorMessage(err),
             });
             return;
           }
@@ -266,7 +332,7 @@ function runPowerShellStaScript(
         ok: false,
         stdout: '',
         stderr: '',
-        error: err instanceof Error ? err.message : String(err),
+        error: err instanceof Error ? sanitizeExecErrorMessage(err) : String(err),
       });
     }
   });
@@ -278,7 +344,7 @@ function runPowerShellStaScript(
 export async function copyPngToClipboard(pngPath: string): Promise<ClipboardCopyResult> {
   try {
     const fs = getNodeModule('fs');
-    const cleanPath = typeof pngPath === 'string' ? pngPath.replace(/\0/g, '').trim() : '';
+    const cleanPath = sanitizeNonEmptyPathInput(pngPath);
     if (!cleanPath) {
       return { ok: false, error: 'Caminho da imagem PNG invalido.' };
     }
@@ -289,6 +355,9 @@ export async function copyPngToClipboard(pngPath: string): Promise<ClipboardCopy
     if (stat && !stat.isFile()) {
       return { ok: false, error: `Caminho nao aponta para um arquivo PNG: ${cleanPath}` };
     }
+    if (!hasValidPngSignature(cleanPath, fs)) {
+      return { ok: false, error: `Arquivo PNG invalido ou corrompido: ${cleanPath}` };
+    }
     if (getNodeProcess().platform !== 'win32') {
       return { ok: false, error: WIN_ONLY_ERROR };
     }
@@ -298,6 +367,17 @@ export async function copyPngToClipboard(pngPath: string): Promise<ClipboardCopy
     if (!execRes.ok) {
       return { ok: false, error: execRes.error || 'Falha ao copiar imagem para a area de transferencia.' };
     }
+
+    const status = getLastOutputLine(execRes.stdout);
+    if (status !== 'OK_COPIED') {
+      return {
+        ok: false,
+        error: status
+          ? `Resposta inesperada ao copiar imagem: ${status}`
+          : 'Falha ao confirmar copia da imagem para a area de transferencia.',
+      };
+    }
+
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -328,13 +408,7 @@ export async function readClipboardImageToPng(
       return { ok: false, error: execRes.error || 'Falha ao ler imagem da area de transferencia.' };
     }
 
-    const status =
-      execRes.stdout
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean)
-        .pop() ?? '';
-
+    const status = getLastOutputLine(execRes.stdout);
     if (status === 'NO_IMAGE') {
       return { ok: false, error: NO_IMAGE_ERROR };
     }
@@ -348,14 +422,19 @@ export async function readClipboardImageToPng(
     if (!fs.existsSync(targetPngPath)) {
       return { ok: false, error: 'Arquivo PNG nao foi criado a partir da area de transferencia.' };
     }
-    const stat = fs.statSync(targetPngPath);
-    if (!stat.isFile() || stat.size <= 0) {
+    const stat = typeof fs.statSync === 'function' ? fs.statSync(targetPngPath) : null;
+    if ((stat && (!stat.isFile() || stat.size <= 0)) || !hasValidPngSignature(targetPngPath, fs)) {
       try {
-        fs.unlinkSync(targetPngPath);
+        if (!stat || stat.isFile()) {
+          fs.unlinkSync(targetPngPath);
+        }
       } catch {
         // ignore cleanup error
       }
-      return { ok: false, error: 'Arquivo PNG gerado a partir da area de transferencia esta vazio.' };
+      return {
+        ok: false,
+        error: 'Arquivo PNG gerado a partir da area de transferencia esta vazio ou invalido.',
+      };
     }
 
     return { ok: true, pngPath: targetPngPath };
