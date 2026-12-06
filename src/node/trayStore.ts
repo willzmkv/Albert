@@ -49,6 +49,7 @@ const VALID_ALIGN_ATS = new Set<TrayInsertOptions['alignAt']>([
   'selection-start',
   'selection-center',
   'saved-time',
+  'transition-cut',
 ]);
 const VALID_DURATION_MODES = new Set<TrayInsertOptions['durationMode']>([
   'saved',
@@ -337,6 +338,10 @@ function sanitizeTrayClipEntry(raw: unknown): TrayClipEntry | null {
   const mogrtPath = sanitizeRequiredString(raw.mogrtPath);
   if (mogrtPath) out.mogrtPath = mogrtPath;
 
+  if (typeof raw.isAdjustmentLayer === 'boolean') {
+    out.isAdjustmentLayer = raw.isAdjustmentLayer;
+  }
+
   const syntheticSpec = sanitizeSyntheticSpec(raw.syntheticSpec);
   if (syntheticSpec) out.syntheticSpec = syntheticSpec;
 
@@ -526,6 +531,23 @@ export function sanitizeTrayItem(raw: unknown): TrayItem | null {
       ? explicitDuration
       : computeTotalDurationTicks(clips);
 
+  let transitionCutOffsetTicks: string | undefined;
+  if (raw.transitionCutOffsetTicks !== undefined && raw.transitionCutOffsetTicks !== null) {
+    const sanitizedCut = sanitizeTicksString(raw.transitionCutOffsetTicks, '');
+    if (sanitizedCut !== '') {
+      const maxCut = BigInt(totalDurationTicks);
+      const parsedCut = BigInt(sanitizedCut);
+      transitionCutOffsetTicks = (parsedCut > maxCut ? maxCut : parsedCut).toString();
+    } else if (
+      (typeof raw.transitionCutOffsetTicks === 'string' &&
+        /^-?\d+$/.test(raw.transitionCutOffsetTicks.trim())) ||
+      (typeof raw.transitionCutOffsetTicks === 'number' &&
+        Number.isFinite(raw.transitionCutOffsetTicks))
+    ) {
+      transitionCutOffsetTicks = '0';
+    }
+  }
+
   let videoClipCount = 0;
   let audioClipCount = 0;
   for (const clip of clips) {
@@ -544,6 +566,7 @@ export function sanitizeTrayItem(raw: unknown): TrayItem | null {
     videoClipCount,
     audioClipCount,
     savedStartTicks: sanitizeTicksString(raw.savedStartTicks),
+    ...(transitionCutOffsetTicks !== undefined ? { transitionCutOffsetTicks } : {}),
     defaultInsertOptions: sanitizeTrayInsertOptions(raw.defaultInsertOptions),
     clips,
   };

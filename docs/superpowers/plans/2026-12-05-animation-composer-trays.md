@@ -16,6 +16,34 @@
 
 ---
 
+## Painel de Progresso
+
+**Última atualização:** 2026-12-05 23:08 (Wave 1–3 concluídas: cross-review duplo completo, `41/41` arquivos / `309/309` testes Vitest, `npm run build` + `npm run deploy` com paridade SHA-256)
+
+| Task | Escopo | Agente / Revisor | Status |
+|---|---|---|---|
+| **Task 1 (Wave 1)** | `src/shared/types.ts`, `src/shared/traysLayout.ts`, `tests/traysLayout.test.ts` | Coordenador (`35383bf`) | `[x]` Concluída (`9/9` Vitest) |
+| **Task 2 (Wave 2)** | `src/node/mogrtPackager.ts`, `tests/mogrtPackager.test.ts` | Impl: Agente 007 · Rev: Agente X | `[x]` Concluída e revisada (`4/4` Vitest) |
+| **Task 3 (Wave 2)** | `src/node/valetPrprojBuilder.ts`, `tests/valetPrprojBuilder.test.ts` | Impl: Agente 007 · Rev: Agente X | `[x]` Concluída e revisada (`6/6` Vitest) |
+| **Task 4 (Wave 2)** | `src/jsx/effectsHost.ts`, `tests/effectsHost.test.ts` | Impl: Agente 007 · Rev: Agente X | `[x]` Concluída e revisada (`18/18` Vitest + ES3) |
+| **Task 5 (Wave 2)** | `src/node/trayStore.ts`, `tests/trayStore.test.ts` | Impl: Agente 47 · Rev: Agente 007 | `[x]` Concluída e revisada (`7/7` Vitest) |
+| **Task 6 (Wave 2)** | `src/jsx/traysHost.ts`, `src/jsx/index.ts`, `src/client/cepBridge.ts`, `tests/valetAndTraysHost.test.ts`, `tests/jsxHostApi.test.ts` | Impl: Agente 47 · Rev: Agente 007 + X | `[x]` Concluída e revisada (`29/29` `valetAndTraysHost` + `7/7` `jsxHostApi` + `tsc` 0 erros + ES3) |
+| **Task 7 (Wave 2)** | `src/client/state/useAlbertStore.ts`, `TraysSubView.tsx`, `theme.css`, `tests/useAlbertStore.test.ts` | Impl: Agente X · Rev: Agente 007 + 47 | `[x]` Concluída e revisada duplamente (`41/41` Vitest; `tsc --noEmit` 0 erros) |
+| **Task 8 (Wave 3)** | `vitest`, `typecheck`, `build`, `deploy`, SHA-256, commit final | Coordenador | `[x]` Concluída (`41/41` suites / `309/309` testes, deploy CEP sincronizado) |
+
+**Notas de Revisão (Rodadas 1 e 2):**
+- **Agente 007 revisou Tasks 5 e 7 (Rodada 1):** corrigiu `prepareTrayInsertResources` (`syntheticSpec.width/height` fallback), guardas de `snap` nulo, `isSafeRecordKey(clip.id)`, `resolveClipAegraphicPath`, `try/catch` por clipe em `ensureSyntheticMediaPrprojFile`, deduplicação de warnings em `summarizeTrayFeedback`, guarda `!hasVideo && !hasAudio` em `prepareTrayBricksDrag`, propagação de `traysError` em `runValetSlotAction` e limpeza de `traysWarning`.
+- **Agente 47 concluiu Task 6 (Rodada 1):** corrigiu `cloneNormalizedTrayEntry` (`isAdjustmentLayer`), `loadTrayPayloadFromOpts` (`filePackagedMogrtMap`), `resolveSyntheticPrprojPath`/`resolveProjectItemForEntry` (`strictSyntheticNameHint: false` + `mogrt+isAdjustmentLayer`), implementou `resolveTransitionCutAnchorTicks`, `insertMogrtTrayEntry` (`packagedMogrtPathsByKey`, guarda `.aegraphic`, `fixMogrtScale`), fallback `.prproj -> .mogrt`, `inPoint`/`outPoint` trim em `finalizePlacedTrayClip`, `insertTraySelectionCore` + `dropBricksTrayAction`, `v26` em `index.ts`/`cepBridge.ts` e testes em `valetAndTraysHost.test.ts` (`29/29`).
+- **Agente X revisou Tasks 2, 3 e 4 (Rodada 1):**
+  - `mogrtPackager.ts`: normalização segura de `Color` (`0..255` e `NaN/Infinity` → `0..1`), `Point2D`/`fontSize`/`durationSeconds` finitos (cap `86400s`), isolamento de `cacheSeed`, validação em `isValidCachedMogrt`, suporte `UTF-16LE`/`UTF-8 BOM` em `*_exportReport.txt`, coalescing concorrente (`inFlightPackaging`) e `sleepSyncMs` via `Atomics.wait` com fallback monotônico.
+  - `valetPrprojBuilder.ts`: separador `\0` em `seedBase`, suporte `isAdjustmentLayer` explícito + isolamento no nome de cache, `EEXIST` retryable, `Atomics.wait` em `sleepSyncMs`, `isValidCachedPrproj` checando `<PremiereData`.
+  - `effectsHost.ts`: `isArrayLike` rejeitando `[object String]`, `readParamSnapshot` normalizando `undefined → null`, proteção por `displayName` para `Graphic Parameters`/`Parâmetros Gráficos` sem `matchName`, guarda `areKeyframesSupported()` em `applyCapturedParamsToComponent`, reutilização por referência exata em `preExistingNonBuiltIn` (evitando duplicar `Transform`).
+- **Agente X atualizou `tests/jsxHostApi.test.ts` (Rodada 2):** alinhou expectativas para `'2026-12-05-v26'`, adicionou validação de `$.albert.dropBricksTray` e cobertura de `hostApi.dropBricksTray` (inline, fallback `>32KB` com cleanup e `packagedMogrtPathsByKey`).
+- **Agente 47 revisou edições finais da Task 7 (Rodada 2):** incluiu `prep.warnings` em `executeTrayHostAction` quando `!res.ok` sem `res.message`, adicionou `{...blockHtml5DragProps}` em `.tray-options-grid` (`TraysSubView.tsx:510`), endureceu layout responsivo/container queries em `theme.css` (`@container trays-pane (max-width: 310px)` + `@media` fallback) e adicionou casos de borda em `tests/useAlbertStore.test.ts` (`41/41` verdes, `tsc --noEmit` 0 erros).
+- **Agente 007 revisou Task 6 (Rodada 2):** corrigiu dois bugs reais em `src/jsx/traysHost.ts` — (1) `forcedDropTracks` no DnD (`trackPlacement: 'relative'`) agora sobrescreve `selectedVideoTracks`/`selectedAudioTracks` para impedir que seleção prévia da timeline desvie o drop; (2) adicionado helper ES3 `mergeStringMaps` para impedir que objeto inline vazio `{}` em `opts` mascare `fileSyntheticMap`/`filePackagedMogrtMap` carregados de `trayFilePath`. Adicionados casos de regressão 4b e 4c em `tests/valetAndTraysHost.test.ts` (`29/29` verdes, ES3 `0` violações, `tsc --noEmit` `0` erros).
+
+---
+
 ## File Map
 
 ### Create
@@ -52,16 +80,16 @@
 - Modify: `src/shared/traysLayout.ts:175-213`
 - Test: `tests/traysLayout.test.ts`
 
-- [ ] **Step 1: Escrever testes que falham em `tests/traysLayout.test.ts`**
+- [x] **Step 1: Escrever testes que falham em `tests/traysLayout.test.ts`**
 
 Adicionar casos cobrindo `computeTrayAnchorTimeSec('transition-cut', ...)` com `nearestCutSec` e `transitionCutOffsetSec` (incluindo fallback para `playheadSec` quando não há corte e clamp `>= 0`).
 
-- [ ] **Step 2: Rodar o teste para confirmar falha**
+- [x] **Step 2: Rodar o teste para confirmar falha**
 
 Run: `npx vitest run tests/traysLayout.test.ts`
 Expected: FAIL porque `'transition-cut'` / `nearestCutSec` / `transitionCutOffsetSec` ainda não existem.
 
-- [ ] **Step 3: Atualizar `src/shared/types.ts` e `src/shared/traysLayout.ts`**
+- [x] **Step 3: Atualizar `src/shared/types.ts` e `src/shared/traysLayout.ts`**
 
 Em `src/shared/types.ts`:
 - Em `TrayClipEntry`: adicionar `isAdjustmentLayer?: boolean;`.
@@ -82,11 +110,11 @@ Em `src/shared/traysLayout.ts`:
     }
 ```
 
-- [ ] **Step 4: Rodar `npx vitest run tests/traysLayout.test.ts`**
+- [x] **Step 4: Rodar `npx vitest run tests/traysLayout.test.ts`**
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit da Wave 1**
+- [x] **Step 5: Commit da Wave 1**
 
 ```powershell
 git add src/shared/types.ts src/shared/traysLayout.ts tests/traysLayout.test.ts
@@ -103,7 +131,7 @@ git commit -m "feat(shared): add transition-cut align mode and isAdjustmentLayer
 - Create: `src/node/mogrtPackager.ts`
 - Test: `tests/mogrtPackager.test.ts`
 
-- [ ] **Step 1: Escrever teste unitário em `tests/mogrtPackager.test.ts`**
+- [x] **Step 1: Escrever teste unitário em `tests/mogrtPackager.test.ts`**
 
 Criar um `.aegraphic` sintético em memória com JSZip contendo um `.aep` mínimo (usando o mesmo builder binário de `tests/mogrtParser.test.ts` ou fixture controlada com `CCtl`) + `_exportReport.txt` contendo `Collected comps:` / metadata; chamar `ensurePackagedMogrtFromAegraphic(cacheDir, { aegraphicPath, width: 3840, height: 2160, frameRate: 29.97, durationSeconds: 0.5005, clipName: 'Simple Shapes 1 (4004ab0a)' })`, abrir o `.mogrt` gerado com `parseMogrtFile()` (`src/node/mogrtParser.ts`), verificar:
   - `definition.json` e `project.aegraphic` existem no ZIP;
@@ -111,11 +139,11 @@ Criar um `.aegraphic` sintético em memória com JSZip contendo um `.aep` mínim
   - `width === 3840`, `height === 2160`, `frameRate` compatível (~29.97), `durationSeconds` preservado, `capsuleName` e `controls` preenchidos;
   - Segunda chamada retorna o mesmo caminho em cache sem regravar se arquivo já existe e é válido.
 
-- [ ] **Step 2: Rodar `npx vitest run tests/mogrtPackager.test.ts`**
+- [x] **Step 2: Rodar `npx vitest run tests/mogrtPackager.test.ts`**
 
 Expected: FAIL (módulo `mogrtPackager.ts` não existe).
 
-- [ ] **Step 3: Implementar `src/node/mogrtPackager.ts`**
+- [x] **Step 3: Implementar `src/node/mogrtPackager.ts`**
 
 Exportar `ensurePackagedMogrtFromAegraphic(cacheDir: string, opts: PackageAegraphicOptions): Promise<string>`:
 - Valida `cacheDir` e `fs.existsSync(opts.aegraphicPath)`.
@@ -134,7 +162,7 @@ Exportar `ensurePackagedMogrtFromAegraphic(cacheDir: string, opts: PackageAegrap
 - Gera UUID v4 determinístico via SHA-256 caso `capsuleId` esteja vazio.
 - Grava ZIP (`definition.json` + `project.aegraphic`) em `<cacheDir>/mogrts/<slug>-<hash>.mogrt` via escrita atômica (`.tmp` + rename com retry).
 
-- [ ] **Step 4: Rodar `npx vitest run tests/mogrtPackager.test.ts`**
+- [x] **Step 4: Rodar `npx vitest run tests/mogrtPackager.test.ts`**
 
 Expected: PASS.
 
@@ -146,7 +174,7 @@ Expected: PASS.
 - Modify: `src/node/valetPrprojBuilder.ts:31-53,160-325,386-450`
 - Test: `tests/valetPrprojBuilder.test.ts`
 
-- [ ] **Step 1: Escrever teste em `tests/valetPrprojBuilder.test.ts`**
+- [x] **Step 1: Escrever teste em `tests/valetPrprojBuilder.test.ts`**
 
 Testar `buildSyntheticMediaPrprojXml` e `ensureSyntheticMediaPrprojFile` quando `aegraphicMediaPath` é fornecido junto com `kind: 'adjustment'`:
 - `<IsAdjustmentLayer>true</IsAdjustmentLayer>` presente no `<MasterClip>`;
@@ -155,19 +183,19 @@ Testar `buildSyntheticMediaPrprojXml` e `ensureSyntheticMediaPrprojFile` quando 
 - `<ImplementationID>ec341e53-60c2-4d89-abfc-bdb5c0ff2e0b</ImplementationID>` (importer nativo `aegraphic` do Premiere);
 - Hash/nome de arquivo de cache inclui `aegraphicMediaPath` para não colidir com Adjustment Layer preto genérico.
 
-- [ ] **Step 2: Rodar `npx vitest run tests/valetPrprojBuilder.test.ts`**
+- [x] **Step 2: Rodar `npx vitest run tests/valetPrprojBuilder.test.ts`**
 
 Expected: FAIL.
 
-- [ ] **Step 3: Implementar em `src/node/valetPrprojBuilder.ts`**
+- [x] **Step 3: Implementar em `src/node/valetPrprojBuilder.ts`**
 
 Estender `SyntheticMediaPrprojSpec` com `aegraphicMediaPath?: string`.
 Quando `aegraphicMediaPath` não estiver vazio:
-- Usar `AEGRAPHIC_IMPLEMENTATION_ID = 'ec341e53-60c2-4d89-abfc-bdb5c0ff2e0b'` e `<FilePath>${escapeXml(aePath)}</FilePath>` / `<ActualMediaFilePath>${escapeXml(aePath)}</ActualMediaFilePath>`, sem `<Infinite>true</Infinite>` (ou mantendo apenas para sintéticos `1112293707`/`1129270354`).
+- Usar `AEGRAPHIC_IMPLEMENTATION_ID = 'ec341e53-60c2-4d89-abfc-bdb5c0ff2e0b'` e `<FilePath>${escapeXml(aePath)}</FilePath>` / `<ActualMediaFilePath>${escapeXml(aePath)}</FilePath>`, sem `<Infinite>true</Infinite>` (ou mantendo apenas para sintéticos `1112293707`/`1129270354`).
 - Incluir `<AdjustmentLayer>true</AdjustmentLayer>` dentro de `<VideoClip>` quando `norm.kind === 'adjustment'` e `aegraphicMediaPath` estiver presente (além de `<IsAdjustmentLayer>true</IsAdjustmentLayer>` no `<MasterClip>`).
 - Incluir `aegraphicMediaPath` no `seedBase` e no hash do `buildCacheFileName`.
 
-- [ ] **Step 4: Rodar `npx vitest run tests/valetPrprojBuilder.test.ts`**
+- [x] **Step 4: Rodar `npx vitest run tests/valetPrprojBuilder.test.ts`**
 
 Expected: PASS.
 
@@ -179,7 +207,7 @@ Expected: PASS.
 - Modify: `src/jsx/effectsHost.ts:91-101,3920-3980,4294-4404`
 - Test: `tests/effectsHost.test.ts`
 
-- [ ] **Step 1: Escrever teste ES3 VM em `tests/effectsHost.test.ts`**
+- [x] **Step 1: Escrever teste ES3 VM em `tests/effectsHost.test.ts`**
 
 Adicionar caso testando `applyComponentsToHostClip`:
 - Clipe já possui `AE.ADBE Capsule` (`Graphic Parameters`) com um slider `Randomize` e um parâmetro string (`kind: 'opaque'`, `value: '{"textEditValue":"Teste"}'`), além de `AE.ADBE Geometry2` (`Transform`).
@@ -187,11 +215,11 @@ Adicionar caso testando `applyComponentsToHostClip`:
 - Atualiza `Randomize` e o parâmetro string (`prop.setValue('{"textEditValue":"Teste"}', true)`).
 - Se o clipe importado já contiver `AE.ADBE Geometry2` nativo antes de aplicar `entry.effects`, reutiliza ou evita duplicar `Transform`.
 
-- [ ] **Step 2: Rodar `npx vitest run tests/effectsHost.test.ts`**
+- [x] **Step 2: Rodar `npx vitest run tests/effectsHost.test.ts`**
 
 Expected: FAIL.
 
-- [ ] **Step 3: Implementar em `src/jsx/effectsHost.ts` (estrito ES3)**
+- [x] **Step 3: Implementar em `src/jsx/effectsHost.ts` (estrito ES3)**
 
 1. Criar helper `isBuiltInHostComponentMatchName(matchName: string): boolean` retornando `isIntrinsicEffectMatchName(matchName) || String(matchName || '') === 'AE.ADBE Capsule'`.
 2. Em `applyStackSpecsToMatches` (linha ~4296): usar `isBuiltInHostComponentMatchName(spec.matchName)`. Quando `spec.matchName === 'AE.ADBE Capsule'`, tentar `findNthComponent(domClip, spec.matchName, spec.displayName, 0)` e fallback `typeof domClip.getMGTComponent === 'function' ? domClip.getMGTComponent() : null`.
@@ -199,7 +227,7 @@ Expected: FAIL.
 4. Em `applyCapturedParamsToComponent` (linha ~3921): permitir parâmetros `paramSpec.kind === 'opaque'` quando `spec.matchName === 'AE.ADBE Capsule' && typeof paramSpec.value === 'string' && paramSpec.value !== ''`, aplicando `prop.setValue(paramSpec.value, true)` quando estático.
 5. Em `applyComponentsToHostClip` / `applyStackSpecsToMatches`: quando `specs` for aplicado sobre um clipe que já veio com ocorrências de efeito não-built-in (ex.: `AE.ADBE Geometry2`), contar ocorrências existentes vs necessárias por `(matchName, displayName)` (ou reutilizar a n-ésima ocorrência já presente no clipe quando `existingCount > occ`) para não duplicar `Transform` sem necessidade.
 
-- [ ] **Step 4: Rodar `npx vitest run tests/effectsHost.test.ts`**
+- [x] **Step 4: Rodar `npx vitest run tests/effectsHost.test.ts`**
 
 Expected: PASS.
 
@@ -211,24 +239,24 @@ Expected: PASS.
 - Modify: `src/node/trayStore.ts:47-52,317-349,536-549`
 - Test: `tests/trayStore.test.ts`
 
-- [ ] **Step 1: Escrever teste em `tests/trayStore.test.ts`**
+- [x] **Step 1: Escrever teste em `tests/trayStore.test.ts`**
 
 Verificar roundtrip de `upsertTrayItem` / `listProfiles` / `importTrayProfileJson`:
 - `isAdjustmentLayer: true` preservado em `TrayClipEntry` com `kind: 'mogrt'`;
 - `defaultInsertOptions.alignAt = 'transition-cut'` aceito sem reverter para `'playhead'`;
 - `transitionCutOffsetTicks` sanitizado e limitado (`<= totalDurationTicks`), mantendo compatibilidade com Trays antigos sem o campo.
 
-- [ ] **Step 2: Rodar `npx vitest run tests/trayStore.test.ts`**
+- [x] **Step 2: Rodar `npx vitest run tests/trayStore.test.ts`**
 
 Expected: FAIL.
 
-- [ ] **Step 3: Atualizar `src/node/trayStore.ts`**
+- [x] **Step 3: Atualizar `src/node/trayStore.ts`**
 
 - Incluir `'transition-cut'` em `VALID_ALIGN_ATS`.
 - Em `sanitizeTrayClipEntry`: preservar `if (typeof raw.isAdjustmentLayer === 'boolean') out.isAdjustmentLayer = raw.isAdjustmentLayer;`.
 - Em `sanitizeTrayItem`: sanitizar `raw.transitionCutOffsetTicks` com `sanitizeTicksString`, aplicando clamp `[0n, BigInt(totalDurationTicks)]` quando informado.
 
-- [ ] **Step 4: Rodar `npx vitest run tests/trayStore.test.ts`**
+- [x] **Step 4: Rodar `npx vitest run tests/trayStore.test.ts`**
 
 Expected: PASS.
 
@@ -242,7 +270,7 @@ Expected: PASS.
 - Modify: `src/client/cepBridge.ts:66,93-125,811-857`
 - Test: `tests/valetAndTraysHost.test.ts`
 
-- [ ] **Step 1: Escrever testes em `tests/valetAndTraysHost.test.ts`**
+- [x] **Step 1: Escrever testes em `tests/valetAndTraysHost.test.ts`**
 
 Adicionar testes rodando contra `dist/jsx/albert-ppro.jsx` no `vm.runInNewContext`:
 1. `captureTraySelectionAction` com 2 clipes do Animation Composer (`Simple Shapes 1` + `Map - Random Rotating Stripes` tendo `getMGTComponent()` + `isAdjustmentLayer() === true` + `.aegraphic`) sobre dois clipes adjacentes em `V1` com corte no meio:
@@ -257,11 +285,11 @@ Adicionar testes rodando contra `dist/jsx/albert-ppro.jsx` no `vm.runInNewContex
    - retorna `{ ok: true, dropped: false, insertedCount: 0, ... }` quando não há `.albertbricks`;
    - quando há drop perto de um corte, faz snap no corte mais próximo e insere os clipes alinhados por `transitionCutOffsetTicks` (ou no `dropCenterTicks` se `alignAt !== 'transition-cut'` / sem corte próximo).
 
-- [ ] **Step 2: Rodar `npx vitest run tests/valetAndTraysHost.test.ts`**
+- [x] **Step 2: Rodar `npx vitest run tests/valetAndTraysHost.test.ts`**
 
 Expected: FAIL.
 
-- [ ] **Step 3: Implementar alterações em `src/jsx/traysHost.ts`, `src/jsx/index.ts` e `src/client/cepBridge.ts`**
+- [x] **Step 3: Implementar alterações em `src/jsx/traysHost.ts`, `src/jsx/index.ts` e `src/client/cepBridge.ts`**
 
 Em `src/jsx/traysHost.ts` (estrito ES3):
 1. Importar `revertBricksDropAndLocateAnchor` de `./importer` e `HOST_TICKS_PER_SEC` já importado de `./hostUtils`.
@@ -278,7 +306,7 @@ Em `src/jsx/traysHost.ts` (estrito ES3):
 7. Exportar `dropBricksTrayAction(rawOpts: unknown)` usando `revertBricksDropAndLocateAnchor(seq)` e delegando a `insertTraySelectionCore`.
 8. Incrementar juntos `ALBERT_HOST_VERSION` (`src/jsx/index.ts:117`) e `EXPECTED_HOST_VERSION` (`src/client/cepBridge.ts:66`) para `'2026-12-05-v26'`, registrar `dropBricksTray` em `$.albert` e expor `hostApi.dropBricksTray` + `packagedMogrtPathsByKey` em `src/client/cepBridge.ts`.
 
-- [ ] **Step 4: Recompilar JSX e rodar `npx vitest run tests/valetAndTraysHost.test.ts tests/jsxEs3Build.test.ts`**
+- [x] **Step 4: Recompilar JSX e rodar `npx vitest run tests/valetAndTraysHost.test.ts tests/jsxEs3Build.test.ts`**
 
 Run: `npm run build:jsx; npx vitest run tests/valetAndTraysHost.test.ts tests/jsxEs3Build.test.ts`
 Expected: PASS.
@@ -293,7 +321,7 @@ Expected: PASS.
 - Modify: `src/client/styles/theme.css`
 - Test: `tests/useAlbertStore.test.ts`
 
-- [ ] **Step 1: Escrever testes em `tests/useAlbertStore.test.ts`**
+- [x] **Step 1: Escrever testes em `tests/useAlbertStore.test.ts`**
 
 Cobrir:
 1. `insertTrayItem`:
@@ -306,11 +334,11 @@ Cobrir:
    - Quando `hostApi.dropBricksTray` retorna `dropped: false`, não define `traysError`;
    - Quando `dropped: true` e `insertedCount === 0`, exibe `traysError`.
 
-- [ ] **Step 2: Rodar `npx vitest run tests/useAlbertStore.test.ts`**
+- [x] **Step 2: Rodar `npx vitest run tests/useAlbertStore.test.ts`**
 
 Expected: FAIL.
 
-- [ ] **Step 3: Atualizar `src/client/state/useAlbertStore.ts`, `src/client/components/TraysSubView.tsx` e `src/client/styles/theme.css`**
+- [x] **Step 3: Atualizar `src/client/state/useAlbertStore.ts`, `src/client/components/TraysSubView.tsx` e `src/client/styles/theme.css`**
 
 Em `src/client/state/useAlbertStore.ts`:
 - Adicionar `traysWarning: string | null` e `clearTraysFeedback: () => void` no estado.
@@ -323,7 +351,7 @@ Em `src/client/components/TraysSubView.tsx` e `src/client/styles/theme.css`:
 - No `<article className="tray-card">`: habilitar `draggable={bricksEnabled && !busy}`, `onDragStart` chamando `e.stopPropagation()`, setando `com.adobe.cep.dnd.file.0` e `setDragImage` (`.effects-drag-ghost`), e `onDragEnd` chamando `finishTrayBricksDrop` (protegendo `<button>`, `<select>`, `<input>` internos com `blockHtml5DragProps`).
 - Exibir ícone `GripVertical` quando `bricksEnabled` estiver ativo, badge `Corte` quando `alignAt === 'transition-cut'`, opção `<option value="transition-cut">Corte mais próximo (Transição)</option>` em `Alinhar em`, e banners `.valet-feedback.error` / `.valet-feedback.warn` com botão fechar (`X`).
 
-- [ ] **Step 4: Rodar `npx vitest run tests/useAlbertStore.test.ts`**
+- [x] **Step 4: Rodar `npx vitest run tests/useAlbertStore.test.ts`**
 
 Expected: PASS.
 
@@ -333,7 +361,7 @@ Expected: PASS.
 
 ### Task 8: Verificação Completa, Build, Deploy e Validação no Premiere
 
-- [ ] **Step 1: Rodar toda a suíte Vitest, Typecheck e Build**
+- [x] **Step 1: Rodar toda a suíte Vitest, Typecheck e Build**
 
 ```powershell
 Set-Location D:\Albert
@@ -341,17 +369,17 @@ npx vitest run
 npm run typecheck
 npm run build
 ```
-Expected: todos os testes passando, zero erros TS e build ES3/Vite limpo.
+Expected: todos os testes passando, zero erros TS e build ES3/Vite limpo. (`41/41` arquivos / `309/309` testes passando; `tsc --noEmit` 0 erros; `vite build` + `build:jsx` ok.)
 
-- [ ] **Step 2: Executar `npm run deploy` e validar paridade SHA-256**
+- [x] **Step 2: Executar `npm run deploy` e validar paridade SHA-256**
 
 ```powershell
 npm run deploy
 (Get-FileHash "D:\Albert\dist\jsx\albert-ppro.jsx" -Algorithm SHA256).Hash
 (Get-FileHash "$env:APPDATA\Adobe\CEP\extensions\com.albert.premiere\jsx\albert-ppro.jsx" -Algorithm SHA256).Hash
 ```
-Expected: hashes idênticos e zero URLs externas no HTML.
+Expected: hashes idênticos e zero URLs externas no HTML. (`albert-ppro.jsx` SHA-256: `91EDE1EA4431B184D55E059C5A5CEAD137E1AB147960F935ABF17724E18402B5`; `index.html` SHA-256: `D460B47C7D3719F66A1C9637F3CEEEFF497E129AC83C067A7316ACCB264693DB`.)
 
-- [ ] **Step 3: Commitar spec, plano e implementação**
+- [x] **Step 3: Commitar spec, plano e implementação**
 
-Verificar `git status` / `git diff` garantindo código limpo, sem duplicação e sem arquivos temporários.
+Verificar `git status` / `git diff` garantindo código limpo, sem duplicação e sem arquivos temporários. (Pronto para validação final ao vivo no Adobe Premiere Pro 27.)

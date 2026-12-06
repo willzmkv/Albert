@@ -359,10 +359,10 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
     expect(env.getScaleKeys().get(kfRes.result.ticks)).toBe(85);
   });
 
-  it('bumps hostVersion to 2026-12-05-v25 and exposes ensureTransformEffect, removeClipEffectKeyframe, resetClipEffectComponent + concierge/etiquette/folio via $.albert and hostApi', async () => {
+  it('bumps hostVersion to 2026-12-05-v26 and exposes ensureTransformEffect, removeClipEffectKeyframe, resetClipEffectComponent + concierge/etiquette/folio via $.albert and hostApi', async () => {
     const env = createMockPremiereEnv();
     const initRes = JSON.parse(env.albert.initialize()).result;
-    expect(EXPECTED_HOST_VERSION).toBe('2026-12-05-v25');
+    expect(EXPECTED_HOST_VERSION).toBe('2026-12-05-v26');
     expect(initRes.hostVersion).toBe(EXPECTED_HOST_VERSION);
     expect(typeof env.albert.ensureTransformEffect).toBe('function');
     expect(typeof env.albert.removeClipEffectKeyframe).toBe('function');
@@ -637,16 +637,17 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
     expect(playerTicks).toBe(String(5 * TICKS_PER_SEC));
   });
 
-  it('exposes Valet & Trays host endpoints on $.albert in compiled JSX and syncs version 2026-12-05-v25', () => {
+  it('exposes Valet & Trays host endpoints on $.albert in compiled JSX and syncs version 2026-12-05-v26', () => {
     const env = createMockPremiereEnv();
     const initRes = JSON.parse(env.albert.initialize()).result;
-    expect(EXPECTED_HOST_VERSION).toBe('2026-12-05-v25');
-    expect(initRes.hostVersion).toBe('2026-12-05-v25');
+    expect(EXPECTED_HOST_VERSION).toBe('2026-12-05-v26');
+    expect(initRes.hostVersion).toBe('2026-12-05-v26');
 
     expect(typeof env.albert.getSequenceSnapshotInfo).toBe('function');
     expect(typeof env.albert.executeValetTool).toBe('function');
     expect(typeof env.albert.captureTraySelection).toBe('function');
     expect(typeof env.albert.insertTraySelection).toBe('function');
+    expect(typeof env.albert.dropBricksTray).toBe('function');
     expect(typeof env.albert.exportTrayPayloadToFile).toBe('function');
 
     const snapEnvelope = JSON.parse(env.albert.getSequenceSnapshotInfo());
@@ -712,9 +713,20 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
       ok: false,
       code: 'EMPTY_TRAY',
     });
+
+    const noDropBricksTrayEnvelope = JSON.parse(
+      env.albert.dropBricksTray(JSON.stringify({ tray: { clips: [] } })),
+    );
+    expect(noDropBricksTrayEnvelope.result).toEqual({
+      ok: true,
+      dropped: false,
+      insertedCount: 0,
+      skippedClips: [],
+      warnings: [],
+    });
   });
 
-  it('forwards Valet & Trays methods through hostApi and spills >32KB insertTraySelection payloads to temp file with cleanup', async () => {
+  it('forwards Valet & Trays methods through hostApi and spills >32KB insertTraySelection/dropBricksTray payloads to temp file with cleanup', async () => {
     const g = globalThis as unknown as {
       __adobe_cep__?: {
         evalScript: (script: string, cb: (result: string) => void) => void;
@@ -724,6 +736,7 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
     const calledScripts: string[] = [];
     const seenTempFilesDuringCall: Array<{ path: string; content: string }> = [];
     let failNextInsert = false;
+    let failNextDrop = false;
 
     const parseCallArg = (script: string, methodName: string): Record<string, unknown> | undefined => {
       const prefix = `$.albert.${methodName}(`;
@@ -842,6 +855,29 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
           cb(JSON.stringify({ result: res }));
           return;
         }
+        if (script.includes('$.albert.dropBricksTray')) {
+          const arg = parseCallArg(script, 'dropBricksTray');
+          if (typeof arg?.trayFilePath === 'string' && fs.existsSync(arg.trayFilePath)) {
+            seenTempFilesDuringCall.push({
+              path: arg.trayFilePath,
+              content: fs.readFileSync(arg.trayFilePath, 'utf8'),
+            });
+          }
+          if (failNextDrop) {
+            cb(JSON.stringify({ error: 'Simulated Bricks drop failure' }));
+            return;
+          }
+          const res: TrayInsertHostResult & { dropped?: boolean } = {
+            ok: true,
+            dropped: true,
+            mode: 'insert',
+            insertedCount: 1,
+            skippedClips: [],
+            warnings: [],
+          };
+          cb(JSON.stringify({ result: res }));
+          return;
+        }
         cb(JSON.stringify({ result: {} }));
       },
     };
@@ -952,6 +988,116 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
       ).rejects.toThrow('Simulated Premiere failure');
       expect(seenTempFilesDuringCall).toHaveLength(2);
       expect(fs.existsSync(seenTempFilesDuringCall[1].path)).toBe(false);
+      failNextInsert = false;
+
+      // packagedMogrtPathsByKey forwards on both inline (<=32KB) and spilled (>32KB) insertTraySelection
+      const pkgMap = { c1: 'D:\\Cache\\mogrts\\simple-shapes-1-deadbeef.mogrt' };
+      const synthMap = { c2: 'D:\\Cache\\synthetic\\adj-aeg1234.prproj' };
+      await hostApi.insertTraySelection({
+        tray: smallTray,
+        options: { alignAt: 'transition-cut' },
+        packagedMogrtPathsByKey: pkgMap,
+        syntheticPathsByKey: synthMap,
+      });
+      const pkgInlineScript = calledScripts
+        .filter((s) => s.includes('$.albert.insertTraySelection'))
+        .at(-1)!;
+      const pkgInlineArg = parseCallArg(pkgInlineScript, 'insertTraySelection');
+      expect(pkgInlineArg?.packagedMogrtPathsByKey).toEqual(pkgMap);
+      expect(pkgInlineArg?.syntheticPathsByKey).toEqual(synthMap);
+      expect(pkgInlineArg?.trayFilePath).toBeUndefined();
+
+      const pkgLargeInsert = await hostApi.insertTraySelection({
+        tray: largeTray,
+        options: { alignAt: 'transition-cut' },
+        packagedMogrtPathsByKey: pkgMap,
+        syntheticPathsByKey: synthMap,
+      });
+      expect(pkgLargeInsert.ok).toBe(true);
+      expect(seenTempFilesDuringCall).toHaveLength(3);
+      expect(fs.existsSync(seenTempFilesDuringCall[2].path)).toBe(false);
+      const pkgLargeScript = calledScripts
+        .filter((s) => s.includes('$.albert.insertTraySelection'))
+        .at(-1)!;
+      const pkgLargeArg = parseCallArg(pkgLargeScript, 'insertTraySelection');
+      expect(pkgLargeArg).toEqual({
+        trayFilePath: seenTempFilesDuringCall[2].path,
+        deleteTempFile: true,
+        options: { alignAt: 'transition-cut' },
+        syntheticPathsByKey: synthMap,
+        packagedMogrtPathsByKey: pkgMap,
+      });
+
+      // dropBricksTray inline <= 32KB forwards tray, options, syntheticPathsByKey, and packagedMogrtPathsByKey without temp file
+      const smallDrop = await hostApi.dropBricksTray({
+        tray: smallTray,
+        options: { action: 'insert', alignAt: 'transition-cut' },
+        profileName: 'Transitions',
+        syntheticPathsByKey: synthMap,
+        packagedMogrtPathsByKey: pkgMap,
+      });
+      expect(smallDrop).toEqual({
+        ok: true,
+        dropped: true,
+        mode: 'insert',
+        insertedCount: 1,
+        skippedClips: [],
+        warnings: [],
+      });
+      expect(seenTempFilesDuringCall).toHaveLength(3);
+      const smallDropScript = calledScripts
+        .filter((s) => s.includes('$.albert.dropBricksTray'))
+        .at(-1)!;
+      const smallDropArg = parseCallArg(smallDropScript, 'dropBricksTray');
+      expect(smallDropArg).toEqual({
+        tray: smallTray,
+        options: { action: 'insert', alignAt: 'transition-cut' },
+        profileName: 'Transitions',
+        syntheticPathsByKey: synthMap,
+        packagedMogrtPathsByKey: pkgMap,
+      });
+
+      // dropBricksTray > 32KB spills tray to temp file, forwards packagedMogrtPathsByKey/syntheticPathsByKey, and deletes temp file
+      const largeDrop = await hostApi.dropBricksTray({
+        tray: largeTray,
+        options: { action: 'insert', alignAt: 'transition-cut' },
+        profileName: 'Transitions',
+        syntheticPathsByKey: synthMap,
+        packagedMogrtPathsByKey: pkgMap,
+        exactCurve: true,
+      });
+      expect(largeDrop.ok).toBe(true);
+      expect(largeDrop.dropped).toBe(true);
+      expect(seenTempFilesDuringCall).toHaveLength(4);
+      const dropTmpRecord = seenTempFilesDuringCall[3];
+      expect(path.dirname(dropTmpRecord.path)).toBe(os.tmpdir());
+      expect(JSON.parse(dropTmpRecord.content)).toEqual(largeTray);
+      expect(fs.existsSync(dropTmpRecord.path)).toBe(false);
+
+      const largeDropScript = calledScripts
+        .filter((s) => s.includes('$.albert.dropBricksTray'))
+        .at(-1)!;
+      const largeDropArg = parseCallArg(largeDropScript, 'dropBricksTray');
+      expect(largeDropArg).toEqual({
+        trayFilePath: dropTmpRecord.path,
+        deleteTempFile: true,
+        options: { action: 'insert', alignAt: 'transition-cut' },
+        profileName: 'Transitions',
+        syntheticPathsByKey: synthMap,
+        packagedMogrtPathsByKey: pkgMap,
+        exactCurve: true,
+      });
+
+      // dropBricksTray temp file is also cleaned up on error
+      failNextDrop = true;
+      await expect(
+        hostApi.dropBricksTray({
+          tray: largeTray,
+          packagedMogrtPathsByKey: pkgMap,
+        }),
+      ).rejects.toThrow('Simulated Bricks drop failure');
+      expect(seenTempFilesDuringCall).toHaveLength(5);
+      expect(fs.existsSync(seenTempFilesDuringCall[4].path)).toBe(false);
     } finally {
       g.__adobe_cep__ = prevCep;
     }

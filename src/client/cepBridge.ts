@@ -63,7 +63,7 @@ export function filePathToUrl(filePath: string): string {
   return encodeURI(`file://${normalized}`).replace(/#/g, '%23');
 }
 
-export const EXPECTED_HOST_VERSION = '2026-12-05-v25';
+export const EXPECTED_HOST_VERSION = '2026-12-05-v26';
 
 export interface SequenceSnapshotInfo {
   hasProject: boolean;
@@ -553,6 +553,46 @@ async function withTempJsonPayloadFile<T>(
   }
 }
 
+export interface TrayInsertHostPayload {
+  trayFilePath?: string;
+  deleteTempFile?: boolean;
+  tray?:
+    | TrayItem
+    | {
+        clips: TrayClipEntry[];
+        savedStartTicks?: string;
+        defaultInsertOptions?: TrayInsertOptions;
+      };
+  options?: Partial<TrayInsertOptions>;
+  profileName?: string;
+  syntheticPathsByKey?: Record<string, string>;
+  packagedMogrtPathsByKey?: Record<string, string>;
+  exactCurve?: boolean;
+}
+
+async function callTrayHostWithTempFallback<T extends TrayInsertHostResult>(
+  method: 'insertTraySelection' | 'dropBricksTray',
+  payload: TrayInsertHostPayload,
+): Promise<T> {
+  if (payload.tray && !payload.trayFilePath && isNodeAvailable()) {
+    const serializedTray = JSON.stringify(payload.tray);
+    if (serializedTray.length > 32768) {
+      return withTempJsonPayloadFile('albert-tray', serializedTray, (tmpFile) =>
+        callJsx<T>(method, {
+          trayFilePath: tmpFile,
+          deleteTempFile: true,
+          options: payload.options,
+          profileName: payload.profileName,
+          syntheticPathsByKey: payload.syntheticPathsByKey,
+          packagedMogrtPathsByKey: payload.packagedMogrtPathsByKey,
+          exactCurve: payload.exactCurve,
+        }),
+      );
+    }
+  }
+  return callJsx<T>(method, payload);
+}
+
 export const hostApi = {
   getSelectionState: () => callJsx<RawSelectionState>('getSelectionState'),
   setPropertyValue: (payload: {
@@ -822,36 +862,13 @@ export const hostApi = {
     includeEffects?: boolean;
     defaultInsertOptions?: Partial<TrayInsertOptions>;
   }) => callJsx<TrayCaptureHostResult>('exportTrayPayloadToFile', payload),
-  insertTraySelection: async (payload: {
-    trayFilePath?: string;
-    deleteTempFile?: boolean;
-    tray?:
-      | TrayItem
-      | {
-          clips: TrayClipEntry[];
-          savedStartTicks?: string;
-          defaultInsertOptions?: TrayInsertOptions;
-        };
-    options?: Partial<TrayInsertOptions>;
-    profileName?: string;
-    syntheticPathsByKey?: Record<string, string>;
-    exactCurve?: boolean;
-  }): Promise<TrayInsertHostResult> => {
-    if (payload.tray && !payload.trayFilePath && isNodeAvailable()) {
-      const serializedTray = JSON.stringify(payload.tray);
-      if (serializedTray.length > 32768) {
-        return withTempJsonPayloadFile('albert-tray', serializedTray, (tmpFile) =>
-          callJsx<TrayInsertHostResult>('insertTraySelection', {
-            trayFilePath: tmpFile,
-            deleteTempFile: true,
-            options: payload.options,
-            profileName: payload.profileName,
-            syntheticPathsByKey: payload.syntheticPathsByKey,
-            exactCurve: payload.exactCurve,
-          }),
-        );
-      }
-    }
-    return callJsx<TrayInsertHostResult>('insertTraySelection', payload);
-  },
+  insertTraySelection: async (payload: TrayInsertHostPayload): Promise<TrayInsertHostResult> =>
+    callTrayHostWithTempFallback<TrayInsertHostResult>('insertTraySelection', payload),
+  dropBricksTray: async (
+    payload: TrayInsertHostPayload,
+  ): Promise<TrayInsertHostResult & { dropped?: boolean }> =>
+    callTrayHostWithTempFallback<TrayInsertHostResult & { dropped?: boolean }>(
+      'dropBricksTray',
+      payload,
+    ),
 };

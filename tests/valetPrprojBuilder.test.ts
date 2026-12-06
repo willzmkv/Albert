@@ -389,4 +389,134 @@ describe('valetPrprojBuilder', () => {
     expect(edgeXml).toContain(`<FrameRate>${Math.round(254016000000 / 0.01)}</FrameRate>`);
     expect(edgeXml).toContain('<Name>Clip \uD800\uDC00_bad___ok_\uD83C\uDFAC</Name>');
   });
+
+  it('builds .aegraphic adjustment layer XML with native AEGraphic ImplementationID, AdjustmentLayer on VideoClip, escaped path, and collision-free cache filename', () => {
+    const rawAePath = 'G:\\Assets\\Animation & Composer\\Map - \'Stripes\' "v1" <test>.aegraphic';
+    const xml = buildSyntheticMediaPrprojXml({
+      kind: 'adjustment',
+      width: 3840,
+      height: 2160,
+      frameRate: 29.97,
+      aegraphicMediaPath: rawAePath,
+      name: 'Map - Random Rotating Stripes (ae64f693)',
+    });
+
+    expect(xml).toContain('<ImplementationID>ec341e53-60c2-4d89-abfc-bdb5c0ff2e0b</ImplementationID>');
+    expect(xml).not.toContain('42008e7a-de6f-4270-96de-7e287abb9b4b');
+    expect(xml).not.toContain('<Infinite>true</Infinite>');
+    expect(xml).not.toContain('<ImporterPrefs');
+
+    const escapedPath =
+      'G:\\Assets\\Animation &amp; Composer\\Map - &apos;Stripes&apos; &quot;v1&quot; &lt;test&gt;.aegraphic';
+    expect(xml).toContain(`<FilePath>${escapedPath}</FilePath>`);
+    expect(xml).toContain(`<ActualMediaFilePath>${escapedPath}</ActualMediaFilePath>`);
+    expect(xml).not.toContain(rawAePath);
+
+    const masterClipMatch = /<MasterClip[\s\S]*?<\/MasterClip>/.exec(xml);
+    expect(masterClipMatch).not.toBeNull();
+    expect(masterClipMatch![0]).toContain('<IsAdjustmentLayer>true</IsAdjustmentLayer>');
+
+    const videoClipMatch = /<VideoClip[\s\S]*?<\/VideoClip>/.exec(xml);
+    expect(videoClipMatch).not.toBeNull();
+    expect(videoClipMatch![0]).toContain('<AdjustmentLayer>true</AdjustmentLayer>');
+
+    // All ObjectIDs/ObjectUIDs unique and refs resolvable
+    const objectIds = new Set(collectAttrValues(xml, 'ObjectID'));
+    const objectUids = new Set(collectAttrValues(xml, 'ObjectUID'));
+    for (const ref of collectAttrValues(xml, 'ObjectRef')) {
+      expect(objectIds.has(ref)).toBe(true);
+    }
+    for (const uref of collectAttrValues(xml, 'ObjectURef')) {
+      expect(objectUids.has(uref)).toBe(true);
+    }
+
+    // Distinct cache paths for plain adjustment, aegraphic A, aegraphic B, and explicit isAdjustmentLayer flag
+    const plainAdjPath = ensureSyntheticMediaPrprojFile(tmpDir, {
+      kind: 'adjustment',
+      width: 3840,
+      height: 2160,
+      frameRate: 29.97,
+      name: 'Map - Random Rotating Stripes (ae64f693)',
+    });
+    const aegPathA = ensureSyntheticMediaPrprojFile(tmpDir, {
+      kind: 'adjustment',
+      width: 3840,
+      height: 2160,
+      frameRate: 29.97,
+      aegraphicMediaPath: rawAePath,
+      name: 'Map - Random Rotating Stripes (ae64f693)',
+    });
+    const aegPathB = ensureSyntheticMediaPrprojFile(tmpDir, {
+      kind: 'adjustment',
+      width: 3840,
+      height: 2160,
+      frameRate: 29.97,
+      aegraphicMediaPath: 'G:\\Assets\\Animation\\Other.aegraphic',
+      name: 'Map - Random Rotating Stripes (ae64f693)',
+    });
+    const aegNonAdj = ensureSyntheticMediaPrprojFile(tmpDir, {
+      kind: 'adjustment',
+      width: 3840,
+      height: 2160,
+      frameRate: 29.97,
+      aegraphicMediaPath: rawAePath,
+      isAdjustmentLayer: false,
+      name: 'Map - Random Rotating Stripes (ae64f693)',
+    });
+    const aegSolidAsAdj = ensureSyntheticMediaPrprojFile(tmpDir, {
+      kind: 'solid',
+      width: 3840,
+      height: 2160,
+      frameRate: 29.97,
+      aegraphicMediaPath: rawAePath,
+      isAdjustmentLayer: true,
+      name: 'Map - Random Rotating Stripes (ae64f693)',
+    });
+    expect(aegPathA).not.toBe(plainAdjPath);
+    expect(aegPathB).not.toBe(aegPathA);
+    expect(aegNonAdj).not.toBe(aegPathA);
+    expect(aegSolidAsAdj).not.toBe(aegPathA);
+    expect(aegPathA).toMatch(/-aeg[0-9a-f]{12}\.prproj$/);
+
+    const unzippedA = zlib.gunzipSync(fs.readFileSync(aegPathA)).toString('utf8');
+    expect(unzippedA).toContain('<ImplementationID>ec341e53-60c2-4d89-abfc-bdb5c0ff2e0b</ImplementationID>');
+    expect(unzippedA).toContain('<AdjustmentLayer>true</AdjustmentLayer>');
+    expect(unzippedA).toContain('<IsAdjustmentLayer>true</IsAdjustmentLayer>');
+
+    const unzippedNonAdj = zlib.gunzipSync(fs.readFileSync(aegNonAdj)).toString('utf8');
+    expect(unzippedNonAdj).toContain('<ImplementationID>ec341e53-60c2-4d89-abfc-bdb5c0ff2e0b</ImplementationID>');
+    expect(unzippedNonAdj).not.toContain('<IsAdjustmentLayer>true</IsAdjustmentLayer>');
+    expect(unzippedNonAdj).not.toContain('<AdjustmentLayer>true</AdjustmentLayer>');
+    expect(unzippedNonAdj).not.toContain('<Infinite>true</Infinite>');
+
+    const unzippedSolidAdj = zlib.gunzipSync(fs.readFileSync(aegSolidAsAdj)).toString('utf8');
+    expect(unzippedSolidAdj).toContain('<IsAdjustmentLayer>true</IsAdjustmentLayer>');
+    expect(unzippedSolidAdj).toContain('<AdjustmentLayer>true</AdjustmentLayer>');
+    expect(unzippedSolidAdj).not.toContain('<ImporterPrefs');
+
+    // Gzipped file without <PremiereData is treated as invalid cache and rebuilt cleanly
+    fs.writeFileSync(aegPathA, zlib.gzipSync(Buffer.from('<InvalidXml/>', 'utf8')));
+    ensureSyntheticMediaPrprojFile(tmpDir, {
+      kind: 'adjustment',
+      width: 3840,
+      height: 2160,
+      frameRate: 29.97,
+      aegraphicMediaPath: rawAePath,
+      name: 'Map - Random Rotating Stripes (ae64f693)',
+    });
+    expect(zlib.gunzipSync(fs.readFileSync(aegPathA)).toString('utf8')).toContain('<PremiereData');
+
+    // Whitespace-only aegraphicMediaPath falls back to standard black adjustment layer
+    const blankAegXml = buildSyntheticMediaPrprojXml({
+      kind: 'adjustment',
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      aegraphicMediaPath: '   ',
+      name: 'Blank Aeg',
+    });
+    expect(blankAegXml).toContain('<FilePath>1112293707</FilePath>');
+    expect(blankAegXml).toContain('<Infinite>true</Infinite>');
+    expect(blankAegXml).not.toContain('<AdjustmentLayer>true</AdjustmentLayer>');
+  });
 });

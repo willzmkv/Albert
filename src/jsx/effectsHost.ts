@@ -72,7 +72,12 @@ function toStringList(col: any): string[] {
 }
 
 function isArrayLike(val: any): boolean {
-  return Boolean(val && typeof val === 'object' && typeof val.length === 'number');
+  return Boolean(
+    val &&
+      typeof val === 'object' &&
+      typeof val.length === 'number' &&
+      Object.prototype.toString.call(val) !== '[object String]'
+  );
 }
 
 function tryReadColor(prop: any): number[] | null {
@@ -97,6 +102,33 @@ function isIntrinsicEffectMatchName(matchName: string): boolean {
     m.indexOf('ADBE Volume') === 0 ||
     m.indexOf('ADBE Channel Mixer Intrinsic') === 0 ||
     m.indexOf('ADBE Pan') === 0
+  );
+}
+
+function isBuiltInHostComponentMatchName(matchName: string): boolean {
+  return isIntrinsicEffectMatchName(matchName) || String(matchName || '') === 'AE.ADBE Capsule';
+}
+
+function isCapsuleDisplayName(displayName: string): boolean {
+  var n = normalizeLookupKey(String(displayName || ''));
+  return (
+    n === 'graphic parameters' ||
+    n === 'par\u00e2metros gr\u00e1ficos' ||
+    n === 'parametros graficos'
+  );
+}
+
+function isBuiltInHostComponentDisplayName(displayName: string): boolean {
+  var n = normalizeLookupKey(String(displayName || ''));
+  return (
+    n === 'motion' ||
+    n === 'movimento' ||
+    n === 'opacity' ||
+    n === 'opacidade' ||
+    n === 'time remapping' ||
+    n === 'remapeamento de tempo' ||
+    n === 'volume' ||
+    isCapsuleDisplayName(displayName)
   );
 }
 
@@ -876,6 +908,9 @@ function readParamSnapshot(
   try {
     rawVal = prop.getValue();
   } catch (e) {
+    rawVal = null;
+  }
+  if (rawVal === undefined) {
     rawVal = null;
   }
 
@@ -3049,8 +3084,11 @@ export function removeClipEffectAction(opts: {
   if (!comp) throw new Error('Componente não encontrado no clipe.');
   var compMatch = String(comp.matchName || '');
   var compDisp = String(comp.displayName || compMatch || 'Effect');
-  if (isIntrinsicEffectMatchName(compMatch)) {
-    throw new Error('Efeitos nativos do clipe (' + compDisp + ') não podem ser removidos.');
+  if (
+    isBuiltInHostComponentMatchName(compMatch) ||
+    (!compMatch && isBuiltInHostComponentDisplayName(compDisp))
+  ) {
+    throw new Error('Efeitos nativos do clipe (' + compDisp + ') n\u00e3o podem ser removidos.');
   }
 
   var nth = 0;
@@ -3911,6 +3949,9 @@ function applyCapturedParamsToComponent(
     }
   }
 
+  var isCapsuleComp =
+    String(spec.matchName || '') === 'AE.ADBE Capsule' ||
+    String((targetComp && targetComp.matchName) || '') === 'AE.ADBE Capsule';
   var nameOccurrenceCounts: Record<string, number> = {};
   for (var pIdx = 0; pIdx < spec.params.length; pIdx++) {
     var paramSpec = spec.params[pIdx];
@@ -3918,7 +3959,12 @@ function applyCapturedParamsToComponent(
     var occ = nameOccurrenceCounts[pName] ? nameOccurrenceCounts[pName] : 0;
     if (pName) nameOccurrenceCounts[pName] = occ + 1;
 
-    if (paramSpec.kind === 'opaque') continue;
+    var allowOpaqueCapsuleString =
+      paramSpec.kind === 'opaque' &&
+      isCapsuleComp &&
+      typeof paramSpec.value === 'string' &&
+      paramSpec.value !== '';
+    if (paramSpec.kind === 'opaque' && !allowOpaqueCapsuleString) continue;
     if (isSkippableInternalParamName(pName)) continue;
     if (
       uniformScaleEnabled &&
@@ -3934,7 +3980,10 @@ function applyCapturedParamsToComponent(
     if (isOpacityBlendGuardFail(spec.matchName, paramSpec, prop)) continue;
 
     try {
+      var supportsKeys =
+        typeof prop.areKeyframesSupported !== 'function' || Boolean(prop.areKeyframesSupported());
       if (
+        supportsKeys &&
         paramSpec.isTimeVarying &&
         isArrayLike(paramSpec.keyframes) &&
         (paramSpec.keyframes as any[]).length > 0
@@ -3965,11 +4014,16 @@ function applyCapturedParamsToComponent(
           lastStaticColor = rgba;
           updatedParams++;
         } else if (prop.setValue && paramSpec.value !== null && paramSpec.value !== undefined) {
-          prop.setValue(paramSpec.value, false);
-          lastStaticProp = prop;
-          lastStaticVal = paramSpec.value;
-          lastStaticColor = null;
-          updatedParams++;
+          if (allowOpaqueCapsuleString) {
+            prop.setValue(paramSpec.value, true);
+            updatedParams++;
+          } else {
+            prop.setValue(paramSpec.value, false);
+            lastStaticProp = prop;
+            lastStaticVal = paramSpec.value;
+            lastStaticColor = null;
+            updatedParams++;
+          }
         }
       }
     } catch (eParam) {}
@@ -4064,7 +4118,10 @@ export function reorderClipEffectsAction(opts: {
   var orderedNow = getOrderedClipComponents(clip, qeItem, match.trackType);
   var validNonIntrinsic: Record<number, boolean> = {};
   for (var i = 0; i < orderedNow.length; i++) {
-    if (!orderedNow[i].isIntrinsic) {
+    if (
+      !isBuiltInHostComponentMatchName(orderedNow[i].matchName) &&
+      !(!orderedNow[i].matchName && isBuiltInHostComponentDisplayName(orderedNow[i].displayName))
+    ) {
       validNonIntrinsic[orderedNow[i].domIndex] = true;
     }
   }
@@ -4080,7 +4137,11 @@ export function reorderClipEffectsAction(opts: {
     }
   }
   for (var f = 0; f < orderedNow.length; f++) {
-    if (!orderedNow[f].isIntrinsic && !seenTarget[orderedNow[f].domIndex]) {
+    if (
+      !isBuiltInHostComponentMatchName(orderedNow[f].matchName) &&
+      !(!orderedNow[f].matchName && isBuiltInHostComponentDisplayName(orderedNow[f].displayName)) &&
+      !seenTarget[orderedNow[f].domIndex]
+    ) {
       seenTarget[orderedNow[f].domIndex] = true;
       targetDomIndices.push(orderedNow[f].domIndex);
     }
@@ -4132,11 +4193,8 @@ export function reorderClipEffectsAction(opts: {
     var qMatch = String(qComp.matchName || '');
     var qName = String(qComp.name || qComp.displayName || '');
     if (
-      isIntrinsicEffectMatchName(qMatch) ||
-      qName === 'Motion' ||
-      qName === 'Opacity' ||
-      qName === 'Time Remapping' ||
-      qName === 'Volume'
+      isBuiltInHostComponentMatchName(qMatch) ||
+      isBuiltInHostComponentDisplayName(qName)
     ) {
       continue;
     }
@@ -4151,7 +4209,14 @@ export function reorderClipEffectsAction(opts: {
   var domClip = afterRemove && afterRemove.clip ? afterRemove.clip : clip;
   for (var d = domClip.components.numItems - 1; d >= 0; d--) {
     var remComp = domClip.components[d];
-    if (isIntrinsicEffectMatchName(String(remComp.matchName || ''))) continue;
+    var remMatch = String(remComp.matchName || '');
+    var remDisp = String(remComp.displayName || '');
+    if (
+      isBuiltInHostComponentMatchName(remMatch) ||
+      (!remMatch && isBuiltInHostComponentDisplayName(remDisp))
+    ) {
+      continue;
+    }
     if (typeof remComp.remove === 'function') {
       try {
         remComp.remove();
@@ -4231,6 +4296,7 @@ function applyStackSpecsToMatches(
   components: StackComponentInput[],
   explicitTransitionEdge?: 'auto' | 'start' | 'end' | 'both',
   exactCurve?: boolean,
+  reuseExistingNonBuiltIn?: boolean,
 ): {
   appliedComponents: number;
   skippedComponents: string[];
@@ -4246,6 +4312,23 @@ function applyStackSpecsToMatches(
     var qeItem = findMatchingQeClip(qeSeq, domClip, clipInfo.trackType, clipInfo.trackIndex);
     var scopedComponents =
       clipInfo.trackType === 'audio' ? pickAudioVariantsForClip(components, domClip) : components;
+    var preExistingNonBuiltIn: any[] = [];
+    var usedPreExisting: any[] = [];
+    if (reuseExistingNonBuiltIn && domClip && domClip.components) {
+      for (var peIdx = 0; peIdx < domClip.components.numItems; peIdx++) {
+        var peComp = domClip.components[peIdx];
+        if (!peComp) continue;
+        var peMatch = String(peComp.matchName || '');
+        var peDisp = String(peComp.displayName || '');
+        if (
+          isBuiltInHostComponentMatchName(peMatch) ||
+          (!peMatch && isCapsuleDisplayName(peDisp))
+        ) {
+          continue;
+        }
+        preExistingNonBuiltIn.push(peComp);
+      }
+    }
 
     for (var sIdx = 0; sIdx < scopedComponents.length; sIdx++) {
       var spec = scopedComponents[sIdx];
@@ -4293,30 +4376,62 @@ function applyStackSpecsToMatches(
       }
 
       var targetComp: any = null;
-      if (isIntrinsicEffectMatchName(spec.matchName)) {
+      var isCapsuleSpec =
+        String(spec.matchName || '') === 'AE.ADBE Capsule' ||
+        (!spec.matchName && isCapsuleDisplayName(spec.displayName));
+      if (isBuiltInHostComponentMatchName(spec.matchName) || isCapsuleSpec) {
         targetComp = findNthComponent(domClip, spec.matchName, spec.displayName, 0);
-      } else {
-        var qeFx = resolveQeEffect(spec.mediaType, spec.displayName, spec.matchName, spec.instanceName);
-        if (!qeFx || !qeItem) {
-          skippedComponents.push(spec.displayName || spec.matchName);
-          continue;
+        if (!targetComp && isCapsuleSpec) {
+          try {
+            if (typeof domClip.getMGTComponent === 'function') {
+              targetComp = domClip.getMGTComponent();
+            }
+          } catch (eMgtComp) {}
         }
-        try {
-          var addedRes = addQeEffectAndFindDomTarget(
-            seq,
-            qeSeq,
-            domClip,
-            clipInfo.trackType,
-            clipInfo.trackIndex,
-            qeFx,
-            spec.matchName,
-            spec.displayName,
-          );
-          domClip = addedRes.domClip;
-          targetComp = addedRes.targetComp;
-        } catch (e) {
-          skippedComponents.push(spec.displayName || spec.matchName);
-          continue;
+      } else {
+        if (reuseExistingNonBuiltIn && preExistingNonBuiltIn.length > 0) {
+          for (var pc = 0; pc < preExistingNonBuiltIn.length; pc++) {
+            var candComp = preExistingNonBuiltIn[pc];
+            if (!componentMatchesSpec(candComp, spec.matchName, spec.displayName)) {
+              continue;
+            }
+            var alreadyUsed = false;
+            for (var uc = 0; uc < usedPreExisting.length; uc++) {
+              if (usedPreExisting[uc] === candComp) {
+                alreadyUsed = true;
+                break;
+              }
+            }
+            if (!alreadyUsed) {
+              usedPreExisting.push(candComp);
+              targetComp = candComp;
+              break;
+            }
+          }
+        }
+        if (!targetComp) {
+          var qeFx = resolveQeEffect(spec.mediaType, spec.displayName, spec.matchName, spec.instanceName);
+          if (!qeFx || !qeItem) {
+            skippedComponents.push(spec.displayName || spec.matchName);
+            continue;
+          }
+          try {
+            var addedRes = addQeEffectAndFindDomTarget(
+              seq,
+              qeSeq,
+              domClip,
+              clipInfo.trackType,
+              clipInfo.trackIndex,
+              qeFx,
+              spec.matchName,
+              spec.displayName,
+            );
+            domClip = addedRes.domClip;
+            targetComp = addedRes.targetComp;
+          } catch (e) {
+            skippedComponents.push(spec.displayName || spec.matchName);
+            continue;
+          }
         }
       }
 
@@ -4399,6 +4514,7 @@ export function applyComponentsToHostClip(
     specs,
     undefined,
     exactCurve,
+    true,
   );
 }
 

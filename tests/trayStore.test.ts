@@ -573,4 +573,132 @@ describe('trayStore', () => {
     store.removeTrayItem('general', null, null, 'default-trays', 'dag-item');
     expect(store.loadActiveProfile('general', null, null, copied.id).items).toHaveLength(1);
   });
+
+  it('preserves transition-cut alignAt, isAdjustmentLayer on mogrt clips, and clamps transitionCutOffsetTicks while staying compatible with legacy items', () => {
+    expect(sanitizeTrayInsertOptions({ alignAt: 'transition-cut' })).toEqual({
+      action: 'insert',
+      alignAt: 'transition-cut',
+      durationMode: 'saved',
+      trackPlacement: 'relative',
+      collisionMode: 'stack-up',
+    });
+
+    // Legacy item without transitionCutOffsetTicks or isAdjustmentLayer omits both fields
+    const legacy = sanitizeTrayItem({
+      id: 'legacy-item',
+      name: 'Legacy',
+      totalDurationTicks: '254016000000',
+      clips: [makeClip({ id: 'leg-1' })],
+    });
+    expect(legacy).not.toBeNull();
+    expect('transitionCutOffsetTicks' in legacy!).toBe(false);
+    expect('isAdjustmentLayer' in legacy!.clips[0]).toBe(false);
+
+    // Clamping transitionCutOffsetTicks to [0n, BigInt(totalDurationTicks)] and invalid rejection
+    const clampedHigh = sanitizeTrayItem({
+      id: 'clamp-high',
+      name: 'High Cut',
+      totalDurationTicks: '254016000000',
+      transitionCutOffsetTicks: '999999999999',
+      clips: [makeClip({ id: 'ch-1' })],
+    });
+    expect(clampedHigh?.transitionCutOffsetTicks).toBe('254016000000');
+
+    const clampedLow = sanitizeTrayItem({
+      id: 'clamp-low',
+      name: 'Low Cut',
+      totalDurationTicks: '254016000000',
+      transitionCutOffsetTicks: '-5000',
+      clips: [makeClip({ id: 'cl-1' })],
+    });
+    expect(clampedLow?.transitionCutOffsetTicks).toBe('0');
+
+    const invalidCut = sanitizeTrayItem({
+      id: 'invalid-cut',
+      name: 'Bad Cut',
+      totalDurationTicks: '254016000000',
+      transitionCutOffsetTicks: 'not-a-tick',
+      clips: [makeClip({ id: 'ic-1' })],
+    });
+    expect(invalidCut?.transitionCutOffsetTicks).toBeUndefined();
+
+    // Full roundtrip: upsert -> loadActiveProfile -> exportTrayProfileJson -> importTrayProfileJson
+    const generalDataDir = path.join(tmpDir, 'TransitionCutRoundtrip');
+    const store = new TrayStore({ generalDataDir });
+    const transitionItem = makeTrayItem({
+      id: 'tray-ac-trans',
+      name: 'Random Rotating Stripes',
+      totalDurationTicks: '254016000000',
+      transitionCutOffsetTicks: '127008000000',
+      defaultInsertOptions: {
+        action: 'insert',
+        alignAt: 'transition-cut',
+        durationMode: 'saved',
+        trackPlacement: 'relative',
+        collisionMode: 'stack-up',
+      },
+      clips: [
+        makeClip({
+          id: 'ac-map',
+          clipName: 'Map - Random Rotating Stripes (ae64f693)',
+          kind: 'mogrt',
+          mogrtPath: 'G:\\Assets\\Map.aegraphic',
+          isAdjustmentLayer: true,
+          syntheticSpec: { kind: 'adjustment', width: 1920, height: 1080 },
+        }),
+        makeClip({
+          id: 'ac-shape',
+          clipName: 'Simple Shapes 1 (4004ab0a)',
+          kind: 'mogrt',
+          mogrtPath: 'G:\\Assets\\SimpleShapes.aegraphic',
+          isAdjustmentLayer: false,
+        }),
+      ],
+    });
+
+    store.upsertTrayItem('general', null, null, 'default-trays', transitionItem);
+    const reloaded = new TrayStore({ generalDataDir }).loadActiveProfile(
+      'general',
+      null,
+      null,
+      'default-trays',
+    );
+    expect(reloaded.items[0].defaultInsertOptions.alignAt).toBe('transition-cut');
+    expect(reloaded.items[0].transitionCutOffsetTicks).toBe('127008000000');
+    expect(reloaded.items[0].clips[0].kind).toBe('mogrt');
+    expect(reloaded.items[0].clips[0].isAdjustmentLayer).toBe(true);
+    expect(reloaded.items[0].clips[1].isAdjustmentLayer).toBe(false);
+
+    const numericCut = sanitizeTrayItem({
+      id: 'num-cut',
+      name: 'Numeric Cut',
+      totalDurationTicks: '0',
+      transitionCutOffsetTicks: 50000 as unknown as string,
+      clips: [makeClip({ id: 'nc-1', durationTicks: '254016000000' })],
+    });
+    expect(numericCut?.transitionCutOffsetTicks).toBe('50000');
+
+    const exported = store.exportTrayProfileJson('general', null, null, 'default-trays');
+    const imported = store.importTrayProfileJson('general', null, null, exported, {
+      name: 'AC Imported',
+    });
+    expect(imported.items[0].defaultInsertOptions.alignAt).toBe('transition-cut');
+    expect(imported.items[0].transitionCutOffsetTicks).toBe('127008000000');
+    expect(imported.items[0].clips[0].isAdjustmentLayer).toBe(true);
+    expect(imported.items[0].clips[1].isAdjustmentLayer).toBe(false);
+
+    const duplicated = store.duplicateTrayItem(
+      'general',
+      null,
+      null,
+      'default-trays',
+      'tray-ac-trans',
+      'AC Copy',
+    );
+    const dupItem = duplicated.items.find((it) => it.name === 'AC Copy');
+    expect(dupItem?.defaultInsertOptions.alignAt).toBe('transition-cut');
+    expect(dupItem?.transitionCutOffsetTicks).toBe('127008000000');
+    expect(dupItem?.clips[0].isAdjustmentLayer).toBe(true);
+    expect(dupItem?.clips[1].isAdjustmentLayer).toBe(false);
+  });
 });

@@ -12,6 +12,7 @@ const MAX_FRAME_RATE = 1000;
 const BLACK_VIDEO_FILEPATH = '1112293707';
 const COLOR_MATTE_FILEPATH = '1129270354';
 const SYNTHETIC_IMPLEMENTATION_ID = '42008e7a-de6f-4270-96de-7e287abb9b4b';
+const AEGRAPHIC_IMPLEMENTATION_ID = 'ec341e53-60c2-4d89-abfc-bdb5c0ff2e0b';
 
 const CLASS_IDS = {
   Project: '62ad66dd-0dcd-42da-a660-6d8fbde94876',
@@ -35,6 +36,8 @@ export interface SyntheticMediaPrprojSpec {
   frameRate: number;
   pixelAspectRatio?: { num: number; den: number };
   colorHex?: string; // e.g. '#000000', '#3D8BFF', ignored for adjustment
+  aegraphicMediaPath?: string;
+  isAdjustmentLayer?: boolean;
   name: string;
 }
 
@@ -47,6 +50,8 @@ interface NormalizedSyntheticSpec {
   par: { num: number; den: number };
   rgb: { r: number; g: number; b: number };
   colorSlug: string;
+  aegraphicMediaPath: string;
+  isAdjustmentLayer: boolean;
   defaultName: string;
   name: string;
 }
@@ -170,6 +175,14 @@ function normalizeSpec(spec: SyntheticMediaPrprojSpec): NormalizedSyntheticSpec 
   const rgb = kind === 'solid' ? parseColorHexToRgb(spec.colorHex) : { r: 0, g: 0, b: 0 };
   const hexLower = rgbToHexLower(rgb);
   const colorSlug = kind === 'adjustment' ? 'adj' : hexLower;
+  const aegraphicMediaPath =
+    typeof spec.aegraphicMediaPath === 'string'
+      ? stripIllegalXmlChars(spec.aegraphicMediaPath).trim()
+      : '';
+  const isAdjustmentLayer =
+    kind === 'adjustment'
+      ? spec.isAdjustmentLayer !== false
+      : Boolean(aegraphicMediaPath && spec.isAdjustmentLayer === true);
   const cleanName = typeof spec.name === 'string' ? stripIllegalXmlChars(spec.name) : '';
   const defaultName =
     kind === 'adjustment'
@@ -185,6 +198,8 @@ function normalizeSpec(spec: SyntheticMediaPrprojSpec): NormalizedSyntheticSpec 
     par,
     rgb,
     colorSlug,
+    aegraphicMediaPath,
+    isAdjustmentLayer,
     defaultName,
     name: cleanName.trim().length > 0 ? cleanName : defaultName,
   };
@@ -221,7 +236,22 @@ function buildColorMatteImporterPrefs(rgb: { r: number; g: number; b: number }):
 
 function buildXmlFromNormalized(norm: NormalizedSyntheticSpec): string {
   const escapedName = escapeXml(norm.name);
-  const seedBase = `${norm.kind}:${norm.width}x${norm.height}:${norm.frameRateTicks}:${norm.par.num}/${norm.par.den}:${norm.colorSlug}:${norm.name}`;
+  const hasAegraphic = norm.aegraphicMediaPath.length > 0;
+  const seedBaseParts = [
+    norm.kind,
+    `${norm.width}x${norm.height}`,
+    String(norm.frameRateTicks),
+    `${norm.par.num}/${norm.par.den}`,
+    norm.colorSlug,
+    norm.name,
+  ];
+  if (hasAegraphic) {
+    seedBaseParts.push(`aeg:${norm.aegraphicMediaPath}`);
+  }
+  if (norm.isAdjustmentLayer !== (norm.kind === 'adjustment')) {
+    seedBaseParts.push(`adj:${norm.isAdjustmentLayer ? '1' : '0'}`);
+  }
+  const seedBase = seedBaseParts.join('\0');
 
   const rootUid = deterministicUuid(`${seedBase}:root`);
   const clipItemUid = deterministicUuid(`${seedBase}:clipItem`);
@@ -229,15 +259,25 @@ function buildXmlFromNormalized(norm: NormalizedSyntheticSpec): string {
   const mediaUid = deterministicUuid(`${seedBase}:media`);
   const clipGuid = deterministicUuid(`${seedBase}:clip`);
 
-  const filePathId = norm.kind === 'adjustment' ? BLACK_VIDEO_FILEPATH : COLOR_MATTE_FILEPATH;
+  const filePathValue = hasAegraphic
+    ? escapeXml(norm.aegraphicMediaPath)
+    : norm.kind === 'adjustment'
+      ? BLACK_VIDEO_FILEPATH
+      : COLOR_MATTE_FILEPATH;
+  const implementationId = hasAegraphic
+    ? AEGRAPHIC_IMPLEMENTATION_ID
+    : SYNTHETIC_IMPLEMENTATION_ID;
   const masterClipFlags =
-    norm.kind === 'adjustment' ? '\n    <IsAdjustmentLayer>true</IsAdjustmentLayer>' : '';
+    norm.isAdjustmentLayer ? '\n    <IsAdjustmentLayer>true</IsAdjustmentLayer>' : '';
+  const videoClipFlags =
+    norm.isAdjustmentLayer && hasAegraphic ? '\n    <AdjustmentLayer>true</AdjustmentLayer>' : '';
 
   let importerPrefsXml = '';
-  if (norm.kind === 'solid') {
+  if (norm.kind === 'solid' && !hasAegraphic) {
     const prefs = buildColorMatteImporterPrefs(norm.rgb);
     importerPrefsXml = `\n    <ImporterPrefs Encoding="base64" BinaryHash="${prefs.binaryHash}">${prefs.base64}</ImporterPrefs>`;
   }
+  const mediaTailFlags = hasAegraphic ? '' : `\n    <Infinite>true</Infinite>${importerPrefsXml}`;
 
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -287,7 +327,7 @@ function buildXmlFromNormalized(norm: NormalizedSyntheticSpec): string {
     '      <InUse>false</InUse>',
     '      <Source ObjectRef="5"/>',
     `      <ClipID>${clipGuid}</ClipID>`,
-    '    </Clip>',
+    `    </Clip>${videoClipFlags}`,
     '  </VideoClip>',
     `  <ClipLoggingInfo ObjectID="3" ClassID="${CLASS_IDS.ClipLoggingInfo}" Version="8">`,
     `    <ClipName>${escapedName}</ClipName>`,
@@ -307,11 +347,10 @@ function buildXmlFromNormalized(norm: NormalizedSyntheticSpec): string {
     `  <Media ObjectUID="${mediaUid}" ClassID="${CLASS_IDS.Media}" Version="27">`,
     '    <Node Version="1"/>',
     `    <Title>${escapedName}</Title>`,
-    `    <FilePath>${filePathId}</FilePath>`,
-    `    <ActualMediaFilePath>${filePathId}</ActualMediaFilePath>`,
-    `    <ImplementationID>${SYNTHETIC_IMPLEMENTATION_ID}</ImplementationID>`,
-    '    <VideoStream ObjectRef="6"/>',
-    `    <Infinite>true</Infinite>${importerPrefsXml}`,
+    `    <FilePath>${filePathValue}</FilePath>`,
+    `    <ActualMediaFilePath>${filePathValue}</ActualMediaFilePath>`,
+    `    <ImplementationID>${implementationId}</ImplementationID>`,
+    `    <VideoStream ObjectRef="6"/>${mediaTailFlags}`,
     '  </Media>',
     `  <VideoStream ObjectID="6" ClassID="${CLASS_IDS.VideoStream}" Version="19">`,
     `    <FrameRate>${norm.frameRateTicks}</FrameRate>`,
@@ -335,12 +374,27 @@ export function buildSyntheticMediaPrprojXml(spec: SyntheticMediaPrprojSpec): st
 
 function isRetryableFsError(err: unknown): boolean {
   const code = (err as { code?: string })?.code;
-  return code === 'EPERM' || code === 'EACCES' || code === 'EBUSY';
+  return code === 'EPERM' || code === 'EACCES' || code === 'EBUSY' || code === 'EEXIST';
 }
 
 function sleepSyncMs(ms: number): void {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
+  if (!Number.isFinite(ms) || ms <= 0) return;
+  const waitMs = Math.min(2000, Math.round(ms));
+  try {
+    if (
+      typeof SharedArrayBuffer === 'function' &&
+      typeof Atomics === 'object' &&
+      typeof Atomics.wait === 'function'
+    ) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, waitMs);
+      return;
+    }
+  } catch {
+    // Chromium/CEP renderer main thread forbids Atomics.wait; fall back to bounded wait
+  }
+  const start = Date.now();
+  const end = start + waitMs;
+  while (Date.now() < end && Date.now() >= start) {
     // Brief synchronous backoff for transient Windows AV/indexing locks
   }
 }
@@ -348,13 +402,13 @@ function sleepSyncMs(ms: number): void {
 function renameSyncWithRetry(fromPath: string, toPath: string): void {
   const fs = getNodeModule('fs');
   let lastErr: unknown;
-  for (let attempt = 0; attempt < 5; attempt += 1) {
+  for (let attempt = 0; attempt < 6; attempt += 1) {
     try {
       fs.renameSync(fromPath, toPath);
       return;
     } catch (err) {
       lastErr = err;
-      if (!isRetryableFsError(err) || attempt === 4) break;
+      if (!isRetryableFsError(err) || attempt === 5) break;
       sleepSyncMs(20 * (attempt + 1));
     }
   }
@@ -366,8 +420,9 @@ function writeAtomicBinary(targetPath: string, payload: Buffer): void {
   const path = getNodeModule('path');
   const crypto = getNodeModule('crypto');
 
-  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-  const tmpPath = `${targetPath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  const dir = path.dirname(targetPath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = path.join(dir, `.${crypto.randomBytes(6).toString('hex')}.tmp`);
   try {
     fs.writeFileSync(tmpPath, payload);
     renameSyncWithRetry(tmpPath, targetPath);
@@ -399,6 +454,17 @@ function buildCacheFileName(norm: NormalizedSyntheticSpec): string {
     const nameHash = crypto.createHash('sha256').update(norm.name).digest('hex').slice(0, 8);
     parts.push(`n${nameHash}`);
   }
+  if (norm.aegraphicMediaPath) {
+    const aegHash = crypto
+      .createHash('sha256')
+      .update(norm.aegraphicMediaPath)
+      .digest('hex')
+      .slice(0, 12);
+    parts.push(`aeg${aegHash}`);
+  }
+  if (norm.isAdjustmentLayer !== (norm.kind === 'adjustment')) {
+    parts.push(`adj${norm.isAdjustmentLayer ? '1' : '0'}`);
+  }
 
   return `${parts.join('-')}.prproj`;
 }
@@ -412,8 +478,8 @@ function isValidCachedPrproj(targetPath: string): boolean {
     if (!stat.isFile() || stat.size <= 0) return false;
     const raw = fs.readFileSync(targetPath);
     if (raw.length < 2 || raw[0] !== 0x1f || raw[1] !== 0x8b) return false;
-    zlib.gunzipSync(raw);
-    return true;
+    const unzipped = zlib.gunzipSync(raw);
+    return unzipped.length > 0 && unzipped.toString('utf8').includes('<PremiereData');
   } catch {
     return false;
   }

@@ -10,9 +10,11 @@ import {
   type MogrtDefinition,
   type RawSelectionState,
   type SavedCurvePreset,
+  type TrayItem,
 } from '../src/shared/types';
 import { bakeCurveSegment, CURVE_PRESETS, TICKS_PER_SECOND } from '../src/shared/curvesMath';
 import * as clipboardImageBridge from '../src/node/clipboardImageBridge';
+import * as mogrtPackager from '../src/node/mogrtPackager';
 import * as valetPrprojBuilder from '../src/node/valetPrprojBuilder';
 import * as updaterStore from '../src/node/updaterStore';
 import { makeCurveSegmentKey, reconcileParamKeyframesWithCurveMeta } from '../src/shared/curvesTransform';
@@ -4312,6 +4314,675 @@ describe('useAlbertStore Etapa 4 Valet, Trays & Updater Actions', () => {
       ensureSynthSpy.mockRestore();
       copyClipSpy.mockRestore();
       insertTraySpy.mockRestore();
+      (globalThis as Record<string, unknown>).__adobe_cep__ = prevCep;
+      process.env.LOCALAPPDATA = prevAppData;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('insertTrayItem pre-packages .aegraphic clips, passes aegraphicMediaPath, and surfaces traysError / traysWarning', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'albert-trays-insert-'));
+    const prevAppData = process.env.LOCALAPPDATA;
+    const prevCep = (globalThis as Record<string, unknown>).__adobe_cep__;
+    process.env.LOCALAPPDATA = tmpDir;
+
+    const simpleAePath = path.join(tmpDir, 'Simple Shapes 1 (4004ab0a).aegraphic');
+    const mapAePath = path.join(tmpDir, 'Map - Random Rotating Stripes (ae64f693).aegraphic');
+    const packagedSimplePath = path.join(tmpDir, 'cache', 'mogrts', 'simple.mogrt');
+    const packagedMapPath = path.join(tmpDir, 'cache', 'mogrts', 'map.mogrt');
+
+    const tray: TrayItem = {
+      id: 'tray-ac-1',
+      name: 'AC Transition',
+      folder: 'Transições',
+      host: 'PPRO',
+      createdAt: '2026-12-05T12:00:00Z',
+      updatedAt: '2026-12-05T12:00:00Z',
+      totalDurationTicks: String(Math.round(TICKS_PER_SECOND * 0.5)),
+      videoClipCount: 2,
+      audioClipCount: 0,
+      savedStartTicks: '0',
+      transitionCutOffsetTicks: String(Math.round(TICKS_PER_SECOND * 0.25)),
+      defaultInsertOptions: {
+        action: 'insert',
+        alignAt: 'transition-cut',
+        durationMode: 'saved',
+        trackPlacement: 'relative',
+        collisionMode: 'stack-up',
+      },
+      clips: [
+        {
+          id: 'clip-simple',
+          clipName: 'Simple Shapes 1 (4004ab0a)',
+          kind: 'mogrt',
+          isAudio: false,
+          startOffsetTicks: '0',
+          durationTicks: String(Math.round(TICKS_PER_SECOND * 0.5)),
+          inPointTicks: '0',
+          outPointTicks: String(Math.round(TICKS_PER_SECOND * 0.5)),
+          videoTrackOffset: 0,
+          audioTrackOffset: 0,
+          mogrtPath: simpleAePath,
+          effects: [],
+        },
+        {
+          id: 'clip-map',
+          clipName: 'Map - Random Rotating Stripes (ae64f693)',
+          kind: 'mogrt',
+          isAudio: false,
+          isAdjustmentLayer: true,
+          startOffsetTicks: '0',
+          durationTicks: String(Math.round(TICKS_PER_SECOND * 0.5)),
+          inPointTicks: '0',
+          outPointTicks: String(Math.round(TICKS_PER_SECOND * 0.5)),
+          videoTrackOffset: 1,
+          audioTrackOffset: 0,
+          mogrtPath: mapAePath,
+          syntheticSpec: { kind: 'adjustment', width: 3840, height: 2160 },
+          effects: [],
+        },
+      ],
+    };
+
+    const snapSpy = vi.spyOn(cepBridge.hostApi, 'getSequenceSnapshotInfo').mockResolvedValue({
+      hasProject: true,
+      hasSequence: true,
+      sequenceID: 'seq-ac-1',
+      sequenceName: '4K Sequence',
+      width: 3840,
+      height: 2160,
+      frameRate: 29.97,
+      pixelAspectNum: 1,
+      pixelAspectDen: 1,
+      projectPath: path.join(tmpDir, 'Proj.prproj'),
+      playheadTicks: '0',
+      playheadSeconds: 0,
+      hasSelection: false,
+      selectedCount: 0,
+    });
+    const pkgSpy = vi
+      .spyOn(mogrtPackager, 'ensurePackagedMogrtFromAegraphic')
+      .mockImplementation(async (_cacheDir, opts) =>
+        opts.aegraphicPath === simpleAePath ? packagedSimplePath : packagedMapPath,
+      );
+    const synthSpy = vi.spyOn(valetPrprojBuilder, 'ensureSyntheticMediaPrprojFile');
+    const insertSpy = vi.spyOn(cepBridge.hostApi, 'insertTraySelection');
+
+    try {
+      (globalThis as Record<string, unknown>).__adobe_cep__ = { evalScript: () => {} };
+      const st = useAlbertStore.getState();
+
+      // 1. Zero inserted clips -> traysError with warnings/skippedClips details and no status success
+      insertSpy.mockResolvedValueOnce({
+        ok: true,
+        mode: 'insert',
+        insertedCount: 0,
+        skippedClips: ['Simple Shapes 1 (4004ab0a)'],
+        warnings: ['Arquivo .aegraphic não aceito diretamente'],
+      });
+      await st.insertTrayItem(tray);
+
+      expect(pkgSpy).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          aegraphicPath: simpleAePath,
+          clipName: 'Simple Shapes 1 (4004ab0a)',
+          width: 3840,
+          height: 2160,
+          frameRate: 29.97,
+          durationSeconds: expect.closeTo(0.5, 4),
+        }),
+      );
+      expect(synthSpy).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          kind: 'adjustment',
+          width: 3840,
+          height: 2160,
+          aegraphicMediaPath: mapAePath,
+        }),
+      );
+      expect(insertSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          packagedMogrtPathsByKey: {
+            'clip-simple': packagedSimplePath,
+            'clip-map': packagedMapPath,
+          },
+          syntheticPathsByKey: {
+            'clip-map': expect.stringContaining('.prproj'),
+          },
+        }),
+      );
+      expect(useAlbertStore.getState().traysStatus).toBeNull();
+      expect(useAlbertStore.getState().traysWarning).toBeNull();
+      expect(useAlbertStore.getState().traysError).toContain('Arquivo .aegraphic não aceito diretamente');
+      expect(useAlbertStore.getState().traysError).toContain('Simple Shapes 1 (4004ab0a)');
+
+      // 2. Partial success with warnings -> traysWarning populated and traysError null
+      insertSpy.mockResolvedValueOnce({
+        ok: true,
+        mode: 'insert',
+        insertedCount: 1,
+        skippedClips: ['Map - Random Rotating Stripes (ae64f693)'],
+        warnings: ['Fallback parcial aplicado'],
+      });
+      await st.insertTrayItem(tray);
+      expect(useAlbertStore.getState().traysError).toBeNull();
+      expect(useAlbertStore.getState().traysWarning).toBe('Fallback parcial aplicado');
+      expect(useAlbertStore.getState().traysStatus).toContain('1 clipe(s)');
+
+      // 3. Zero applied clips in apply mode -> traysError populated
+      insertSpy.mockResolvedValueOnce({
+        ok: true,
+        mode: 'apply',
+        appliedClips: 0,
+        skippedClips: ['Clipe selecionado'],
+        warnings: ['Nenhum efeito compatível'],
+      });
+      await st.insertTrayItem(tray, { action: 'apply' });
+      expect(useAlbertStore.getState().traysStatus).toBeNull();
+      expect(useAlbertStore.getState().traysError).toContain('Nenhum efeito compatível');
+
+      st.clearTraysFeedback();
+      expect(useAlbertStore.getState().traysError).toBeNull();
+      expect(useAlbertStore.getState().traysWarning).toBeNull();
+      expect(useAlbertStore.getState().traysStatus).toBeNull();
+
+      // 4. Partial success with skippedClips and no host warnings -> Ignorados warning
+      insertSpy.mockResolvedValueOnce({
+        ok: true,
+        mode: 'insert',
+        insertedCount: 1,
+        skippedClips: ['Map - Random Rotating Stripes (ae64f693)'],
+        warnings: [],
+      });
+      await st.insertTrayItem(tray);
+      expect(useAlbertStore.getState().traysError).toBeNull();
+      expect(useAlbertStore.getState().traysWarning).toBe(
+        'Ignorados: Map - Random Rotating Stripes (ae64f693)',
+      );
+
+      // 5. Fallback to clip.syntheticSpec width/height when getSequenceSnapshotInfo fails or omits dimensions
+      pkgSpy.mockClear();
+      snapSpy.mockRejectedValueOnce(new Error('No active sequence'));
+      insertSpy.mockResolvedValueOnce({ ok: true, mode: 'insert', insertedCount: 2, warnings: [] });
+      await st.insertTrayItem(tray);
+      expect(pkgSpy).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          aegraphicPath: mapAePath,
+          width: 3840,
+          height: 2160,
+        }),
+      );
+
+      pkgSpy.mockClear();
+      snapSpy.mockResolvedValueOnce({
+        hasProject: true,
+        hasSequence: false,
+        sequenceID: null,
+        sequenceName: null,
+        width: undefined as unknown as number,
+        height: undefined as unknown as number,
+        frameRate: 29.97,
+        pixelAspectNum: 1,
+        pixelAspectDen: 1,
+        projectPath: null,
+        playheadTicks: '0',
+        playheadSeconds: 0,
+        hasSelection: false,
+        selectedCount: 0,
+      });
+      insertSpy.mockResolvedValueOnce({ ok: true, mode: 'insert', insertedCount: 2, warnings: [] });
+      await st.insertTrayItem(tray);
+      expect(pkgSpy).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          aegraphicPath: mapAePath,
+          width: 3840,
+          height: 2160,
+          frameRate: 29.97,
+        }),
+      );
+    } finally {
+      snapSpy.mockRestore();
+      pkgSpy.mockRestore();
+      synthSpy.mockRestore();
+      insertSpy.mockRestore();
+      useAlbertStore.setState({
+        traysError: null,
+        traysWarning: null,
+        traysStatus: null,
+        traysBusy: false,
+      });
+      (globalThis as Record<string, unknown>).__adobe_cep__ = prevCep;
+      process.env.LOCALAPPDATA = prevAppData;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('prepareTrayBricksDrag and finishTrayBricksDrop manage .albertbricks lifecycle, droppedInsideAlbert, dropped:false, and insertedCount:0', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'albert-trays-dnd-'));
+    const prevAppData = process.env.LOCALAPPDATA;
+    const prevCep = (globalThis as Record<string, unknown>).__adobe_cep__;
+    const prevConfig = useAlbertStore.getState().config;
+    process.env.LOCALAPPDATA = tmpDir;
+
+    const aePath = path.join(tmpDir, 'Whoosh.aegraphic');
+    const packagedPath = path.join(tmpDir, 'cache', 'mogrts', 'whoosh.mogrt');
+    const tray: TrayItem = {
+      id: 'tray-dnd-1',
+      name: 'Whoosh Cut',
+      folder: 'SFX',
+      host: 'PPRO',
+      createdAt: '2026-12-05T12:00:00Z',
+      updatedAt: '2026-12-05T12:00:00Z',
+      totalDurationTicks: String(TICKS_PER_SECOND),
+      videoClipCount: 1,
+      audioClipCount: 1,
+      savedStartTicks: '0',
+      defaultInsertOptions: {
+        action: 'insert',
+        alignAt: 'transition-cut',
+        durationMode: 'saved',
+        trackPlacement: 'relative',
+        collisionMode: 'stack-up',
+      },
+      clips: [
+        {
+          id: 'c-vid',
+          clipName: 'Whoosh Visual',
+          kind: 'mogrt',
+          isAudio: false,
+          startOffsetTicks: '0',
+          durationTicks: String(TICKS_PER_SECOND),
+          inPointTicks: '0',
+          outPointTicks: String(TICKS_PER_SECOND),
+          videoTrackOffset: 0,
+          audioTrackOffset: 0,
+          mogrtPath: aePath,
+          effects: [],
+        },
+        {
+          id: 'c-aud',
+          clipName: 'Whoosh.wav',
+          kind: 'audio',
+          isAudio: true,
+          startOffsetTicks: '0',
+          durationTicks: String(TICKS_PER_SECOND),
+          inPointTicks: '0',
+          outPointTicks: String(TICKS_PER_SECOND),
+          videoTrackOffset: 0,
+          audioTrackOffset: 0,
+          mediaPath: path.join(tmpDir, 'Whoosh.wav'),
+          effects: [],
+        },
+      ],
+    };
+
+    const snapSpy = vi.spyOn(cepBridge.hostApi, 'getSequenceSnapshotInfo').mockResolvedValue({
+      hasProject: true,
+      hasSequence: true,
+      sequenceID: 'seq-dnd-1',
+      sequenceName: 'Main',
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      pixelAspectNum: 1,
+      pixelAspectDen: 1,
+      projectPath: path.join(tmpDir, 'Proj.prproj'),
+      playheadTicks: '0',
+      playheadSeconds: 0,
+      hasSelection: false,
+      selectedCount: 0,
+    });
+    const pkgSpy = vi
+      .spyOn(mogrtPackager, 'ensurePackagedMogrtFromAegraphic')
+      .mockResolvedValue(packagedPath);
+    const dropSpy = vi.spyOn(cepBridge.hostApi, 'dropBricksTray');
+
+    try {
+      (globalThis as Record<string, unknown>).__adobe_cep__ = { evalScript: () => {} };
+      const st = useAlbertStore.getState();
+
+      // Disabled when bricksEnabled is false
+      useAlbertStore.setState({ config: { ...prevConfig, bricksEnabled: false } });
+      expect(st.prepareTrayBricksDrag(tray)).toBeNull();
+
+      // Enabled: creates 0.034s .albertbricks file with hasVideo/hasAudio
+      useAlbertStore.setState({ config: { ...prevConfig, bricksEnabled: true } });
+      const bricks1 = st.prepareTrayBricksDrag(tray);
+      expect(bricks1).toBeTruthy();
+      expect(fs.existsSync(bricks1!)).toBe(true);
+      const parsed1 = JSON.parse(fs.readFileSync(bricks1!, 'utf8')) as {
+        streams: Array<{ hasVideo: boolean; hasAudio: boolean; videoFrameCount: number }>;
+      };
+      expect(parsed1.streams[0]).toMatchObject({
+        hasVideo: true,
+        hasAudio: true,
+        videoFrameCount: 1,
+      });
+
+      // 1. droppedInsideAlbert: skips hostApi.dropBricksTray and cleans temp file
+      await st.finishTrayBricksDrop({
+        tray,
+        tempBricksPath: bricks1,
+        droppedInsideAlbert: true,
+      });
+      expect(dropSpy).not.toHaveBeenCalled();
+      expect(fs.existsSync(bricks1!)).toBe(false);
+
+      // 2. dropped: false -> no error set, temp file cleaned
+      const bricks2 = st.prepareTrayBricksDrag(tray)!;
+      dropSpy.mockResolvedValueOnce({
+        ok: true,
+        dropped: false,
+        insertedCount: 0,
+        skippedClips: [],
+        warnings: [],
+      });
+      await st.finishTrayBricksDrop({
+        tray,
+        tempBricksPath: bricks2,
+        droppedInsideAlbert: false,
+      });
+      expect(dropSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          packagedMogrtPathsByKey: { 'c-vid': packagedPath },
+        }),
+      );
+      expect(useAlbertStore.getState().traysError).toBeNull();
+      expect(fs.existsSync(bricks2)).toBe(false);
+
+      // 3. dropped: true, insertedCount: 0 -> traysError populated and temp file cleaned
+      const bricks3 = st.prepareTrayBricksDrag(tray)!;
+      dropSpy.mockResolvedValueOnce({
+        ok: true,
+        dropped: true,
+        mode: 'insert',
+        insertedCount: 0,
+        skippedClips: ['Whoosh Visual'],
+        warnings: ['Alvo bloqueado'],
+      });
+      await st.finishTrayBricksDrop({
+        tray,
+        tempBricksPath: bricks3,
+        droppedInsideAlbert: false,
+      });
+      expect(useAlbertStore.getState().traysStatus).toBeNull();
+      expect(useAlbertStore.getState().traysError).toContain('Alvo bloqueado');
+      expect(useAlbertStore.getState().traysError).toContain('Whoosh Visual');
+      expect(fs.existsSync(bricks3)).toBe(false);
+    } finally {
+      snapSpy.mockRestore();
+      pkgSpy.mockRestore();
+      dropSpy.mockRestore();
+      useAlbertStore.setState({
+        config: prevConfig,
+        traysError: null,
+        traysWarning: null,
+        traysStatus: null,
+        traysBusy: false,
+      });
+      (globalThis as Record<string, unknown>).__adobe_cep__ = prevCep;
+      process.env.LOCALAPPDATA = prevAppData;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('captureTrayFromTimeline preserves host-detected transition-cut alignAt without forcing defaultInsertOptions.alignAt', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'albert-trays-cap-'));
+    const prevAppData = process.env.LOCALAPPDATA;
+    const prevCep = (globalThis as Record<string, unknown>).__adobe_cep__;
+    process.env.LOCALAPPDATA = tmpDir;
+
+    const captureSpy = vi.spyOn(cepBridge.hostApi, 'captureTraySelection').mockResolvedValue({
+      ok: true,
+      capture: {
+        id: 'tray-cap-cut',
+        name: 'AC Cut Capture',
+        folder: 'Transições',
+        host: 'PPRO',
+        totalDurationTicks: String(TICKS_PER_SECOND),
+        transitionCutOffsetTicks: String(TICKS_PER_SECOND / 2),
+        videoClipCount: 1,
+        audioClipCount: 0,
+        savedStartTicks: '0',
+        defaultInsertOptions: {
+          action: 'insert',
+          alignAt: 'transition-cut',
+          durationMode: 'saved',
+          trackPlacement: 'relative',
+          collisionMode: 'stack-up',
+        },
+        clips: [
+          {
+            id: 'clip-cap-1',
+            clipName: 'Map - Random Rotating Stripes (ae64f693)',
+            kind: 'mogrt',
+            isAudio: false,
+            isAdjustmentLayer: true,
+            startOffsetTicks: '0',
+            durationTicks: String(TICKS_PER_SECOND),
+            inPointTicks: '0',
+            outPointTicks: String(TICKS_PER_SECOND),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: path.join(tmpDir, 'Map.aegraphic'),
+            syntheticSpec: { kind: 'adjustment', width: 1920, height: 1080 },
+            effects: [],
+          },
+        ],
+      },
+    });
+
+    try {
+      (globalThis as Record<string, unknown>).__adobe_cep__ = { evalScript: () => {} };
+      const st = useAlbertStore.getState();
+      const captured = await st.captureTrayFromTimeline({
+        name: 'AC Cut Capture',
+        folder: 'Transições',
+        includeEffects: true,
+      });
+
+      expect(captureSpy).toHaveBeenCalledWith({
+        name: 'AC Cut Capture',
+        folder: 'Transições',
+        includeEffects: true,
+      });
+      expect(captureSpy.mock.calls[0][0]?.defaultInsertOptions).toBeUndefined();
+      expect(captured?.defaultInsertOptions.alignAt).toBe('transition-cut');
+      expect(captured?.transitionCutOffsetTicks).toBe(String(TICKS_PER_SECOND / 2));
+      expect(
+        useAlbertStore.getState().traysItems.find((t) => t.id === 'tray-cap-cut')?.clips[0]
+          .isAdjustmentLayer,
+      ).toBe(true);
+    } finally {
+      captureSpy.mockRestore();
+      useAlbertStore.setState({
+        traysError: null,
+        traysWarning: null,
+        traysStatus: null,
+        traysBusy: false,
+      });
+      (globalThis as Record<string, unknown>).__adobe_cep__ = prevCep;
+      process.env.LOCALAPPDATA = prevAppData;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('guards null snapshots, unsafe clip IDs, mediaPath .aegraphic fallback, synthetic errors, empty bricks drag, and Valet tray error propagation', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'albert-trays-edges-'));
+    const prevAppData = process.env.LOCALAPPDATA;
+    const prevCep = (globalThis as Record<string, unknown>).__adobe_cep__;
+    const prevConfig = useAlbertStore.getState().config;
+    const prevTraysItems = useAlbertStore.getState().traysItems;
+    process.env.LOCALAPPDATA = tmpDir;
+
+    const mediaAePath = path.join(tmpDir, 'FallbackMedia.aegraphic');
+    const packagedMediaMogrt = path.join(tmpDir, 'cache', 'mogrts', 'fallback.mogrt');
+
+    const tray: TrayItem = {
+      id: 'tray-edge-1',
+      name: 'Edge Tray',
+      folder: 'Geral',
+      host: 'PPRO',
+      createdAt: '2026-12-05T12:00:00Z',
+      updatedAt: '2026-12-05T12:00:00Z',
+      totalDurationTicks: String(TICKS_PER_SECOND),
+      videoClipCount: 2,
+      audioClipCount: 0,
+      savedStartTicks: '0',
+      defaultInsertOptions: {
+        action: 'insert',
+        alignAt: 'playhead',
+        durationMode: 'saved',
+        trackPlacement: 'relative',
+        collisionMode: 'stack-up',
+      },
+      clips: [
+        {
+          id: '__proto__',
+          clipName: 'Unsafe Key',
+          kind: 'mogrt',
+          isAudio: false,
+          isAdjustmentLayer: true,
+          startOffsetTicks: '0',
+          durationTicks: String(TICKS_PER_SECOND),
+          inPointTicks: '0',
+          outPointTicks: String(TICKS_PER_SECOND),
+          videoTrackOffset: 0,
+          audioTrackOffset: 0,
+          mogrtPath: path.join(tmpDir, 'Unsafe.aegraphic'),
+          syntheticSpec: { kind: 'adjustment', width: 1920, height: 1080 },
+          effects: [],
+        },
+        {
+          id: 'safe-adj',
+          clipName: 'Broken Synth',
+          kind: 'adjustment',
+          isAudio: false,
+          startOffsetTicks: '0',
+          durationTicks: String(TICKS_PER_SECOND),
+          inPointTicks: '0',
+          outPointTicks: String(TICKS_PER_SECOND),
+          videoTrackOffset: 0,
+          audioTrackOffset: 0,
+          syntheticSpec: { kind: 'adjustment', width: 1280, height: 720 },
+          effects: [],
+        },
+        {
+          id: 'safe-media-ae',
+          clipName: 'Media AE Clip',
+          kind: 'mogrt',
+          isAudio: false,
+          startOffsetTicks: '0',
+          durationTicks: String(TICKS_PER_SECOND),
+          inPointTicks: '0',
+          outPointTicks: String(TICKS_PER_SECOND),
+          videoTrackOffset: 1,
+          audioTrackOffset: 0,
+          mogrtPath: '   ',
+          mediaPath: mediaAePath,
+          syntheticSpec: { kind: 'adjustment', width: 1920, height: 1080 },
+          effects: [],
+        },
+      ],
+    };
+
+    const snapSpy = vi
+      .spyOn(cepBridge.hostApi, 'getSequenceSnapshotInfo')
+      .mockResolvedValue(null as unknown as cepBridge.SequenceSnapshotInfo);
+    const synthSpy = vi
+      .spyOn(valetPrprojBuilder, 'ensureSyntheticMediaPrprojFile')
+      .mockImplementation(() => {
+        throw new Error('disk full');
+      });
+    const pkgSpy = vi
+      .spyOn(mogrtPackager, 'ensurePackagedMogrtFromAegraphic')
+      .mockResolvedValue(packagedMediaMogrt);
+    const insertSpy = vi.spyOn(cepBridge.hostApi, 'insertTraySelection');
+
+    try {
+      (globalThis as Record<string, unknown>).__adobe_cep__ = { evalScript: () => {} };
+      const st = useAlbertStore.getState();
+
+      // 1. Null snapshot + unsafe __proto__ filtered + mediaPath fallback + synthetic error caught & surfaced when !res.ok
+      insertSpy.mockResolvedValueOnce({
+        ok: false,
+        insertedCount: 0,
+        skippedClips: [],
+        warnings: [],
+      });
+      await st.insertTrayItem(tray);
+
+      expect(pkgSpy).toHaveBeenCalledTimes(1);
+      expect(pkgSpy).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          aegraphicPath: mediaAePath,
+          width: 1920,
+          height: 1080,
+        }),
+      );
+      const sentPayload = insertSpy.mock.calls[0][0];
+      expect(sentPayload.syntheticPathsByKey).toBeUndefined();
+      expect(sentPayload.packagedMogrtPathsByKey).toEqual({
+        'safe-media-ae': packagedMediaMogrt,
+      });
+      expect(Object.prototype.hasOwnProperty.call(sentPayload.packagedMogrtPathsByKey, '__proto__')).toBe(
+        false,
+      );
+      expect(useAlbertStore.getState().traysError).toContain('Falha ao preparar mídia sintética');
+      expect(useAlbertStore.getState().traysError).toContain('disk full');
+
+      // 2. prepareTrayBricksDrag returns null when tray has 0V / 0A clips even with bricksEnabled
+      useAlbertStore.setState({ config: { ...prevConfig, bricksEnabled: true } });
+      expect(
+        st.prepareTrayBricksDrag({
+          ...tray,
+          videoClipCount: 0,
+          audioClipCount: 0,
+          clips: [],
+        }),
+      ).toBeNull();
+
+      // 3. runValetSlotAction (tray) propagates traysError to valetError and errorMessage
+      useAlbertStore.setState({
+        traysItems: [tray],
+        valetStatus: null,
+        valetError: null,
+        errorMessage: null,
+      });
+      synthSpy.mockReturnValue(path.join(tmpDir, 'ok.prproj'));
+      insertSpy.mockResolvedValueOnce({
+        ok: true,
+        mode: 'insert',
+        insertedCount: 0,
+        skippedClips: ['Media AE Clip'],
+        warnings: ['Sequência inativa'],
+      });
+      await st.runValetSlotAction({ kind: 'tray', trayId: 'tray-edge-1' }, 'Atalho Tray');
+
+      expect(useAlbertStore.getState().valetStatus).toBeNull();
+      expect(useAlbertStore.getState().valetError).toContain('Sequência inativa');
+      expect(useAlbertStore.getState().errorMessage).toContain('Sequência inativa');
+    } finally {
+      snapSpy.mockRestore();
+      synthSpy.mockRestore();
+      pkgSpy.mockRestore();
+      insertSpy.mockRestore();
+      useAlbertStore.setState({
+        config: prevConfig,
+        traysItems: prevTraysItems,
+        traysError: null,
+        traysWarning: null,
+        traysStatus: null,
+        traysBusy: false,
+        valetStatus: null,
+        valetError: null,
+        errorMessage: null,
+      });
       (globalThis as Record<string, unknown>).__adobe_cep__ = prevCep;
       process.env.LOCALAPPDATA = prevAppData;
       fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -5862,15 +5862,48 @@ textarea {
 }
 
 .valet-feedback {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   padding: 5px 8px;
   border-radius: 4px;
   font-size: 11px;
+}
+
+.valet-feedback-text {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.valet-feedback-close {
+  background: transparent;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  padding: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.valet-feedback-close:hover {
+  background: rgba(255, 255, 255, 0.12);
 }
 
 .valet-feedback.error {
   background: rgba(239, 93, 108, 0.16);
   border: 1px solid rgba(239, 93, 108, 0.45);
   color: #ffb8c0;
+}
+
+.valet-feedback.warn {
+  background: rgba(246, 196, 83, 0.16);
+  border: 1px solid rgba(246, 196, 83, 0.45);
+  color: #ffe29a;
 }
 
 .valet-feedback.ok {
@@ -6026,6 +6059,8 @@ textarea {
 /* Trays SubView */
 
 .trays-subview {
+  container-type: inline-size;
+  container-name: trays-pane;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -6050,13 +6085,20 @@ textarea {
   justify-content: space-between;
 }
 
+.trays-capture-bar > .valet-input:not(.trays-folder-input) {
+  flex: 1 1 130px;
+  min-width: 0;
+}
+
 .trays-folder-input {
   width: 90px;
+  flex: 0 1 90px;
+  min-width: 0;
 }
 
 .trays-search-wrap {
-  flex: 1;
-  min-width: 140px;
+  flex: 1 1 130px;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -6070,6 +6112,8 @@ textarea {
 
 .trays-search-input {
   flex: 1;
+  min-width: 0;
+  width: 100%;
   background: transparent;
   border: none;
   outline: none;
@@ -6126,6 +6170,30 @@ textarea {
   background: #1e1e22;
 }
 
+.tray-card[draggable='true'] {
+  cursor: grab;
+}
+
+.tray-card[draggable='true']:active {
+  cursor: grabbing;
+}
+
+.tray-card.is-draggable:hover {
+  border-color: rgba(61, 139, 255, 0.38);
+}
+
+.tray-card-grip {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  opacity: 0.65;
+}
+
+.tray-card:hover .tray-card-grip {
+  opacity: 1;
+}
+
 .tray-card-head {
   display: flex;
   align-items: center;
@@ -6141,6 +6209,8 @@ textarea {
 }
 
 .tray-card-name {
+  min-width: 0;
+  word-break: break-word;
   font-size: 12px;
   font-weight: 600;
   color: var(--text-primary);
@@ -6156,9 +6226,27 @@ textarea {
   color: var(--text-secondary);
 }
 
+.tray-folder-tag {
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tray-kind-badge.is-transition-cut {
+  background: rgba(61, 139, 255, 0.16);
+  border: 1px solid rgba(61, 139, 255, 0.45);
+  color: #8fc5ff;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .tray-card-head-actions {
   display: flex;
   gap: 3px;
+  flex-shrink: 0;
 }
 
 .tray-card-meta {
@@ -6217,8 +6305,42 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  min-width: 0;
   font-size: 10.5px;
   color: var(--text-secondary);
+}
+
+.tray-opt-field .valet-select {
+  width: 100%;
+  min-width: 0;
+}
+
+@container trays-pane (max-width: 310px) {
+  .tray-card-head {
+    flex-wrap: wrap;
+  }
+
+  .tray-options-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .trays-opts-toggle {
+    margin-left: 0;
+  }
+}
+
+@media (max-width: 310px) {
+  .tray-card-head {
+    flex-wrap: wrap;
+  }
+
+  .tray-options-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .trays-opts-toggle {
+    margin-left: 0;
+  }
 }
 
 /* Valet Slot Editor Modal */

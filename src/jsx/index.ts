@@ -55,6 +55,7 @@ import {
 } from './valetToolsHost';
 import {
   captureTraySelectionAction,
+  dropBricksTrayAction,
   exportTrayPayloadToFileAction,
   insertTraySelectionAction,
 } from './traysHost';
@@ -114,7 +115,7 @@ function onProjectChanged(): void {
   }
 }
 
-var ALBERT_HOST_VERSION = '2026-12-05-v25';
+var ALBERT_HOST_VERSION = '2026-12-05-v26';
 
 function enableQeIfPresent(): void {
   try {
@@ -308,6 +309,9 @@ $.albert = {
   }),
   insertTraySelection: wrapCall(function (opts) {
     return insertTraySelectionAction(opts);
+  }),
+  dropBricksTray: wrapCall(function (opts) {
+    return dropBricksTrayAction(opts);
   }),
   exportTrayPayloadToFile: wrapCall(function (opts) {
     return exportTrayPayloadToFileAction(opts);

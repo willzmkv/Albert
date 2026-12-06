@@ -37,6 +37,7 @@ import type {
   FolioProjectState,
   FolioScope,
   FolioSequenceInfo,
+  TrayClipEntry,
   TrayInsertOptions,
   TrayItem,
   TrayProfile,
@@ -77,9 +78,11 @@ import {
   type TransformControlId,
 } from '../../shared/curvesTransform';
 import { ConfigStore, getDefaultDataDir } from '../../node/configStore';
+import { isSafeRecordKey } from '../../node/atomicFs';
 import { ValetStore } from '../../node/valetStore';
 import { TrayStore, type TrayScope } from '../../node/trayStore';
 import { ensureSyntheticMediaPrprojFile } from '../../node/valetPrprojBuilder';
+import { ensurePackagedMogrtFromAegraphic } from '../../node/mogrtPackager';
 import {
   copyPngToClipboard,
   readClipboardImageToPng,
@@ -109,6 +112,8 @@ import {
   pickLocalFilesDialog,
   pickPrfpsetFileDialog,
   subscribeHostEvent,
+  type SequenceSnapshotInfo,
+  type TrayInsertHostResult,
 } from '../cepBridge';
 import {
   EtiquetteCancelledError,
@@ -654,6 +659,7 @@ interface AlbertStoreState {
   traysBusy: boolean;
   traysStatus: string | null;
   traysError: string | null;
+  traysWarning: string | null;
 
   updaterState: UpdaterStateSnapshot;
   updaterStagedDir: string | null;
@@ -692,7 +698,14 @@ interface AlbertStoreState {
     includeEffects?: boolean;
     defaultInsertOptions?: Partial<TrayInsertOptions>;
   }) => Promise<TrayItem | null>;
+  clearTraysFeedback: () => void;
   insertTrayItem: (tray: TrayItem, opts?: Partial<TrayInsertOptions>) => Promise<void>;
+  prepareTrayBricksDrag: (tray: TrayItem) => string | null;
+  finishTrayBricksDrop: (opts: {
+    tray: TrayItem;
+    tempBricksPath?: string | null;
+    droppedInsideAlbert?: boolean;
+  }) => Promise<void>;
   updateTrayItem: (item: TrayItem) => void;
   duplicateTrayItem: (itemId: string) => void;
   deleteTrayItem: (itemId: string) => void;
@@ -1796,6 +1809,271 @@ function getTrayStore(): TrayStore | null {
   return new TrayStore({ generalDataDir: getDefaultDataDir() });
 }
 
+const AEGRAPHIC_EXT_RE = /\.aegraphic$/i;
+
+function pickPositiveNumber(primary?: number, fallback?: number): number | undefined {
+  if (typeof primary === 'number' && Number.isFinite(primary) && primary > 0) {
+    return primary;
+  }
+  if (typeof fallback === 'number' && Number.isFinite(fallback) && fallback > 0) {
+    return fallback;
+  }
+  return undefined;
+}
+
+function resolveClipAegraphicPath(clip: TrayClipEntry): string {
+  if (clip.kind !== 'mogrt') return '';
+  const mogrt = typeof clip.mogrtPath === 'string' ? clip.mogrtPath.trim() : '';
+  if (mogrt && AEGRAPHIC_EXT_RE.test(mogrt)) return mogrt;
+  const media = typeof clip.mediaPath === 'string' ? clip.mediaPath.trim() : '';
+  if (!mogrt && media && AEGRAPHIC_EXT_RE.test(media)) return media;
+  return '';
+}
+
+function resolveTrayCacheDir(): string {
+  if (!isNodeAvailable()) return '';
+  const dataDir = getBackend()?.cfg.dataDir || getDefaultDataDir();
+  return getBackend()?.cfg.getCacheDir() || `${dataDir}/cache`;
+}
+
+async function prepareTrayInsertResources(
+  tray: TrayItem,
+  cacheDir: string,
+): Promise<{
+  syntheticPathsByKey: Record<string, string>;
+  packagedMogrtPathsByKey: Record<string, string>;
+  warnings: string[];
+}> {
+  const syntheticPathsByKey: Record<string, string> = {};
+  const packagedMogrtPathsByKey: Record<string, string> = {};
+  const warnings: string[] = [];
+  if (!cacheDir) {
+    return { syntheticPathsByKey, packagedMogrtPathsByKey, warnings };
+  }
+
+  const syntheticClips = tray.clips.filter(
+    (c) =>
+      c.kind === 'adjustment' ||
+      c.kind === 'solid' ||
+      (c.kind === 'mogrt' && c.isAdjustmentLayer === true),
+  );
+  const aegraphicClips = tray.clips.filter((c) => resolveClipAegraphicPath(c) !== '');
+
+  if (syntheticClips.length === 0 && aegraphicClips.length === 0) {
+    return { syntheticPathsByKey, packagedMogrtPathsByKey, warnings };
+  }
+
+  let snap: Partial<SequenceSnapshotInfo> = {};
+  try {
+    const rawSnap = await hostApi.getSequenceSnapshotInfo();
+    if (rawSnap && typeof rawSnap === 'object') {
+      snap = rawSnap;
+    }
+  } catch {
+    // Fall back to clip spec / default 1080p30 when snapshot is unavailable
+  }
+
+  for (const clip of syntheticClips) {
+    if (!isSafeRecordKey(clip.id)) continue;
+    const spec = clip.syntheticSpec;
+    const kind: 'adjustment' | 'solid' =
+      clip.kind === 'adjustment' ||
+      clip.isAdjustmentLayer === true ||
+      spec?.kind === 'adjustment'
+        ? 'adjustment'
+        : 'solid';
+    const resolvedAePath = clip.isAdjustmentLayer === true ? resolveClipAegraphicPath(clip) : '';
+    const synthSpec = {
+      kind,
+      width: pickPositiveNumber(spec?.width, snap.width) ?? 1920,
+      height: pickPositiveNumber(spec?.height, snap.height) ?? 1080,
+      frameRate: pickPositiveNumber(snap.frameRate) ?? 30,
+      pixelAspectRatio: {
+        num: pickPositiveNumber(snap.pixelAspectNum) ?? 1,
+        den: pickPositiveNumber(snap.pixelAspectDen) ?? 1,
+      },
+      colorHex: spec?.colorHex || '#000000',
+      name: clip.clipName || (kind === 'adjustment' ? 'Camada de Ajuste' : 'Sólido'),
+      ...(resolvedAePath ? { aegraphicMediaPath: resolvedAePath } : {}),
+    };
+    try {
+      syntheticPathsByKey[clip.id] = ensureSyntheticMediaPrprojFile(cacheDir, synthSpec);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg) {
+        warnings.push(`Falha ao preparar mídia sintética "${clip.clipName}": ${msg}`);
+      }
+    }
+  }
+
+  for (const clip of aegraphicClips) {
+    if (!isSafeRecordKey(clip.id)) continue;
+    const aegraphicPath = resolveClipAegraphicPath(clip);
+    const rawDurationSec = Number(clip.durationTicks) / TICKS_PER_SECOND;
+    const durationSeconds =
+      Number.isFinite(rawDurationSec) && rawDurationSec > 0 ? rawDurationSec : undefined;
+    try {
+      const packagedPath = await ensurePackagedMogrtFromAegraphic(cacheDir, {
+        aegraphicPath,
+        clipName: clip.clipName,
+        width: pickPositiveNumber(snap.width, clip.syntheticSpec?.width),
+        height: pickPositiveNumber(snap.height, clip.syntheticSpec?.height),
+        frameRate: pickPositiveNumber(snap.frameRate),
+        durationSeconds,
+      });
+      if (packagedPath) {
+        packagedMogrtPathsByKey[clip.id] = packagedPath;
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg) {
+        warnings.push(`Falha ao empacotar "${clip.clipName}": ${msg}`);
+      }
+    }
+  }
+
+  return { syntheticPathsByKey, packagedMogrtPathsByKey, warnings };
+}
+
+function summarizeTrayFeedback(
+  trayName: string,
+  action: 'insert' | 'apply',
+  res: TrayInsertHostResult,
+  prepWarnings: string[],
+): {
+  traysStatus: string | null;
+  traysError: string | null;
+  traysWarning: string | null;
+  succeeded: boolean;
+} {
+  const warningsSet = new Set<string>();
+  for (const w of [...prepWarnings, ...(res.warnings ?? [])]) {
+    const trimmed = String(w ?? '').trim();
+    if (trimmed) warningsSet.add(trimmed);
+  }
+  const warningsList = Array.from(warningsSet);
+
+  const skippedSet = new Set<string>();
+  for (const s of [...(res.skippedClips ?? []), ...(res.skippedComponents ?? [])]) {
+    const trimmed = String(s ?? '').trim();
+    if (trimmed) skippedSet.add(trimmed);
+  }
+  const skippedList = Array.from(skippedSet);
+
+  const count = action === 'apply' ? (res.appliedClips ?? 0) : (res.insertedCount ?? 0);
+  if (count <= 0) {
+    const details: string[] = [];
+    if (warningsList.length > 0) details.push(warningsList.join(' | '));
+    if (skippedList.length > 0) details.push(`Ignorados: ${skippedList.join(', ')}`);
+    if (details.length === 0 && res.message) details.push(res.message);
+    const base =
+      action === 'apply'
+        ? `Nenhum efeito de "${trayName}" foi aplicado.`
+        : `Nenhum clipe de "${trayName}" foi inserido.`;
+    return {
+      traysStatus: null,
+      traysWarning: null,
+      traysError: details.length > 0 ? `${base} ${details.join(' · ')}` : base,
+      succeeded: false,
+    };
+  }
+
+  const statusText =
+    action === 'apply'
+      ? `Efeitos de "${trayName}" aplicados (${count} clipe(s)).`
+      : `Tray "${trayName}" inserido (${count} clipe(s)).`;
+
+  const warningParts: string[] = [];
+  if (warningsList.length > 0) {
+    warningParts.push(warningsList.join(' | '));
+  }
+  if (skippedList.length > 0 && warningsList.length === 0) {
+    warningParts.push(`Ignorados: ${skippedList.join(', ')}`);
+  }
+
+  return {
+    traysStatus: statusText,
+    traysError: null,
+    traysWarning: warningParts.length > 0 ? warningParts.join(' · ') : null,
+    succeeded: true,
+  };
+}
+
+async function executeTrayHostAction(
+  set: (partial: Partial<AlbertStoreState>) => void,
+  get: () => AlbertStoreState,
+  opts: {
+    tray: TrayItem;
+    insertOpts: TrayInsertOptions;
+    invoke: (payload: {
+      tray: TrayItem;
+      options: TrayInsertOptions;
+      syntheticPathsByKey?: Record<string, string>;
+      packagedMogrtPathsByKey?: Record<string, string>;
+      exactCurve?: boolean;
+    }) => Promise<TrayInsertHostResult & { dropped?: boolean }>;
+    failFallback: string;
+    isDrop?: boolean;
+  },
+): Promise<void> {
+  const cacheDir = resolveTrayCacheDir();
+  set({ traysBusy: true, traysError: null, traysWarning: null });
+  try {
+    const prep =
+      opts.insertOpts.action === 'apply'
+        ? { syntheticPathsByKey: {}, packagedMogrtPathsByKey: {}, warnings: [] }
+        : await prepareTrayInsertResources(opts.tray, cacheDir);
+    const res = await opts.invoke({
+      tray: opts.tray,
+      options: opts.insertOpts,
+      ...(Object.keys(prep.syntheticPathsByKey).length > 0
+        ? { syntheticPathsByKey: prep.syntheticPathsByKey }
+        : {}),
+      ...(Object.keys(prep.packagedMogrtPathsByKey).length > 0
+        ? { packagedMogrtPathsByKey: prep.packagedMogrtPathsByKey }
+        : {}),
+      exactCurve: get().config.conciergeExactCurve,
+    });
+    if (!res.ok) {
+      const mergedWarnings = Array.from(
+        new Set(
+          [...prep.warnings, ...(res.warnings ?? [])]
+            .map((w) => String(w ?? '').trim())
+            .filter(Boolean),
+        ),
+      );
+      const extra = [
+        ...mergedWarnings,
+        ...((res.skippedClips?.length ?? 0) > 0
+          ? [`Ignorados: ${res.skippedClips!.join(', ')}`]
+          : []),
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      throw new Error(res.message || extra || opts.failFallback);
+    }
+    if (opts.isDrop && res.dropped === false) {
+      return;
+    }
+    const action = res.mode ?? opts.insertOpts.action;
+    const feedback = summarizeTrayFeedback(opts.tray.name, action, res, prep.warnings);
+    set({
+      traysStatus: feedback.traysStatus,
+      traysError: feedback.traysError,
+      traysWarning: feedback.traysWarning,
+    });
+    if (feedback.succeeded) {
+      void get().refreshClipEffects();
+      void get().refreshAnimatedProperties();
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    set({ traysStatus: null, traysWarning: null, traysError: msg, errorMessage: msg });
+  } finally {
+    set({ traysBusy: false });
+  }
+}
+
 function resolveExtensionRootDir(): string | undefined {
   const cep = (globalThis as { __adobe_cep__?: { getSystemPath?: (type: string) => string } })
     .__adobe_cep__;
@@ -2018,6 +2296,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   traysBusy: false,
   traysStatus: null,
   traysError: null,
+  traysWarning: null,
 
   updaterState: {
     currentVersion: '1.0.0',
@@ -5692,6 +5971,10 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
           throw new Error(`Tray não encontrado: ${action.trayId}`);
         }
         await get().insertTrayItem(trayItem, action.mode ? { action: action.mode } : undefined);
+        const trayErr = get().traysError;
+        if (trayErr) {
+          throw new Error(trayErr);
+        }
       }
 
       if (slotLabel) {
@@ -5737,9 +6020,10 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         activeTraysProfileId: activeProfile?.id ?? '',
         traysItems: activeProfile?.items ?? [],
         traysError: null,
+        traysWarning: null,
       });
     } catch (err) {
-      set({ traysError: err instanceof Error ? err.message : String(err) });
+      set({ traysError: err instanceof Error ? err.message : String(err), traysWarning: null });
     }
   },
 
@@ -5751,7 +6035,12 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   setActiveTraysProfile: (profileId) => {
     const found = get().traysProfiles.find((p) => p.id === profileId);
     if (!found) return;
-    set({ activeTraysProfileId: found.id, traysItems: found.items, traysError: null });
+    set({
+      activeTraysProfileId: found.id,
+      traysItems: found.items,
+      traysError: null,
+      traysWarning: null,
+    });
   },
 
   createTraysProfile: (name) => {
@@ -5767,10 +6056,11 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         traysItems: created.items,
         traysStatus: `Perfil de Trays "${created.name}" criado.`,
         traysError: null,
+        traysWarning: null,
       });
       return created;
     } catch (err) {
-      set({ traysError: err instanceof Error ? err.message : String(err) });
+      set({ traysError: err instanceof Error ? err.message : String(err), traysWarning: null });
       return null;
     }
   },
@@ -5788,16 +6078,17 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         activeTraysProfileId: activeProfile?.id ?? '',
         traysItems: activeProfile?.items ?? [],
         traysError: null,
+        traysWarning: null,
       });
     } catch (err) {
-      set({ traysError: err instanceof Error ? err.message : String(err) });
+      set({ traysError: err instanceof Error ? err.message : String(err), traysWarning: null });
     }
   },
 
   captureTrayFromTimeline: async (opts) => {
     const store = getTrayStore();
     if (!store) return null;
-    set({ traysBusy: true, traysError: null });
+    set({ traysBusy: true, traysError: null, traysWarning: null });
     try {
       const res = await hostApi.captureTraySelection(opts);
       if (!res.ok || !res.capture) {
@@ -5827,82 +6118,74 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         profileId,
         item,
       );
+      const savedItem = updatedProfile.items.find((it) => it.id === item.id) ?? item;
       const profiles = store.listProfiles(traysScope, traysProjectPath, traysProjectName);
       set({
         traysProfiles: profiles,
         activeTraysProfileId: updatedProfile.id,
         traysItems: updatedProfile.items,
-        traysStatus: `Tray "${item.name}" salvo (${item.clips.length} clipe(s)).`,
+        traysStatus: `Tray "${savedItem.name}" salvo (${savedItem.clips.length} clipe(s)).`,
         traysError: null,
+        traysWarning: null,
       });
-      return item;
+      return savedItem;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      set({ traysError: msg });
+      set({ traysError: msg, traysWarning: null });
       return null;
     } finally {
       set({ traysBusy: false });
     }
   },
 
-  insertTrayItem: async (tray, opts) => {
-    const dataDir = getBackend()?.cfg.dataDir || getDefaultDataDir();
-    const cacheDir = getBackend()?.cfg.getCacheDir() || `${dataDir}/cache`;
-    set({ traysBusy: true, traysError: null });
-    try {
-      const syntheticClips = tray.clips.filter(
-        (c) => c.kind === 'adjustment' || c.kind === 'solid',
-      );
-      const syntheticPathsByKey: Record<string, string> = {};
-      if (syntheticClips.length > 0) {
-        const snap = await hostApi.getSequenceSnapshotInfo();
-        for (const clip of syntheticClips) {
-          const spec = clip.syntheticSpec;
-          const kind =
-            clip.kind === 'adjustment' || spec?.kind === 'adjustment' ? 'adjustment' : 'solid';
-          const builtPath = ensureSyntheticMediaPrprojFile(cacheDir, {
-            kind,
-            width: spec?.width || snap.width || 1920,
-            height: spec?.height || snap.height || 1080,
-            frameRate: snap.frameRate || 30,
-            pixelAspectRatio: {
-              num: snap.pixelAspectNum || 1,
-              den: snap.pixelAspectDen || 1,
-            },
-            colorHex: spec?.colorHex || '#000000',
-            name: clip.clipName || (kind === 'adjustment' ? 'Camada de Ajuste' : 'Sólido'),
-          });
-          syntheticPathsByKey[clip.id] = builtPath;
-        }
-      }
+  clearTraysFeedback: () => set({ traysError: null, traysWarning: null, traysStatus: null }),
 
+  insertTrayItem: async (tray, opts) => {
+    const mergedOpts: TrayInsertOptions = {
+      ...tray.defaultInsertOptions,
+      ...opts,
+    };
+    await executeTrayHostAction(set, get, {
+      tray,
+      insertOpts: mergedOpts,
+      invoke: (payload) => hostApi.insertTraySelection(payload),
+      failFallback: `Falha ao aplicar Tray "${tray.name}".`,
+    });
+  },
+
+  prepareTrayBricksDrag: (tray) => {
+    const { config } = get();
+    if (!config.bricksEnabled) return null;
+    const backend = getBackend();
+    if (!backend) return null;
+    const hasVideo = tray.videoClipCount > 0 || tray.clips.some((c) => !c.isAudio);
+    const hasAudio = tray.audioClipCount > 0 || tray.clips.some((c) => c.isAudio);
+    if (!hasVideo && !hasAudio) return null;
+    return createBricksTempFile({
+      tempDir: backend.cfg.getTempDir(),
+      label: tray.name || 'AlbertTray',
+      durationSeconds: 0.034,
+      hasVideo,
+      hasAudio,
+    });
+  },
+
+  finishTrayBricksDrop: async ({ tray, tempBricksPath, droppedInsideAlbert }) => {
+    try {
+      if (droppedInsideAlbert) return;
       const mergedOpts: TrayInsertOptions = {
         ...tray.defaultInsertOptions,
-        ...opts,
+        action: 'insert',
       };
-      const res = await hostApi.insertTraySelection({
+      await executeTrayHostAction(set, get, {
         tray,
-        options: mergedOpts,
-        ...(Object.keys(syntheticPathsByKey).length > 0 ? { syntheticPathsByKey } : {}),
-        exactCurve: get().config.conciergeExactCurve,
+        insertOpts: mergedOpts,
+        invoke: (payload) => hostApi.dropBricksTray(payload),
+        failFallback: `Falha ao soltar Tray "${tray.name}" na timeline.`,
+        isDrop: true,
       });
-      if (!res.ok) {
-        throw new Error(res.message || `Falha ao aplicar Tray "${tray.name}".`);
-      }
-      set({
-        traysStatus:
-          mergedOpts.action === 'apply'
-            ? `Efeitos de "${tray.name}" aplicados (${res.appliedClips ?? 0} clipe(s)).`
-            : `Tray "${tray.name}" inserido (${res.insertedCount ?? 0} clipe(s)).`,
-        traysError: null,
-      });
-      void get().refreshClipEffects();
-      void get().refreshAnimatedProperties();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      set({ traysError: msg, errorMessage: msg });
     } finally {
-      set({ traysBusy: false });
+      removeBricksTempFileSafe(tempBricksPath);
     }
   },
 
@@ -5923,6 +6206,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         traysProfiles: profiles,
         traysItems: updated.items,
         traysError: null,
+        traysWarning: null,
       });
     } catch (err) {
       set({ traysError: err instanceof Error ? err.message : String(err) });
@@ -5946,6 +6230,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         traysProfiles: profiles,
         traysItems: updated.items,
         traysError: null,
+        traysWarning: null,
       });
     } catch (err) {
       set({ traysError: err instanceof Error ? err.message : String(err) });
@@ -5969,6 +6254,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         traysProfiles: profiles,
         traysItems: updated.items,
         traysError: null,
+        traysWarning: null,
       });
     } catch (err) {
       set({ traysError: err instanceof Error ? err.message : String(err) });
@@ -6001,6 +6287,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         traysItems: imported.items,
         traysStatus: `Perfil "${imported.name}" importado.`,
         traysError: null,
+        traysWarning: null,
       });
     } catch (err) {
       set({ traysError: err instanceof Error ? err.message : String(err) });
@@ -6020,7 +6307,11 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         profileId,
       );
       fs.writeFileSync(outPath, json, 'utf8');
-      set({ traysStatus: `Perfil de Trays exportado em ${outPath}`, traysError: null });
+      set({
+        traysStatus: `Perfil de Trays exportado em ${outPath}`,
+        traysError: null,
+        traysWarning: null,
+      });
     } catch (err) {
       set({ traysError: err instanceof Error ? err.message : String(err) });
     }

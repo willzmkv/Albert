@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { applyComponentsToHostClip } from '../src/jsx/effectsHost';
 
 function createFakeProp(name: string, val: unknown, color?: number[]) {
   let current = val;
@@ -4456,5 +4457,487 @@ describe('effectsHost ExtendScript bundle', () => {
     // Only stereo Compressor (Ratio = 4) applied onto stereo audio clip
     expect(audioClip.components).toHaveLength(1);
     expect(audioClip.components[0].properties[0].getValue()).toBe(4);
+  });
+
+  it('preserves AE.ADBE Capsule without QE lookup, writes string/JSON params, protects Capsule on reorder/remove, and deduplicates pre-existing Transform in applyComponentsToHostClip', () => {
+    const TICKS = 254016000000;
+    const TPF_30 = Math.round(TICKS / 30);
+
+    // 1) Direct applyComponentsToHostClip test (including domClip.getMGTComponent() fallback,
+    //    Source Text opaque string before static numeric param + isTimeVarying:false reset,
+    //    and 2nd Transform occurrence when 1 already exists)
+    const randomizeProp = createFakeProp('Randomize', 0);
+    const randomizeSetSpy = vi.spyOn(randomizeProp, 'setValue');
+    const textJsonProp = createFakeProp('Source Text', '{"textEditValue":"Original"}');
+    textJsonProp.setTimeVarying(true);
+    textJsonProp.addKey({ ticks: '0' });
+    const textSetSpy = vi.spyOn(textJsonProp, 'setValue');
+
+    const capsuleComp = {
+      displayName: 'Graphic Parameters',
+      matchName: 'AE.ADBE Capsule',
+      properties: Object.assign([randomizeProp, textJsonProp], { numItems: 2 }),
+    };
+
+    const existingScaleProp = createFakeProp('Scale Height', 100);
+    const existingTransformComp = {
+      displayName: 'Transform',
+      matchName: 'AE.ADBE Geometry2',
+      properties: Object.assign([existingScaleProp], { numItems: 1 }),
+    };
+
+    const nonCapsuleOpaqueProp = createFakeProp('Internal State', 'initial');
+    const blurProp = createFakeProp('Blurriness', 0);
+    const makeBlurComp = () => ({
+      displayName: 'Gaussian Blur',
+      matchName: 'AE.ADBE Gaussian Blur 2',
+      properties: Object.assign([nonCapsuleOpaqueProp, blurProp], { numItems: 2 }),
+    });
+
+    const addedTransformProps: ReturnType<typeof createFakeProp>[] = [];
+    const directClipComps: any = Object.assign(
+      [
+        {
+          displayName: 'Motion',
+          matchName: 'AE.ADBE Motion',
+          properties: Object.assign([createFakeProp('Scale', 100)], { numItems: 1 }),
+        },
+        existingTransformComp,
+      ],
+      { numItems: 2 },
+    );
+
+    const directClip: any = {
+      nodeId: 'clip-mgt-direct',
+      name: 'Simple Shapes 1.mogrt',
+      start: { ticks: '0', seconds: 0 },
+      end: { ticks: String(2 * TICKS), seconds: 2 },
+      inPoint: { ticks: '0', seconds: 0 },
+      outPoint: { ticks: String(2 * TICKS), seconds: 2 },
+      components: directClipComps,
+      getMGTComponent: () => capsuleComp,
+    };
+
+    const qeGetVideoCalls: string[] = [];
+    const qeAddVideoCalls: string[] = [];
+
+    const directSeq = {
+      frameSizeHorizontal: 1920,
+      frameSizeVertical: 1080,
+      getSettings: () => ({ videoFrameRate: { ticks: String(TPF_30) } }),
+      videoTracks: Object.assign([{ clips: Object.assign([directClip], { numItems: 1 }) }], { numTracks: 1 }),
+      audioTracks: Object.assign([], { numTracks: 0 }),
+    };
+
+    const directQeItem = {
+      name: 'Simple Shapes 1.mogrt',
+      start: directClip.start,
+      addVideoEffect: (fx: any) => {
+        qeAddVideoCalls.push(fx.name);
+        directClipComps.push(fx.makeComponent());
+        directClipComps.numItems = directClipComps.length;
+      },
+    };
+
+    const directQeSeq = {
+      getVideoTrackAt: () => ({ numItems: 1, getItemAt: () => directQeItem }),
+      getAudioTrackAt: () => null,
+    };
+
+    const savedApp = (globalThis as Record<string, unknown>).app;
+    const savedQe = (globalThis as Record<string, unknown>).qe;
+    const savedTime = (globalThis as Record<string, unknown>).Time;
+    try {
+      (globalThis as Record<string, unknown>).Time = class {
+        ticks = '0';
+        seconds = 0;
+      };
+      (globalThis as Record<string, unknown>).app = {
+        enableQE: () => {},
+        project: { activeSequence: directSeq },
+      };
+      (globalThis as Record<string, unknown>).qe = {
+        project: {
+          getVideoEffectList: (useMatch?: boolean) =>
+            useMatch ? ['AE.ADBE Geometry2', 'AE.ADBE Gaussian Blur 2'] : ['Transform', 'Gaussian Blur'],
+          getVideoEffectByName: (name: string) => {
+            qeGetVideoCalls.push(name);
+            if (name === 'AE.ADBE Geometry2' || name === 'Transform') {
+              return {
+                name: 'Transform',
+                matchName: 'AE.ADBE Geometry2',
+                makeComponent: () => {
+                  const p = createFakeProp('Scale Height', 100);
+                  addedTransformProps.push(p);
+                  return {
+                    displayName: 'Transform',
+                    matchName: 'AE.ADBE Geometry2',
+                    properties: Object.assign([p], { numItems: 1 }),
+                  };
+                },
+              };
+            }
+            if (name === 'AE.ADBE Gaussian Blur 2' || name === 'Gaussian Blur') {
+              return {
+                name: 'Gaussian Blur',
+                matchName: 'AE.ADBE Gaussian Blur 2',
+                makeComponent: makeBlurComp,
+              };
+            }
+            return { name: '' };
+          },
+          getActiveSequence: () => directQeSeq,
+        },
+      };
+
+      const directRes = applyComponentsToHostClip(
+        directSeq,
+        directQeSeq,
+        directClip,
+        'video',
+        0,
+        [
+          {
+            displayName: 'Graphic Parameters',
+            matchName: 'AE.ADBE Capsule',
+            mediaType: 'video',
+            params: [
+              {
+                paramIndex: 1,
+                displayName: 'Source Text',
+                kind: 'opaque',
+                isTimeVarying: false,
+                value: '{"textEditValue":"Teste"}',
+              },
+              { paramIndex: 0, displayName: 'Randomize', kind: 'number', value: 77 },
+            ],
+          },
+          {
+            displayName: 'Transform',
+            matchName: 'AE.ADBE Geometry2',
+            mediaType: 'video',
+            params: [{ paramIndex: 0, displayName: 'Scale Height', kind: 'number', value: 145 }],
+          },
+          {
+            displayName: 'Transform',
+            matchName: '',
+            mediaType: 'video',
+            params: [{ paramIndex: 0, displayName: 'Scale Height', kind: 'number', value: 210 }],
+          },
+          {
+            displayName: 'Gaussian Blur',
+            matchName: 'AE.ADBE Gaussian Blur 2',
+            mediaType: 'video',
+            params: [
+              { paramIndex: 0, displayName: 'Internal State', kind: 'opaque', value: 'should-ignore' },
+              { paramIndex: 1, displayName: 'Blurriness', kind: 'number', value: 12 },
+            ],
+          },
+        ],
+      );
+
+      expect(directRes).toEqual({
+        appliedComponents: 4,
+        skippedComponents: [],
+        updatedParams: 5,
+      });
+      expect(qeGetVideoCalls).not.toContain('AE.ADBE Capsule');
+      expect(qeGetVideoCalls).not.toContain('Graphic Parameters');
+      expect(qeAddVideoCalls).toEqual(['Transform', 'Gaussian Blur']);
+      expect(directClipComps).toHaveLength(4); // Motion + reused Transform + 2nd Transform + added Gaussian Blur
+      expect(randomizeProp.getValue()).toBe(77);
+      expect(randomizeSetSpy).toHaveBeenLastCalledWith(77, true);
+      expect(textJsonProp.isTimeVarying()).toBe(false);
+      expect(textJsonProp.getKeys()).toEqual([]);
+      expect(textSetSpy).toHaveBeenCalledWith('{"textEditValue":"Teste"}', true);
+      expect(textJsonProp.getValue()).toBe('{"textEditValue":"Teste"}');
+      expect(existingScaleProp.getValue()).toBe(145);
+      expect(addedTransformProps).toHaveLength(1);
+      expect(addedTransformProps[0].getValue()).toBe(210);
+      expect(nonCapsuleOpaqueProp.getValue()).toBe('initial');
+      expect(blurProp.getValue()).toBe(12);
+    } finally {
+      if (savedApp === undefined) delete (globalThis as Record<string, unknown>).app;
+      else (globalThis as Record<string, unknown>).app = savedApp;
+      if (savedQe === undefined) delete (globalThis as Record<string, unknown>).qe;
+      else (globalThis as Record<string, unknown>).qe = savedQe;
+      if (savedTime === undefined) delete (globalThis as Record<string, unknown>).Time;
+      else (globalThis as Record<string, unknown>).Time = savedTime;
+    }
+
+    // 2) ES3 VM bundle test: Tray apply mode with AE.ADBE Capsule + pre-existing Transform, plus reorderClipEffects & removeClipEffect protection
+    const jsxCode = fs.readFileSync(
+      path.resolve(import.meta.dirname, '..', 'dist', 'jsx', 'albert-ppro.jsx'),
+      'utf8',
+    );
+
+    const vmRandomize = createFakeProp('Randomize', 10);
+    const vmTextProp = createFakeProp('Text', '{"textEditValue":"Old"}');
+    const vmTextSpy = vi.spyOn(vmTextProp, 'setValue');
+    const vmTransformScale = createFakeProp('Scale Height', 100);
+    const vmGlowBrightness = createFakeProp('Brightness', 1.5);
+    const vmBlurVal = createFakeProp('Blurriness', 25);
+
+    const vmCapsuleComp = {
+      displayName: 'Graphic Parameters',
+      matchName: 'AE.ADBE Capsule',
+      properties: Object.assign([vmRandomize, vmTextProp], { numItems: 2 }),
+    };
+    const vmTransformComp = {
+      displayName: 'Transform',
+      matchName: 'AE.ADBE Geometry2',
+      properties: Object.assign([vmTransformScale], { numItems: 1 }),
+    };
+    const vmGlowComp = {
+      displayName: 'S_Glow',
+      matchName: 'AE.S_Glow',
+      properties: Object.assign([vmGlowBrightness], { numItems: 1 }),
+    };
+    const vmBlurComp = {
+      displayName: 'Gaussian Blur',
+      matchName: 'AE.ADBE Gaussian Blur 2',
+      properties: Object.assign([vmBlurVal], { numItems: 1 }),
+    };
+
+    const vmDomComps: any = Object.assign(
+      [
+        { displayName: 'Motion', matchName: 'AE.ADBE Motion', properties: Object.assign([], { numItems: 0 }) },
+        { displayName: 'Opacity', matchName: 'AE.ADBE Opacity', properties: Object.assign([], { numItems: 0 }) },
+        vmCapsuleComp,
+        vmTransformComp,
+        vmGlowComp,
+        vmBlurComp,
+      ],
+      { numItems: 6 },
+    );
+
+    const vmQeComps: Array<{ name: string; matchName: string }> = [
+      { name: 'Motion', matchName: 'AE.ADBE Motion' },
+      { name: 'Opacity', matchName: 'AE.ADBE Opacity' },
+      { name: 'Graphic Parameters', matchName: 'AE.ADBE Capsule' },
+      { name: 'Transform', matchName: 'AE.ADBE Geometry2' },
+      { name: 'S_Glow', matchName: 'AE.S_Glow' },
+      { name: 'Gaussian Blur', matchName: 'AE.ADBE Gaussian Blur 2' },
+    ];
+
+    const vmClip: any = {
+      nodeId: 'vm-mgt-1',
+      name: 'Map - Random Rotating Stripes',
+      mediaType: 'Video',
+      start: { ticks: '0', seconds: 0 },
+      end: { ticks: String(2 * TICKS), seconds: 2 },
+      inPoint: { ticks: '0', seconds: 0 },
+      outPoint: { ticks: String(2 * TICKS), seconds: 2 },
+      components: vmDomComps,
+    };
+
+    const vmQeLookupNames: string[] = [];
+    const vmQeAddedNames: string[] = [];
+
+    const makeVmQeComp = (entry: { name: string; matchName: string }) => ({
+      name: entry.name,
+      matchName: entry.matchName,
+      remove: () => {
+        const qi = vmQeComps.indexOf(entry);
+        if (qi >= 0) vmQeComps.splice(qi, 1);
+        const di = vmDomComps.findIndex(
+          (c: any) => c.matchName === entry.matchName && c.displayName === entry.name,
+        );
+        if (di >= 0) {
+          vmDomComps.splice(di, 1);
+          vmDomComps.numItems = vmDomComps.length;
+        }
+      },
+    });
+
+    const vmQeItem: any = {
+      type: 'Clip',
+      name: 'Map - Random Rotating Stripes',
+      start: vmClip.start,
+      get numComponents() {
+        return vmQeComps.length;
+      },
+      getComponentAt: (idx: number) => (vmQeComps[idx] ? makeVmQeComp(vmQeComps[idx]) : null),
+      addVideoEffect: (fx: any) => {
+        vmQeAddedNames.push(fx.name);
+        vmQeComps.push({ name: fx.name, matchName: fx.matchName });
+        vmDomComps.push(fx.makeComponent());
+        vmDomComps.numItems = vmDomComps.length;
+      },
+    };
+
+    const vmTemplates: Record<string, any> = {
+      'AE.ADBE Geometry2': {
+        name: 'Transform',
+        matchName: 'AE.ADBE Geometry2',
+        makeComponent: () => ({
+          displayName: 'Transform',
+          matchName: 'AE.ADBE Geometry2',
+          properties: Object.assign([createFakeProp('Scale Height', 100)], { numItems: 1 }),
+        }),
+      },
+      'AE.S_Glow': {
+        name: 'S_Glow',
+        matchName: 'AE.S_Glow',
+        makeComponent: () => ({
+          displayName: 'S_Glow',
+          matchName: 'AE.S_Glow',
+          properties: Object.assign([createFakeProp('Brightness', 1.0)], { numItems: 1 }),
+        }),
+      },
+      'AE.ADBE Gaussian Blur 2': {
+        name: 'Gaussian Blur',
+        matchName: 'AE.ADBE Gaussian Blur 2',
+        makeComponent: () => ({
+          displayName: 'Gaussian Blur',
+          matchName: 'AE.ADBE Gaussian Blur 2',
+          properties: Object.assign([createFakeProp('Blurriness', 0)], { numItems: 1 }),
+        }),
+      },
+    };
+
+    const vmSeq = {
+      frameSizeHorizontal: 1920,
+      frameSizeVertical: 1080,
+      getSettings: () => ({ videoFrameRate: { ticks: String(TPF_30) } }),
+      getPlayerPosition: () => ({ ticks: '0', seconds: 0 }),
+      getSelection: () => [vmClip],
+      videoTracks: Object.assign([{ clips: Object.assign([vmClip], { numItems: 1 }) }], { numTracks: 1 }),
+      audioTracks: Object.assign([], { numTracks: 0 }),
+    };
+
+    const vmSandbox: Record<string, unknown> = {
+      $: {},
+      Time: class {
+        ticks = '0';
+        seconds = 0;
+      },
+      app: { enableQE: () => {}, project: { activeSequence: vmSeq } },
+      qe: {
+        project: {
+          getVideoEffectList: (useMatch?: boolean) =>
+            useMatch
+              ? ['AE.ADBE Geometry2', 'AE.S_Glow', 'AE.ADBE Gaussian Blur 2']
+              : ['Transform', 'S_Glow', 'Gaussian Blur'],
+          getVideoEffectByName: (name: string, useMatch?: boolean) => {
+            vmQeLookupNames.push(name);
+            if (useMatch) return vmTemplates[name] ?? { name: '' };
+            for (const key of Object.keys(vmTemplates)) {
+              if (vmTemplates[key].name === name) return vmTemplates[key];
+            }
+            return { name: '' };
+          },
+          getActiveSequence: () => ({
+            getVideoTrackAt: () => ({ numItems: 1, getItemAt: () => vmQeItem }),
+            getAudioTrackAt: () => null,
+          }),
+        },
+      },
+      ExternalObject: class {},
+      CSXSEvent: class {
+        dispatch() {}
+      },
+    };
+
+    vm.runInNewContext(jsxCode, vmSandbox);
+    const albert = (vmSandbox.$ as { albert: Record<string, (arg?: string) => string> }).albert;
+
+    // Apply via Tray apply mode (invokes applyComponentsToHostClip inside ES3 VM)
+    const trayApplyRes = JSON.parse(
+      albert.insertTraySelection(
+        JSON.stringify({
+          options: { action: 'apply' },
+          tray: {
+            id: 'tray-capsule-vm',
+            name: 'Capsule + Transform',
+            clips: [
+              {
+                id: 'tc-1',
+                clipName: 'Simple Shapes 1',
+                kind: 'mogrt',
+                isAudio: false,
+                startOffsetTicks: '0',
+                durationTicks: String(2 * TICKS),
+                inPointTicks: '0',
+                outPointTicks: String(2 * TICKS),
+                videoTrackOffset: 0,
+                audioTrackOffset: 0,
+                effects: [
+                  {
+                    effectName: 'Graphic Parameters',
+                    matchName: 'AE.ADBE Capsule',
+                    isAudio: false,
+                    properties: [
+                      { paramIndex: 0, displayName: 'Randomize', kind: 'number', value: 99 },
+                      {
+                        paramIndex: 1,
+                        displayName: 'Text',
+                        kind: 'opaque',
+                        value: '{"textEditValue":"Teste"}',
+                      },
+                    ],
+                  },
+                  {
+                    effectName: 'Transform',
+                    matchName: 'AE.ADBE Geometry2',
+                    isAudio: false,
+                    properties: [{ paramIndex: 0, displayName: 'Scale Height', kind: 'number', value: 185 }],
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      ),
+    ).result;
+
+    expect(trayApplyRes).toEqual({
+      ok: true,
+      mode: 'apply',
+      appliedClips: 1,
+      skippedComponents: [],
+    });
+    expect(vmQeLookupNames).not.toContain('AE.ADBE Capsule');
+    expect(vmQeLookupNames).not.toContain('Graphic Parameters');
+    expect(vmQeAddedNames).toEqual([]); // Reused existing Transform, no duplicate added!
+    expect(vmRandomize.getValue()).toBe(99);
+    expect(vmTextSpy).toHaveBeenCalledWith('{"textEditValue":"Teste"}', true);
+    expect(vmTextProp.getValue()).toBe('{"textEditValue":"Teste"}');
+    expect(vmTransformScale.getValue()).toBe(185);
+
+    // removeClipEffect rejects removing AE.ADBE Capsule
+    const capsuleDomIdx = vmDomComps.indexOf(vmCapsuleComp);
+    const rmCapsuleErr = JSON.parse(
+      albert.removeClipEffect(JSON.stringify({ componentIndex: capsuleDomIdx })),
+    ).error;
+    expect(rmCapsuleErr).toContain('não podem ser removidos');
+
+    // reorderClipEffects moves Gaussian Blur before S_Glow while preserving AE.ADBE Capsule intact
+    const transformIdx = vmDomComps.indexOf(vmTransformComp);
+    const glowIdx = vmDomComps.indexOf(vmGlowComp);
+    const blurIdx = vmDomComps.indexOf(vmBlurComp);
+    const reorderRes = JSON.parse(
+      albert.reorderClipEffects(
+        JSON.stringify({ orderedComponentIndices: [blurIdx, glowIdx, transformIdx] }),
+      ),
+    ).result;
+    expect(reorderRes).toEqual({ ok: true, reorderedCount: 3 });
+    expect(vmQeLookupNames).not.toContain('AE.ADBE Capsule');
+    expect(vmQeComps.map((q) => q.matchName)).toEqual([
+      'AE.ADBE Motion',
+      'AE.ADBE Opacity',
+      'AE.ADBE Capsule',
+      'AE.ADBE Gaussian Blur 2',
+      'AE.S_Glow',
+      'AE.ADBE Geometry2',
+    ]);
+    const stateAfter = JSON.parse(albert.getClipEffectsState()).result;
+    const capsuleAfter = stateAfter.components.find((c: any) => c.matchName === 'AE.ADBE Capsule');
+    expect(capsuleAfter).toBeDefined();
+    expect(capsuleAfter.properties[0].value).toBe(99);
+    expect(capsuleAfter.properties[1]).toMatchObject({
+      kind: 'opaque',
+      value: '{"textEditValue":"Teste"}',
+    });
   });
 });
