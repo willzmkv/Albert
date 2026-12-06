@@ -751,6 +751,7 @@ export interface TrayClipEntry {
   audioTrackOffset: number;
   mediaPath?: string;
   mogrtPath?: string;
+  isAdjustmentLayer?: boolean;
   syntheticSpec?: {
     kind: 'adjustment' | 'solid';
     colorHex?: string;
@@ -764,7 +765,7 @@ export interface TrayClipEntry {
 
 export interface TrayInsertOptions {
   action: 'insert' | 'apply';
-  alignAt: 'playhead' | 'selection-start' | 'selection-center' | 'saved-time';
+  alignAt: 'playhead' | 'selection-start' | 'selection-center' | 'saved-time' | 'transition-cut';
   durationMode: 'saved' | 'trim-to-selection';
   trackPlacement: 'relative' | 'top' | 'first-free';
   collisionMode: 'stack-up' | 'overwrite';
@@ -781,6 +782,7 @@ export interface TrayItem {
   videoClipCount: number;
   audioClipCount: number;
   savedStartTicks: string;
+  transitionCutOffsetTicks?: string;
   defaultInsertOptions: TrayInsertOptions;
   clips: TrayClipEntry[];
 }

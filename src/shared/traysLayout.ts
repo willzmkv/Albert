@@ -179,6 +179,8 @@ export function computeTrayAnchorTimeSec(
     selectionStartSec?: number;
     selectionEndSec?: number;
     savedStartSec?: number;
+    nearestCutSec?: number;
+    transitionCutOffsetSec?: number;
   },
 ): number {
   const playhead = Number.isFinite(ctx.playheadSec) ? ctx.playheadSec : 0;
@@ -203,6 +205,15 @@ export function computeTrayAnchorTimeSec(
     case 'saved-time':
       raw = hasSaved ? ctx.savedStartSec! : playhead;
       break;
+    case 'transition-cut': {
+      const hasCut = typeof ctx.nearestCutSec === 'number' && Number.isFinite(ctx.nearestCutSec);
+      const cutOffset =
+        typeof ctx.transitionCutOffsetSec === 'number' && Number.isFinite(ctx.transitionCutOffsetSec)
+          ? Math.max(0, ctx.transitionCutOffsetSec)
+          : 0;
+      raw = (hasCut ? ctx.nearestCutSec! : playhead) - cutOffset;
+      break;
+    }
     case 'playhead':
     default:
       raw = playhead;

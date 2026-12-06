@@ -297,6 +297,40 @@ describe('traysLayout', () => {
         computeTrayAnchorTimeSec('selection-start', { playheadSec: 2, selectionStartSec: -10 }),
       ).toBe(0);
     });
+
+    it('resolves transition-cut alignment using nearestCutSec and transitionCutOffsetSec with fallbacks and clamping', () => {
+      expect(
+        computeTrayAnchorTimeSec('transition-cut', {
+          playheadSec: 12,
+          nearestCutSec: 11.8,
+          transitionCutOffsetSec: 0.25,
+        }),
+      ).toBeCloseTo(11.55, 6);
+
+      // Falls back to playheadSec when nearestCutSec is absent
+      expect(
+        computeTrayAnchorTimeSec('transition-cut', {
+          playheadSec: 10,
+          transitionCutOffsetSec: 0.4,
+        }),
+      ).toBeCloseTo(9.6, 6);
+
+      // Clamps negative offset to 0 and negative result to 0
+      expect(
+        computeTrayAnchorTimeSec('transition-cut', {
+          playheadSec: 10,
+          nearestCutSec: 0.1,
+          transitionCutOffsetSec: 0.5,
+        }),
+      ).toBe(0);
+      expect(
+        computeTrayAnchorTimeSec('transition-cut', {
+          playheadSec: 5,
+          nearestCutSec: 5,
+          transitionCutOffsetSec: -2,
+        }),
+      ).toBe(5);
+    });
   });
 
   describe('deduplicateLinkedTrayClips', () => {
