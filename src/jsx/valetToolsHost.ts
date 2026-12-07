@@ -10,6 +10,7 @@ import {
   enableQeSafe,
   ensureBinItemWithProjectReuse,
   ensureSequenceTracks,
+  fileExistsAtPath,
   getSeqDimensions,
   isArrayVal,
   isSameDomClip,
@@ -814,12 +815,29 @@ function ensureImportedBinItem(
   binPath: string[],
   filePath: string,
   nameHint?: string,
+  extraOpts?: {
+    expectedSyntheticKind?: string;
+    expectedWidth?: number;
+    expectedHeight?: number;
+    expectedColorHex?: string;
+    expectedMediaPath?: string;
+    strictSyntheticNameHint?: boolean;
+    errorOut?: { code?: string; message?: string };
+  },
 ): any {
   return ensureBinItemWithProjectReuse(project, binPath, filePath, {
-    searchProjectRoot: false,
+    searchProjectRoot: true,
     allowBinFallback: true,
     nameHint: nameHint,
-    strictSyntheticNameHint: false,
+    strictSyntheticNameHint: extraOpts && typeof extraOpts.strictSyntheticNameHint === 'boolean'
+      ? extraOpts.strictSyntheticNameHint
+      : false,
+    expectedSyntheticKind: extraOpts ? extraOpts.expectedSyntheticKind : undefined,
+    expectedWidth: extraOpts ? extraOpts.expectedWidth : undefined,
+    expectedHeight: extraOpts ? extraOpts.expectedHeight : undefined,
+    expectedColorHex: extraOpts ? extraOpts.expectedColorHex : undefined,
+    expectedMediaPath: extraOpts ? extraOpts.expectedMediaPath : undefined,
+    errorOut: extraOpts ? extraOpts.errorOut : undefined
   });
 }
 
@@ -840,6 +858,31 @@ function insertVideoItemAtSpan(
   var durationTicksStr = String(durationTicks);
   var endTicks = startTicks + durationTicks;
 
+  var savedOrigInOut: { hadIn: boolean; inTicks: string; hadOut: boolean; outTicks: string } = {
+    hadIn: false,
+    inTicks: '',
+    hadOut: false,
+    outTicks: ''
+  };
+  try {
+    if (typeof item.getInPoint === 'function') {
+      var gIn = item.getInPoint(4);
+      var gInTk = readTimeTicksSafe(gIn);
+      if (gInTk !== null && gInTk >= 0) {
+        savedOrigInOut.hadIn = true;
+        savedOrigInOut.inTicks = String(Math.round(gInTk));
+      }
+    }
+    if (typeof item.getOutPoint === 'function') {
+      var gOut = item.getOutPoint(4);
+      var gOutTk = readTimeTicksSafe(gOut);
+      if (gOutTk !== null && gOutTk > 0) {
+        savedOrigInOut.hadOut = true;
+        savedOrigInOut.outTicks = String(Math.round(gOutTk));
+      }
+    }
+  } catch (eReadIo) {}
+
   try {
     if (typeof item.clearInPoint === 'function') item.clearInPoint();
     if (typeof item.clearOutPoint === 'function') item.clearOutPoint();
@@ -855,15 +898,32 @@ function insertVideoItemAtSpan(
   var prevCount = track && track.clips ? colLen(track.clips) : 0;
 
   var inserted: any = null;
-  if (track && typeof track.overwriteClip === 'function') {
-    inserted = track.overwriteClip(item, String(startTicks));
-  } else if (typeof seq.overwriteClip === 'function') {
-    inserted = seq.overwriteClip(item, startTime, targetTrack, 0);
-  } else if (track && typeof track.insertClip === 'function') {
-    inserted = track.insertClip(item, String(startTicks));
-  } else if (typeof seq.insertClip === 'function') {
-    inserted = seq.insertClip(item, startTime, targetTrack, 0);
+  var insertErr: any = null;
+  try {
+    if (track && typeof track.overwriteClip === 'function') {
+      inserted = track.overwriteClip(item, String(startTicks));
+    } else if (typeof seq.overwriteClip === 'function') {
+      inserted = seq.overwriteClip(item, startTime, targetTrack, 0);
+    } else if (track && typeof track.insertClip === 'function') {
+      inserted = track.insertClip(item, String(startTicks));
+    } else if (typeof seq.insertClip === 'function') {
+      inserted = seq.insertClip(item, startTime, targetTrack, 0);
+    }
+  } catch (eIns) {
+    insertErr = eIns;
   }
+
+  try {
+    if (typeof item.clearInPoint === 'function') item.clearInPoint();
+    if (typeof item.clearOutPoint === 'function') item.clearOutPoint();
+    if (savedOrigInOut.hadIn && typeof item.setInPoint === 'function') {
+      item.setInPoint(savedOrigInOut.inTicks, 4);
+    }
+    if (savedOrigInOut.hadOut && typeof item.setOutPoint === 'function') {
+      item.setOutPoint(savedOrigInOut.outTicks, 4);
+    }
+  } catch (eRestIo) {}
+  if (insertErr) throw insertErr;
 
   var placedClip: any = inserted && typeof inserted === 'object' ? inserted : null;
   if (!placedClip) {
@@ -903,6 +963,115 @@ function ensureFolderForFile(targetFilePath: string): void {
       f.parent.create();
     }
   } catch (eDir) {}
+}
+
+function exportFramePngAtTimecode(qeSeq: any, tc: string, outputPath: string): boolean {
+  var baseNoPng = outputPath.replace(/\.png$/i, '');
+  var exportedOk = false;
+  try {
+    var expRet1 = qeSeq.exportFramePNG(tc, baseNoPng);
+    exportedOk = typeof File === 'undefined' ? expRet1 !== false : finalizeExportedPng(outputPath, baseNoPng + '.png');
+  } catch (eExp1) {}
+
+  if (!exportedOk) {
+    try {
+      var expRet2 = qeSeq.exportFramePNG(tc, outputPath);
+      exportedOk = typeof File === 'undefined' ? expRet2 !== false : finalizeExportedPng(outputPath, outputPath + '.png');
+    } catch (eExp2) {}
+  }
+
+  return exportedOk;
+}
+
+export function captureSequenceFramePreviewAction(rawOpts: unknown): Record<string, unknown> {
+  var parsed = parseArgObj(rawOpts);
+  if (!parsed.ok) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_ARGS',
+      message: 'Argumentos JSON inv\u00e1lidos.',
+    };
+  }
+
+  var opts = parsed.obj;
+  var outputPath = trimStr(opts.outputPath);
+  if (!outputPath) {
+    return {
+      ok: false,
+      errorCode: 'MISSING_OUTPUT_PATH',
+      message: 'Caminho de sa\u00edda do frame PNG n\u00e3o informado.',
+    };
+  }
+
+  var proj = typeof app !== 'undefined' && app && app.project ? app.project : null;
+  var seq = proj ? proj.activeSequence || null : null;
+  if (!proj || !seq) {
+    return {
+      ok: false,
+      errorCode: 'NO_SEQUENCE',
+      message: 'Nenhuma sequ\u00eancia aberta no Premiere Pro.',
+    };
+  }
+
+  var parsedStep = typeof opts.stepFrames === 'number' ? opts.stepFrames : Number(opts.stepFrames);
+  var rawStep = isFinite(parsedStep) ? Math.round(parsedStep) : 0;
+  var stepFrames = Math.max(-600, Math.min(600, rawStep));
+  if (stepFrames !== 0 && typeof seq.setPlayerPosition === 'function') {
+    try {
+      var pos = typeof seq.getPlayerPosition === 'function' ? seq.getPlayerPosition() : null;
+      var curTicks = pos ? readTimeTicksSafe(pos) : null;
+      var tpf = resolveSequenceTicksPerFrame(seq);
+      var baseTicks =
+        curTicks !== null ? curTicks : Math.round(getPlayheadSeconds(seq) * VALET_TICKS_PER_SEC);
+      var nextTicks = Math.max(0, Math.round(baseTicks + stepFrames * tpf));
+      seq.setPlayerPosition(String(nextTicks));
+    } catch (eStep) {}
+  }
+
+  enableQeSafe();
+  var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
+  if (!qeSeq || typeof qeSeq.exportFramePNG !== 'function') {
+    return {
+      ok: false,
+      errorCode: 'QE_UNAVAILABLE',
+      message: 'QE exportFramePNG indispon\u00edvel no Premiere.',
+    };
+  }
+
+  ensureFolderForFile(outputPath);
+  var finalTicks: number | null = null;
+  try {
+    var finalPos = typeof seq.getPlayerPosition === 'function' ? seq.getPlayerPosition() : null;
+    if (finalPos) finalTicks = readTimeTicksSafe(finalPos);
+  } catch (eFinalPos) {}
+  var fallbackSec = getPlayheadSeconds(seq);
+  var computedTc = formatTicksToTimecode(
+    seq,
+    finalTicks !== null ? finalTicks : Math.round(fallbackSec * VALET_TICKS_PER_SEC),
+    true,
+  );
+  var tc =
+    stepFrames === 0 && qeSeq.CTI && qeSeq.CTI.timecode
+      ? String(qeSeq.CTI.timecode)
+      : computedTc;
+
+  var exportedOk = exportFramePngAtTimecode(qeSeq, tc, outputPath);
+  if (!exportedOk) {
+    return {
+      ok: false,
+      errorCode: 'EXPORT_FRAME_FAILED',
+      message: 'Falha ao capturar frame PNG na agulha.',
+    };
+  }
+
+  var dims = getSeqDimensions(seq);
+  return {
+    ok: true,
+    outputPath: outputPath,
+    width: dims.width,
+    height: dims.height,
+    timecode: tc,
+  };
 }
 
 function finalizeExportedPng(expectedPath: string, altPngPath: string): boolean {
@@ -1334,14 +1503,46 @@ function handleSyntheticInsert(
   } else if (opts.name) {
     synthHint = String(opts.name);
   }
+  var expectedKind = toolId === 'adj-layer' ? 'adjustment' : 'solid';
+  var expWidth = typeof opts.width === 'number' && opts.width > 0 ? Math.round(opts.width) : 0;
+  var expHeight = typeof opts.height === 'number' && opts.height > 0 ? Math.round(opts.height) : 0;
+  if ((expWidth <= 0 || expHeight <= 0) && seq) {
+    try {
+      if (typeof seq.getSettings === 'function') {
+        var seqCfg = seq.getSettings();
+        if (seqCfg) {
+          var sw = Number(seqCfg.videoFrameWidth || 0);
+          var sh = Number(seqCfg.videoFrameHeight || 0);
+          if (sw > 0 && sh > 0) {
+            expWidth = Math.round(sw);
+            expHeight = Math.round(sh);
+          }
+        }
+      }
+    } catch (eSeqCfg) {}
+  }
+  var expColor = opts.colorHex ? String(opts.colorHex) : (opts.color ? String(opts.color) : '');
+  var importErr: { code?: string; message?: string } = {};
   var item = ensureImportedBinItem(
     project,
     ['Albert', 'Itens'],
     prprojPath,
     synthHint,
+    {
+      expectedSyntheticKind: expectedKind,
+      expectedWidth: expWidth > 0 ? expWidth : undefined,
+      expectedHeight: expHeight > 0 ? expHeight : undefined,
+      expectedColorHex: expColor || undefined,
+      strictSyntheticNameHint: false,
+      errorOut: importErr
+    },
   );
   if (!item) {
-    return failResult(toolId, 'IMPORT_FAILED', 'Falha ao importar item sint\u00e9tico para Albert/Itens.');
+    return failResult(
+      toolId,
+      importErr.code || 'IMPORT_FAILED',
+      importErr.message || 'Falha ao importar item sint\u00e9tico para Albert/Itens.',
+    );
   }
 
   var defaultDur = typeof opts.durationSeconds === 'number' && isFinite(opts.durationSeconds) && opts.durationSeconds > 0 ? opts.durationSeconds : 5;
@@ -1375,6 +1576,18 @@ function handleTextMogrt(
   if (!mogrtPath) {
     return failResult('text-mogrt', 'MISSING_MOGRT_PATH', 'Caminho do MOGRT de texto n\u00e3o configurado.');
   }
+  if (typeof seq.importMGT !== 'function') {
+    return failResult('text-mogrt', 'IMPORT_MOGRT_FAILED', 'importMGT indispon\u00edvel no Premiere.');
+  }
+  var mgtFileCheck = fileExistsAtPath(mogrtPath);
+  if (!mgtFileCheck.exists) {
+    return failResult(
+      'text-mogrt',
+      'FILE_NOT_FOUND',
+      'Arquivo MOGRT de texto n\u00e3o encontrado: ' + String(mgtFileCheck.fsPath || mogrtPath),
+    );
+  }
+  var importMogrtPath = mgtFileCheck.fsPath || mogrtPath;
 
   var defaultDur = typeof opts.durationSeconds === 'number' && isFinite(opts.durationSeconds) && opts.durationSeconds > 0 ? opts.durationSeconds : 5;
   var placementInfo = resolveValetSpanAndVideoTrack(seq, placement, defaultDur);
@@ -1386,21 +1599,46 @@ function handleTextMogrt(
     ensureSequenceTracks(seq, targetTrack + 1 - vCount, 0);
   }
 
+  var targetVTrack = seq.videoTracks ? seq.videoTracks[targetTrack] : null;
+  var prevVCount = targetVTrack && targetVTrack.clips ? colLen(targetVTrack.clips) : 0;
   var startTime = makeTimeSeconds(startSec);
   var tempAIdx = seq.audioTracks ? colLen(seq.audioTracks) : 0;
-  ensureSequenceTracks(seq, 0, 1);
+  var addedTempAudio = false;
+  try {
+    ensureSequenceTracks(seq, 0, 1);
+    addedTempAudio = true;
+  } catch (eAddAudio) {
+    tempAIdx = 0;
+  }
 
   var clip: any = null;
   var impErr: any = null;
   try {
-    clip = seq.importMGT(mogrtPath, startTime.ticks, targetTrack, tempAIdx);
+    clip = seq.importMGT(importMogrtPath, startTime.ticks, targetTrack, tempAIdx);
   } catch (eImp) {
     impErr = eImp;
   }
-  removeTempAudioTrackSafe(tempAIdx);
+  if ((!clip || (typeof clip === 'object' && String(clip.nodeId || '') === '00000000')) && importMogrtPath !== mogrtPath) {
+    try {
+      impErr = null;
+      clip = seq.importMGT(mogrtPath, startTime.ticks, targetTrack, tempAIdx);
+    } catch (eImpAlt) {
+      impErr = eImpAlt;
+    }
+  }
+  if (addedTempAudio) {
+    removeTempAudioTrackSafe(tempAIdx);
+  }
+
+  if (clip && typeof clip === 'object' && String(clip.nodeId || '') === '00000000') {
+    clip = null;
+  }
+  if (!clip && targetVTrack && targetVTrack.clips && colLen(targetVTrack.clips) > prevVCount) {
+    clip = findPlacedClipNearTicks(targetVTrack, Math.round(startSec * VALET_TICKS_PER_SEC), prevVCount);
+  }
 
   if (impErr || !clip) {
-    return failResult('text-mogrt', 'IMPORT_MOGRT_FAILED', 'Falha ao importar MOGRT de texto: ' + mogrtPath);
+    return failResult('text-mogrt', 'IMPORT_MOGRT_FAILED', 'Falha ao importar MOGRT de texto: ' + importMogrtPath);
   }
 
   fixMogrtScaleIfNeeded(clip);
@@ -1714,19 +1952,7 @@ function handleFreezeFrame(
     tc = formatTicksToTimecode(seq, Math.round(playheadSec * VALET_TICKS_PER_SEC), true);
   }
 
-  var baseNoPng = outputPath.replace(/\.png$/i, '');
-  var exportedOk = false;
-  try {
-    var expRet1 = qeSeq.exportFramePNG(tc, baseNoPng);
-    exportedOk = typeof File === 'undefined' ? expRet1 !== false : finalizeExportedPng(outputPath, baseNoPng + '.png');
-  } catch (eExp1) {}
-
-  if (!exportedOk) {
-    try {
-      var expRet2 = qeSeq.exportFramePNG(tc, outputPath);
-      exportedOk = typeof File === 'undefined' ? expRet2 !== false : finalizeExportedPng(outputPath, outputPath + '.png');
-    } catch (eExp2) {}
-  }
+  var exportedOk = exportFramePngAtTimecode(qeSeq, tc, outputPath);
 
   if (!exportedOk) {
     return failResult('freeze-frame', 'EXPORT_FRAME_FAILED', 'Falha ao exportar frame PNG na agulha.');

@@ -144,7 +144,7 @@ export function insertMogrtAction(opts: {
   durationSeconds?: number;
 }): { ok: boolean; clipNodeId: string | null } {
   var seq = app.project ? app.project.activeSequence : null;
-  if (!seq) throw new Error('Nenhuma sequência aberta no Premiere');
+  if (!seq) throw new Error('Nenhuma sequ\u00eancia aberta no Premiere');
 
   var withAudio = opts.withAudio !== false;
   var duration = opts.durationSeconds && opts.durationSeconds > 0 ? opts.durationSeconds : 4;
@@ -190,7 +190,7 @@ export function replaceSelectedMogrtAction(opts: {
   keepTransform?: boolean;
 }): { ok: boolean } {
   var seq = app.project ? app.project.activeSequence : null;
-  if (!seq) throw new Error('Nenhuma sequência aberta no Premiere');
+  if (!seq) throw new Error('Nenhuma sequ\u00eancia aberta no Premiere');
 
   var sel = seq.getSelection() || [];
   var target: any = null;
@@ -296,16 +296,27 @@ export function insertMediaAction(opts: {
 }): { ok: boolean } {
   var project = app.project;
   var seq = project ? project.activeSequence : null;
-  if (!project || !seq) throw new Error('Nenhuma sequência aberta no Premiere');
+  if (!project || !seq) throw new Error('Nenhuma sequ\u00eancia aberta no Premiere');
 
   var bin = getOrCreateAlbertBin(project);
   var item = findProjectItemByPath(bin, opts.filePath);
   if (!item) {
-    var okImport = project.importFiles([opts.filePath], true, bin, false);
-    if (!okImport) throw new Error('Falha ao importar mídia: ' + opts.filePath);
-    item = findProjectItemByPath(bin, opts.filePath);
+    var importTarget = String(opts.filePath || '');
+    if (typeof File !== 'undefined') {
+      var mediaFile = new File(importTarget);
+      if (!mediaFile || !mediaFile.exists) {
+        throw new Error('Arquivo n\u00e3o encontrado: ' + importTarget);
+      }
+      if (mediaFile.fsName) {
+        importTarget = String(mediaFile.fsName);
+      }
+    }
+    var okImport = project.importFiles([importTarget], true, bin, false);
+    if (!okImport) throw new Error('Falha ao importar m\u00eddia: ' + importTarget);
+    item = findProjectItemByPath(bin, opts.filePath) ||
+      (importTarget !== opts.filePath ? findProjectItemByPath(bin, importTarget) : null);
   }
-  if (!item) throw new Error('Item importado não localizado na bin');
+  if (!item) throw new Error('Item importado n\u00e3o localizado na bin');
 
   var pos = seq.getPlayerPosition();
   var vIntervals = collectTrackIntervals(seq.videoTracks);
@@ -654,7 +665,7 @@ export function captureMogrtPreviewAction(opts: {
   sampleRatios?: number[];
 }): { ok: boolean; outputPath: string; outputPaths: string[] } {
   var seq = app.project ? app.project.activeSequence : null;
-  if (!seq) throw new Error('Nenhuma sequência aberta para capturar preview.');
+  if (!seq) throw new Error('Nenhuma sequ\u00eancia aberta para capturar preview.');
 
   var dur = opts.durationSeconds && opts.durationSeconds > 0 ? opts.durationSeconds : 4;
   var endSec = getTimeSecondsSafe(seq.end);

@@ -32,6 +32,7 @@ import {
 } from '../../shared/curvesTransform';
 import { resolveTargetTransformComponent, useAlbertStore } from '../state/useAlbertStore';
 import { isKeyboardEditableTarget } from './effectControlsHelpers';
+import { useI18n } from '../useI18n';
 import {
   buildMiniCurveSvgPath,
   buildNormalizedPositionFromAxisEdit,
@@ -237,6 +238,7 @@ const PresetCurveCard: React.FC<PresetCurveCardProps> = ({
   onSelect,
   onDelete,
 }) => {
+  const { tx } = useI18n();
   const buttonEl = (
     <button
       type="button"
@@ -278,8 +280,8 @@ const PresetCurveCard: React.FC<PresetCurveCardProps> = ({
       <button
         type="button"
         className="curves-preset-delete-btn"
-        title={`Excluir preset "${label}"`}
-        aria-label={`Excluir preset ${label}`}
+        title={tx(`Delete preset "${label}"`, `Excluir preset "${label}"`)}
+        aria-label={tx(`Delete preset ${label}`, `Excluir preset ${label}`)}
         onClick={(e) => {
           e.stopPropagation();
           onDelete();
@@ -679,6 +681,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
   initialAddingPreset = false,
   isVisibleInWorkspace,
 }) => {
+  const { tx } = useI18n();
   const activeTab = useAlbertStore((s) => s.activeTab);
   const clipEffectsState = useAlbertStore((s) => s.clipEffectsState);
   const curvePresets = useAlbertStore((s) => s.curvePresets);
@@ -1026,51 +1029,62 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
     }
   }, [addingPreset]);
 
-  // Track container width cleanly across Chromium 88 (CEP 11) and modern containers
+  // Unified layout-tier and adaptive Bezier canvas sizing coalesced per animation frame
+  // so ResizeObserver mutations never ping-pong across scrollbars or transient zero-width mounts.
   useEffect(() => {
     const rootEl = rootRef.current;
     if (!rootEl) return;
-    const syncWide = () => {
-      const w = rootEl.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 0);
-      const nextWide = w >= 640;
+
+    let disposed = false;
+    let rafId = 0;
+    let sameViewportPasses = 0;
+    let lastViewportKey = '';
+
+    const measureAndSync = () => {
+      rafId = 0;
+      if (disposed) return;
+
+      const curRoot = rootRef.current;
+      const stageEl = stageRef.current;
+      const editorEl = editorPaneRef.current;
+      const bodyEl = scrollBodyRef.current;
+
+      const rootWidth = curRoot?.clientWidth ?? 0;
+      const bodyWidth = bodyEl?.clientWidth ?? 0;
+      const measuredContainerW = rootWidth > 0 ? rootWidth : bodyWidth > 0 ? bodyWidth : 0;
+      if (measuredContainerW <= 0) return;
+
+      const nextWide = measuredContainerW >= 640;
       const nextTier: 'none' | 'compact-360' | 'compact-300' =
-        w <= 300 ? 'compact-300' : w <= 360 ? 'compact-360' : 'none';
+        measuredContainerW <= 300 ? 'compact-300' : measuredContainerW <= 360 ? 'compact-360' : 'none';
       setIsWideLayout((prev) => (prev === nextWide ? prev : nextWide));
       setNarrowTier((prev) => (prev === nextTier ? prev : nextTier));
-    };
-    syncWide();
-    const obs = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncWide) : null;
-    obs?.observe(rootEl);
-    window.addEventListener('resize', syncWide);
-    return () => {
-      obs?.disconnect();
-      window.removeEventListener('resize', syncWide);
-    };
-  }, []);
 
-  // Responsive canvas sizing (edge-to-edge width + independent height in split layout)
-  useEffect(() => {
-    const stageEl = stageRef.current;
-    if (!stageEl) return;
-    const editorEl = editorPaneRef.current;
-    const bodyEl = scrollBodyRef.current;
-    const rootEl = rootRef.current;
-
-    const updateSize = () => {
+      if (!stageEl) return;
       const stageRect = stageEl.getBoundingClientRect();
+      if (!Number.isFinite(stageRect.width) || stageRect.width <= 0) return;
+
+      const editorH = editorEl?.clientHeight ?? 0;
+      const viewportKey = `${measuredContainerW}x${editorH}`;
+      if (viewportKey === lastViewportKey) {
+        sameViewportPasses += 1;
+      } else {
+        lastViewportKey = viewportKey;
+        sameViewportPasses = 0;
+      }
+      // Break scrollbar-induced width oscillation when outer viewport hasn't moved
+      if (sameViewportPasses > 2) return;
+
       const paneHeaderEl = editorEl?.querySelector('.curves-pane-header') as HTMLElement | null;
       const segBarEl = editorEl?.querySelector('.curves-segment-bar-header') as HTMLElement | null;
       const targetPillsEl = editorEl?.querySelector('.curves-target-pills') as HTMLElement | null;
       const presetsEl = editorEl?.querySelector('.curves-presets-section') as HTMLElement | null;
       const footerEl = editorEl?.querySelector('.curves-footer') as HTMLElement | null;
-      const measuredContainerW =
-        rootEl?.clientWidth ||
-        bodyEl?.clientWidth ||
-        (typeof window !== 'undefined' ? window.innerWidth : 0);
+
       const nextSize = computeAdaptiveCanvasSize({
         containerWidth: measuredContainerW,
         stageWidth: stageRect.width,
-        editorPaneHeight: editorEl?.clientHeight ?? 0,
+        editorPaneHeight: editorH,
         paneHeaderHeight: paneHeaderEl?.offsetHeight,
         headerHeight: segBarEl?.offsetHeight,
         targetPillsHeight: targetPillsEl?.offsetHeight,
@@ -1081,7 +1095,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
         coordsOpen,
         layoutMode: layoutPrefs.layoutMode,
       });
-      setIsWideLayout((prev) => (prev === nextSize.isWide ? prev : nextSize.isWide));
+
       setCanvasSize((prev) =>
         prev.width === nextSize.width && prev.height === nextSize.height
           ? prev
@@ -1089,25 +1103,42 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
       );
     };
 
-    updateSize();
-    const obs = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateSize) : null;
+    const scheduleSync = () => {
+      if (disposed) return;
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        if (rafId !== 0) return;
+        rafId = window.requestAnimationFrame(measureAndSync);
+      } else {
+        measureAndSync();
+      }
+    };
+
+    measureAndSync();
+    const obs = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleSync) : null;
     if (obs) {
-      obs.observe(stageEl);
-      if (editorEl) obs.observe(editorEl);
-      if (bodyEl) obs.observe(bodyEl);
-      if (rootEl) obs.observe(rootEl);
+      obs.observe(rootEl);
+      if (stageRef.current) obs.observe(stageRef.current);
+      if (editorPaneRef.current) obs.observe(editorPaneRef.current);
+      if (scrollBodyRef.current) obs.observe(scrollBodyRef.current);
     }
-    window.addEventListener('resize', updateSize);
+    window.addEventListener('resize', scheduleSync);
     return () => {
+      disposed = true;
+      if (
+        rafId !== 0 &&
+        typeof window !== 'undefined' &&
+        typeof window.cancelAnimationFrame === 'function'
+      ) {
+        window.cancelAnimationFrame(rafId);
+      }
       obs?.disconnect();
-      window.removeEventListener('resize', updateSize);
+      window.removeEventListener('resize', scheduleSync);
     };
   }, [
     hasVideoClip,
     addingPreset,
     curvePresets.length,
     coordsOpen,
-    isWideLayout,
     animatedControlIds.length,
     layoutPrefs.layoutMode,
     layoutPrefs.paneOrder[0],
@@ -1993,6 +2024,9 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
     }
   };
 
+  const handleCurvesRootKeyDownRef = useRef(handleCurvesRootKeyDown);
+  handleCurvesRootKeyDownRef.current = handleCurvesRootKeyDown;
+
   useEffect(() => {
     const onWindowKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Delete' && e.key !== 'Backspace' && e.key !== 'Escape') return;
@@ -2000,11 +2034,11 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
       if (!rootEl) return;
       const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
       if (!activeEl || !rootEl.contains(activeEl)) return;
-      handleCurvesRootKeyDown(e);
+      handleCurvesRootKeyDownRef.current(e);
     };
     window.addEventListener('keydown', onWindowKeyDown);
     return () => window.removeEventListener('keydown', onWindowKeyDown);
-  });
+  }, []);
 
   const eraseTargetRows = useMemo(
     () =>
@@ -2058,7 +2092,10 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
     if (!activeRow) return 'Curves';
     if (selectedTargetEntries.length > 1) {
       const names = selectedTargetEntries.map((e) => e.row.spec.label).join(' + ');
-      return `${names} · ${selectedTargetEntries.length} propriedades`;
+      return tx(
+        `${names} · ${selectedTargetEntries.length} properties`,
+        `${names} · ${selectedTargetEntries.length} propriedades`,
+      );
     }
     if (singleFallbackEntry) {
       if (displayTargetSegment) {
@@ -2078,7 +2115,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
     if (activeRow.anchors.length >= 2) {
       return `${activeRow.spec.label} · ${activeRow.anchors.length} keyframes`;
     }
-    return `${activeRow.spec.label} · sem keyframes`;
+    return tx(`${activeRow.spec.label} · no keyframes`, `${activeRow.spec.label} · sem keyframes`);
   }, [
     activeRow,
     activeSegment,
@@ -2087,6 +2124,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
     singleFallbackEntry,
     displayTargetRow,
     displayTargetSegment,
+    tx,
   ]);
 
   // Preview span on Premiere timeline
@@ -2186,7 +2224,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
 
   const headerTitleText = clipEffectsState?.clipNodeId
     ? `Clip: ${clipEffectsState.clipName ?? 'Clip'}${clipEffectsState.trackLabel ? ` · ${clipEffectsState.trackLabel}` : ''}`
-    : 'Nenhum clipe selecionado';
+    : tx('No clip selected', 'Nenhum clipe selecionado');
   const headerTimecode = resolveHeaderTimecode(clipEffectsState);
 
   const p0 = { x: scales.xScale(0), y: scales.yScale(0) };
@@ -2233,7 +2271,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
       <div className="curves-pane-header">
         <div
           className="curves-pane-drag-handle"
-          title="Arraste para trocar a ordem dos painéis"
+          title={tx('Drag to swap pane order', 'Arraste para trocar a ordem dos painéis')}
           onPointerDown={(e) => startPaneReorderDrag(e, 'inspector')}
           {...blockHtml5DragProps}
         >
@@ -2244,8 +2282,11 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
           <button
             type="button"
             className="icon-btn curves-pane-action-btn"
-            title="Inverter posição dos painéis (Effect Controls ⇄ Curvas)"
-            aria-label="Inverter posição dos painéis"
+            title={tx(
+              'Swap pane positions (Effect Controls ⇄ Curves)',
+              'Inverter posição dos painéis (Effect Controls ⇄ Curvas)',
+            )}
+            aria-label={tx('Swap pane positions', 'Inverter posição dos painéis')}
             onClick={handleSwapPanes}
           >
             <ArrowLeftRight size={11} />
@@ -2255,13 +2296,13 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
             className={`icon-btn curves-pane-action-btn ${layoutPrefs.layoutMode === 'stacked' ? 'active' : ''}`}
             title={
               layoutPrefs.layoutMode === 'split'
-                ? 'Empilhar painéis verticalmente'
-                : 'Exibir painéis lado a lado'
+                ? tx('Stack panes vertically', 'Empilhar painéis verticalmente')
+                : tx('Show panes side by side', 'Exibir painéis lado a lado')
             }
             aria-label={
               layoutPrefs.layoutMode === 'split'
-                ? 'Empilhar painéis verticalmente'
-                : 'Exibir painéis lado a lado'
+                ? tx('Stack panes vertically', 'Empilhar painéis verticalmente')
+                : tx('Show panes side by side', 'Exibir painéis lado a lado')
             }
             onClick={handleToggleLayoutMode}
           >
@@ -2285,8 +2326,8 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                       aria-expanded={!motionCollapsed}
                       title={
                         motionCollapsed
-                          ? 'Expandir parâmetros Transform'
-                          : 'Recolher parâmetros Transform'
+                          ? tx('Expand Transform parameters', 'Expandir parâmetros Transform')
+                          : tx('Collapse Transform parameters', 'Recolher parâmetros Transform')
                       }
                       onClick={() => setMotionCollapsed((v) => !v)}
                     >
@@ -2297,7 +2338,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                       <button
                         type="button"
                         className={`curves-fx-selector-btn ${motionMenuOpen ? 'active' : ''}`}
-                        title="Selecionar ou criar instância de Transform"
+                        title={tx('Select or create Transform instance', 'Selecionar ou criar instância de Transform')}
                         onClick={() => setMotionMenuOpen((v) => !v)}
                       >
                         <span className="ec-fx-badge" aria-hidden="true">
@@ -2316,7 +2357,10 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                         <div className="curves-motion-popover" role="menu">
                           {transformComponents.length === 0 ? (
                             <div className="curves-motion-empty">
-                              Nenhum Transform no clipe (criado automaticamente ao editar)
+                              {tx(
+                                'No Transform on clip (created automatically on edit)',
+                                'Nenhum Transform no clipe (criado automaticamente ao editar)',
+                              )}
                             </div>
                           ) : (
                             transformComponents.map((comp, idx) => {
@@ -2352,7 +2396,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                             }}
                           >
                             <Plus size={11} />
-                            <span>+ Novo Transform</span>
+                            <span>{tx('+ New Transform', '+ Novo Transform')}</span>
                           </button>
                         </div>
                       )}
@@ -2365,11 +2409,20 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                       title={
                         canDeleteSelectedKeyframes
                           ? selectedKeyframeDeleteTargets.length > 1
-                            ? `Apagar ${selectedKeyframeDeleteTargets.length} keyframes selecionados (Delete)`
-                            : 'Apagar keyframe selecionado ou no playhead (Delete)'
-                          : 'Selecione um keyframe para apagar (Delete)'
+                            ? tx(
+                                `Delete ${selectedKeyframeDeleteTargets.length} selected keyframes (Delete)`,
+                                `Apagar ${selectedKeyframeDeleteTargets.length} keyframes selecionados (Delete)`,
+                              )
+                            : tx(
+                                'Delete selected or playhead keyframe (Delete)',
+                                'Apagar keyframe selecionado ou no playhead (Delete)',
+                              )
+                          : tx(
+                              'Select a keyframe to delete (Delete)',
+                              'Selecione um keyframe para apagar (Delete)',
+                            )
                       }
-                      aria-label="Apagar keyframes selecionados"
+                      aria-label={tx('Delete selected keyframes', 'Apagar keyframes selecionados')}
                       onClick={() => void handleDeleteSelectedKeyframes()}
                     >
                       <Trash2 size={10} />
@@ -2381,10 +2434,16 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                       disabled={!canResetAllTransform}
                       title={
                         activeTransform
-                          ? 'Resetar todos os parâmetros e keyframes do Transform'
-                          : 'Nenhum Transform aplicado no clipe ainda'
+                          ? tx(
+                              'Reset all Transform parameters and keyframes',
+                              'Resetar todos os parâmetros e keyframes do Transform',
+                            )
+                          : tx(
+                              'No Transform applied to clip yet',
+                              'Nenhum Transform aplicado no clipe ainda',
+                            )
                       }
-                      aria-label="Resetar efeito Transform"
+                      aria-label={tx('Reset Transform effect', 'Resetar efeito Transform')}
                       onClick={() => void handleResetAllTransform()}
                     >
                       <RotateCcw size={10} />
@@ -2421,10 +2480,19 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                             className={`curves-stopwatch-btn ${row.isTimeVarying ? 'active' : ''}`}
                             title={
                               row.isTimeVarying
-                                ? `Desativar keyframes de ${row.spec.label}`
-                                : `Ativar keyframes de ${row.spec.label} no playhead`
+                                ? tx(
+                                    `Disable ${row.spec.label} keyframes`,
+                                    `Desativar keyframes de ${row.spec.label}`,
+                                  )
+                                : tx(
+                                    `Enable ${row.spec.label} keyframes at playhead`,
+                                    `Ativar keyframes de ${row.spec.label} no playhead`,
+                                  )
                             }
-                            aria-label={`Alternar animação de ${row.spec.label}`}
+                            aria-label={tx(
+                              `Toggle ${row.spec.label} animation`,
+                              `Alternar animação de ${row.spec.label}`,
+                            )}
                             onClick={(e) => {
                               e.stopPropagation();
                               selectControlRow(row.spec.id);
@@ -2461,7 +2529,10 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                                   resetToken={rowResetTokens.position ?? 0}
                                   hasError={hasHostError}
                                   ariaLabel="Position X"
-                                  title="Posição X (px) — arraste ou clique para digitar"
+                                  title={tx(
+                                    'Position X (px) — drag or click to type',
+                                    'Posição X (px) — arraste ou clique para digitar',
+                                  )}
                                   stepPerPx={1}
                                   formatRawEdit={(v) => String(Math.round(v))}
                                   parseEdit={parsePositionAxisInput}
@@ -2490,7 +2561,10 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                                   resetToken={rowResetTokens.position ?? 0}
                                   hasError={hasHostError}
                                   ariaLabel="Position Y"
-                                  title="Posição Y (px) — arraste ou clique para digitar"
+                                  title={tx(
+                                    'Position Y (px) — drag or click to type',
+                                    'Posição Y (px) — arraste ou clique para digitar',
+                                  )}
                                   stepPerPx={1}
                                   formatRawEdit={(v) => String(Math.round(v))}
                                   parseEdit={parsePositionAxisInput}
@@ -2520,7 +2594,10 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                                 resetToken={rowResetTokens.scale ?? 0}
                                 hasError={hasHostError}
                                 ariaLabel="Scale"
-                                title="Scale (%) — arraste ou clique para digitar"
+                                title={tx(
+                                  'Scale (%) — drag or click to type',
+                                  'Scale (%) — arraste ou clique para digitar',
+                                )}
                                 min={0}
                                 max={10000}
                                 stepPerPx={0.5}
@@ -2544,7 +2621,10 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                                 resetToken={rowResetTokens.rotation ?? 0}
                                 hasError={hasHostError}
                                 ariaLabel="Rotation"
-                                title="Rotation (°) — arraste ou clique para digitar"
+                                title={tx(
+                                  'Rotation (°) — drag or click to type',
+                                  'Rotation (°) — arraste ou clique para digitar',
+                                )}
                                 stepPerPx={0.5}
                                 formatRawEdit={(v) =>
                                   Number(v.toFixed(1)).toString().replace('.', ',')
@@ -2569,7 +2649,10 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                                 resetToken={rowResetTokens.opacity ?? 0}
                                 hasError={hasHostError}
                                 ariaLabel="Opacity"
-                                title="Opacity (%) — arraste ou clique para digitar"
+                                title={tx(
+                                  'Opacity (%) — drag or click to type',
+                                  'Opacity (%) — arraste ou clique para digitar',
+                                )}
                                 min={0}
                                 max={100}
                                 stepPerPx={0.5}
@@ -2599,10 +2682,19 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                               disabled={!hasVideoClip || !nav.prevAnchor}
                               title={
                                 nav.prevAnchor
-                                  ? `Ir para keyframe anterior de ${row.spec.label} (${nav.prevAnchor.relSeconds.toFixed(2)}s)`
-                                  : `Sem keyframe anterior em ${row.spec.label}`
+                                  ? tx(
+                                      `Go to previous ${row.spec.label} keyframe (${nav.prevAnchor.relSeconds.toFixed(2)}s)`,
+                                      `Ir para keyframe anterior de ${row.spec.label} (${nav.prevAnchor.relSeconds.toFixed(2)}s)`,
+                                    )
+                                  : tx(
+                                      `No previous keyframe on ${row.spec.label}`,
+                                      `Sem keyframe anterior em ${row.spec.label}`,
+                                    )
                               }
-                              aria-label={`Keyframe anterior de ${row.spec.label}`}
+                              aria-label={tx(
+                                `Previous ${row.spec.label} keyframe`,
+                                `Keyframe anterior de ${row.spec.label}`,
+                              )}
                               onClick={() => {
                                 if (!nav.prevAnchor) return;
                                 jumpToAnchorKeyframe(row.spec.id, nav.prevAnchor);
@@ -2619,12 +2711,24 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                               disabled={!hasVideoClip}
                               title={
                                 row.keyAtPlayhead
-                                  ? `Remover keyframe de ${row.spec.label} no playhead`
+                                  ? tx(
+                                      `Remove ${row.spec.label} keyframe at playhead`,
+                                      `Remover keyframe de ${row.spec.label} no playhead`,
+                                    )
                                   : row.isTimeVarying
-                                    ? `Adicionar keyframe de ${row.spec.label} no playhead`
-                                    : `Ativar animação e adicionar keyframe de ${row.spec.label} no playhead`
+                                    ? tx(
+                                        `Add ${row.spec.label} keyframe at playhead`,
+                                        `Adicionar keyframe de ${row.spec.label} no playhead`,
+                                      )
+                                    : tx(
+                                        `Enable animation and add ${row.spec.label} keyframe at playhead`,
+                                        `Ativar animação e adicionar keyframe de ${row.spec.label} no playhead`,
+                                      )
                               }
-                              aria-label={`Alternar keyframe de ${row.spec.label} no playhead`}
+                              aria-label={tx(
+                                `Toggle ${row.spec.label} keyframe at playhead`,
+                                `Alternar keyframe de ${row.spec.label} no playhead`,
+                              )}
                               onClick={() => {
                                 selectControlRow(row.spec.id);
                                 if (row.keyAtPlayhead && row.componentIndex !== null) {
@@ -2655,10 +2759,19 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                               disabled={!hasVideoClip || !nav.nextAnchor}
                               title={
                                 nav.nextAnchor
-                                  ? `Ir para próximo keyframe de ${row.spec.label} (${nav.nextAnchor.relSeconds.toFixed(2)}s)`
-                                  : `Sem próximo keyframe em ${row.spec.label}`
+                                  ? tx(
+                                      `Go to next ${row.spec.label} keyframe (${nav.nextAnchor.relSeconds.toFixed(2)}s)`,
+                                      `Ir para próximo keyframe de ${row.spec.label} (${nav.nextAnchor.relSeconds.toFixed(2)}s)`,
+                                    )
+                                  : tx(
+                                      `No next keyframe on ${row.spec.label}`,
+                                      `Sem próximo keyframe em ${row.spec.label}`,
+                                    )
                               }
-                              aria-label={`Próximo keyframe de ${row.spec.label}`}
+                              aria-label={tx(
+                                `Next ${row.spec.label} keyframe`,
+                                `Próximo keyframe de ${row.spec.label}`,
+                              )}
                               onClick={() => {
                                 if (!nav.nextAnchor) return;
                                 jumpToAnchorKeyframe(row.spec.id, nav.nextAnchor);
@@ -2675,10 +2788,16 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                             className="curves-row-reset-btn"
                             title={
                               row.isTimeVarying || row.anchors.length > 0
-                                ? `Resetar ${row.spec.label} para padrão e remover keyframes`
-                                : `Resetar ${row.spec.label} para padrão`
+                                ? tx(
+                                    `Reset ${row.spec.label} to default and clear keyframes`,
+                                    `Resetar ${row.spec.label} para padrão e remover keyframes`,
+                                  )
+                                : tx(
+                                    `Reset ${row.spec.label} to default`,
+                                    `Resetar ${row.spec.label} para padrão`,
+                                  )
                             }
-                            aria-label={`Resetar ${row.spec.label}`}
+                            aria-label={tx(`Reset ${row.spec.label}`, `Resetar ${row.spec.label}`)}
                             onClick={(e) => {
                               e.stopPropagation();
                               selectControlRow(row.spec.id);
@@ -2725,7 +2844,10 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                 <div
                   className="curves-inspector-splitter"
                   data-dragging={activeSplitter === 'inspector' ? 'true' : undefined}
-                  title="Arraste para redimensionar as colunas (duplo clique para restaurar)"
+                  title={tx(
+                    'Drag to resize columns (double-click to reset)',
+                    'Arraste para redimensionar as colunas (duplo clique para restaurar)',
+                  )}
                   onPointerDown={startInspectorSplitterDrag}
                   onDoubleClick={() =>
                     setLayoutPrefs((prev) => ({
@@ -2757,10 +2879,16 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                     <div
                       ref={timelineCanvasRef}
                       className="curves-timeline-canvas"
-                      style={{
-                        width: `${zoom * 100}%`,
-                        transform: `translateX(-${viewWindow.start * 100}%)`,
-                      }}
+                      style={
+                        zoom > 1.001
+                          ? {
+                              width: `${zoom * 100}%`,
+                              ...(viewWindow.start > 0.0001
+                                ? { transform: `translateX(-${viewWindow.start * 100}%)` }
+                                : {}),
+                            }
+                          : undefined
+                      }
                       {...blockHtml5DragProps}
                     >
                       {/* Continuous blue vertical playhead across ruler, tracks & backdrop */}
@@ -2775,7 +2903,10 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                       {/* Top Ruler */}
                       <div
                         className="curves-ruler"
-                        title="Clique ou arraste para mover o playhead no clipe"
+                        title={tx(
+                          'Click or drag to scrub clip playhead',
+                          'Clique ou arraste para mover o playhead no clipe',
+                        )}
                         onPointerDown={(e) => startPlayheadScrub(e)}
                         {...blockHtml5DragProps}
                       >
@@ -2807,7 +2938,10 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                                 trackLaneRefs.current[row.spec.id] = el;
                               }}
                               className={`curves-track-lane ${isRowActive ? 'active' : ''} ${isTargetRow ? 'is-target' : ''}`}
-                              title="Clique para mover o playhead ou arraste em caixa para selecionar múltiplos keyframes/propriedades"
+                              title={tx(
+                                'Click to move playhead or drag a box to select multiple keyframes/properties',
+                                'Clique para mover o playhead ou arraste em caixa para selecionar múltiplos keyframes/propriedades',
+                              )}
                               onPointerDown={(e) =>
                                 handleTimelineLaneOrBackdropPointerDown(e, row.spec.id)
                               }
@@ -2863,7 +2997,10 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                                     aria-label={`${row.spec.label} keyframe ${idx + 1}`}
                                     className={`curves-kf-diamond ${isSelectedAnchor ? 'selected' : ''} ${hasTouchingBaked ? 'baked' : ''} ${anchor.outOfTrim ? 'out-of-trim' : ''} ${isDragging ? 'dragging' : ''}`}
                                     style={{ left: `${ratio * 100}%` }}
-                                    title={`${row.spec.label} KF #${idx + 1} (${anchor.relSeconds.toFixed(2)}s)${anchor.outOfTrim ? ' · fora do corte' : ''} — clique para selecionar ou arraste`}
+                                    title={tx(
+                                      `${row.spec.label} KF #${idx + 1} (${anchor.relSeconds.toFixed(2)}s)${anchor.outOfTrim ? ' · out of trim' : ''} — click to select or drag`,
+                                      `${row.spec.label} KF #${idx + 1} (${anchor.relSeconds.toFixed(2)}s)${anchor.outOfTrim ? ' · fora do corte' : ''} — clique para selecionar ou arraste`,
+                                    )}
                                     onPointerDown={(e) => handleDiamondPointerDown(e, row, anchor)}
                                     {...blockHtml5DragProps}
                                   />
@@ -2899,7 +3036,10 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                   {!motionCollapsed && (
                     <div
                       className={`curves-panzoom-bar ${zoom > 1.01 ? 'is-zoomed' : ''}`}
-                      title={`Janela da timeline (${zoom.toFixed(1)}x) — arraste o centro para mover, as alças circulares para zoom ou clique duplo para 1x`}
+                      title={tx(
+                        `Timeline viewport (${zoom.toFixed(1)}x) — drag center to pan, edge handles to zoom, or double-click for 1x`,
+                        `Janela da timeline (${zoom.toFixed(1)}x) — arraste o centro para mover, as alças circulares para zoom ou clique duplo para 1x`,
+                      )}
                       onDoubleClick={() => setViewWindow({ start: 0, end: 1 })}
                       {...blockHtml5DragProps}
                     >
@@ -2915,8 +3055,14 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                             left: `${viewWindow.start * 100}%`,
                             width: `${(viewWindow.end - viewWindow.start) * 100}%`,
                           }}
-                          title="Arraste para deslocar a janela visível da timeline"
-                          aria-label="Mover janela visível da timeline"
+                          title={tx(
+                            'Drag to pan visible timeline window',
+                            'Arraste para deslocar a janela visível da timeline',
+                          )}
+                          aria-label={tx(
+                            'Move visible timeline window',
+                            'Mover janela visível da timeline',
+                          )}
                           onPointerDown={(e) => startPanZoomDrag(e, 'pan')}
                           {...blockHtml5DragProps}
                         />
@@ -2924,8 +3070,14 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                           type="button"
                           className="curves-panzoom-handle curves-panzoom-handle-left"
                           style={{ left: `${viewWindow.start * 100}%` }}
-                          title="Arraste para ajustar início e zoom da timeline"
-                          aria-label="Alça esquerda de zoom da timeline"
+                          title={tx(
+                            'Drag to adjust timeline start and zoom',
+                            'Arraste para ajustar início e zoom da timeline',
+                          )}
+                          aria-label={tx(
+                            'Left timeline zoom handle',
+                            'Alça esquerda de zoom da timeline',
+                          )}
                           onPointerDown={(e) => startPanZoomDrag(e, 'start')}
                           {...blockHtml5DragProps}
                         />
@@ -2933,8 +3085,14 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                           type="button"
                           className="curves-panzoom-handle curves-panzoom-handle-right"
                           style={{ left: `${viewWindow.end * 100}%` }}
-                          title="Arraste para ajustar fim e zoom da timeline"
-                          aria-label="Alça direita de zoom da timeline"
+                          title={tx(
+                            'Drag to adjust timeline end and zoom',
+                            'Arraste para ajustar fim e zoom da timeline',
+                          )}
+                          aria-label={tx(
+                            'Right timeline zoom handle',
+                            'Alça direita de zoom da timeline',
+                          )}
                           onPointerDown={(e) => startPanZoomDrag(e, 'end')}
                           {...blockHtml5DragProps}
                         />
@@ -2957,7 +3115,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
               <div className="curves-pane-header">
                 <div
                   className="curves-pane-drag-handle"
-                  title="Arraste para trocar a ordem dos painéis"
+                  title={tx('Drag to swap pane order', 'Arraste para trocar a ordem dos painéis')}
                   onPointerDown={(e) => startPaneReorderDrag(e, 'editor')}
                   {...blockHtml5DragProps}
                 >
@@ -2968,15 +3126,21 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                   {selectedTargetEntries.length > 0 && (
                     <span className="curves-pane-target-badge">
                       {selectedTargetEntries.length > 1
-                        ? `${selectedTargetEntries.length} alvos`
+                        ? tx(
+                            `${selectedTargetEntries.length} targets`,
+                            `${selectedTargetEntries.length} alvos`,
+                          )
                         : displayTargetRow.spec.label}
                     </span>
                   )}
                   <button
                     type="button"
                     className="icon-btn curves-pane-action-btn"
-                    title="Inverter posição dos painéis (Effect Controls ⇄ Curvas)"
-                    aria-label="Inverter posição dos painéis"
+                    title={tx(
+                      'Swap pane positions (Effect Controls ⇄ Curves)',
+                      'Inverter posição dos painéis (Effect Controls ⇄ Curvas)',
+                    )}
+                    aria-label={tx('Swap pane positions', 'Inverter posição dos painéis')}
                     onClick={handleSwapPanes}
                   >
                     <ArrowLeftRight size={11} />
@@ -2989,7 +3153,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
               <div className="curves-segment-meta">
                 <span className="curves-segment-label">{segmentBarLabel}</span>
                 {selectedTargetEntries.some((e) => e.row.segments.some((s) => s.isBaked)) && (
-                  <span className="curves-segment-baked-badge">Curva</span>
+                  <span className="curves-segment-baked-badge">{tx('Curve', 'Curva')}</span>
                 )}
               </div>
               <div className="curves-segment-actions">
@@ -2999,10 +3163,19 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                   disabled={!canEraseAppliedCurve}
                   title={
                     canEraseAppliedCurve
-                      ? `Apagar curva aplicada em ${eraseTargetRows.map((r) => r.spec.label).join(' + ')} (mantém os 2 keyframes originais)`
-                      : 'Nenhuma curva aplicada para apagar (mantendo os 2 keyframes originais)'
+                      ? tx(
+                          `Erase applied curve on ${eraseTargetRows.map((r) => r.spec.label).join(' + ')} (keeps original 2 keyframes)`,
+                          `Apagar curva aplicada em ${eraseTargetRows.map((r) => r.spec.label).join(' + ')} (mantém os 2 keyframes originais)`,
+                        )
+                      : tx(
+                          'No applied curve to erase (keeping original 2 keyframes)',
+                          'Nenhuma curva aplicada para apagar (mantendo os 2 keyframes originais)',
+                        )
                   }
-                  aria-label="Apagar curva aplicada e manter keyframes originais"
+                  aria-label={tx(
+                    'Erase applied curve and keep original keyframes',
+                    'Apagar curva aplicada e manter keyframes originais',
+                  )}
                   onClick={() => void handleEraseAppliedCurve()}
                 >
                   <Trash2 size={12} />
@@ -3010,8 +3183,8 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                 <button
                   type="button"
                   className="icon-btn curves-seg-icon-btn"
-                  title="Desfazer no Premiere (Ctrl/Cmd+Z)"
-                  aria-label="Desfazer"
+                  title={tx('Undo in Premiere (Ctrl/Cmd+Z)', 'Desfazer no Premiere (Ctrl/Cmd+Z)')}
+                  aria-label={tx('Undo', 'Desfazer')}
                   onClick={() => void undo()}
                 >
                   <Undo2 size={12} />
@@ -3019,8 +3192,8 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                 <button
                   type="button"
                   className="icon-btn curves-seg-icon-btn"
-                  title="Refazer no Premiere (Ctrl/Cmd+Shift+Z)"
-                  aria-label="Refazer"
+                  title={tx('Redo in Premiere (Ctrl/Cmd+Shift+Z)', 'Refazer no Premiere (Ctrl/Cmd+Shift+Z)')}
+                  aria-label={tx('Redo', 'Refazer')}
                   onClick={() => void redo()}
                 >
                   <Redo2 size={12} />
@@ -3028,8 +3201,8 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                 <button
                   type="button"
                   className="icon-btn curves-seg-icon-btn"
-                  title="Restaurar curva do editor para Ease padrão"
-                  aria-label="Resetar curva do editor"
+                  title={tx('Reset editor curve to default Ease', 'Restaurar curva do editor para Ease padrão')}
+                  aria-label={tx('Reset editor curve', 'Resetar curva do editor')}
                   onClick={() => setCurve(DEFAULT_EASE_CURVE)}
                 >
                   <RotateCcw size={12} />
@@ -3041,9 +3214,12 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
               <div
                 className="curves-target-pills"
                 role="group"
-                aria-label="Propriedades para aplicar ou apagar curva"
+                aria-label={tx(
+                  'Properties to apply or erase curve',
+                  'Propriedades para aplicar ou apagar curva',
+                )}
               >
-                <span className="curves-target-pills-label">Aplicar em:</span>
+                <span className="curves-target-pills-label">{tx('Apply to:', 'Aplicar em:')}</span>
                 {animatedControlIds.map((id) => {
                   const ctrlRow = controlRows.find((r) => r.spec.id === id);
                   if (!ctrlRow) return null;
@@ -3056,8 +3232,14 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                       aria-pressed={active}
                       title={
                         active
-                          ? `Remover ${ctrlRow.spec.label} da seleção simultânea`
-                          : `Incluir ${ctrlRow.spec.label} para aplicar/apagar simultaneamente`
+                          ? tx(
+                              `Remove ${ctrlRow.spec.label} from multi-target selection`,
+                              `Remover ${ctrlRow.spec.label} da seleção simultânea`,
+                            )
+                          : tx(
+                              `Include ${ctrlRow.spec.label} to apply/erase together`,
+                              `Incluir ${ctrlRow.spec.label} para aplicar/apagar simultaneamente`,
+                            )
                       }
                       onClick={() => handleToggleTargetControl(id)}
                     >
@@ -3071,12 +3253,15 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                   aria-pressed={allAnimatedSelected}
                   title={
                     allAnimatedSelected
-                      ? 'Voltar para apenas o controle ativo'
-                      : 'Selecionar todas as propriedades animadas simultaneamente'
+                      ? tx('Back to active control only', 'Voltar para apenas o controle ativo')
+                      : tx(
+                          'Select all animated properties together',
+                          'Selecionar todas as propriedades animadas simultaneamente',
+                        )
                   }
                   onClick={handleToggleAllTargetControls}
                 >
-                  Todas
+                  {tx('All', 'Todas')}
                 </button>
               </div>
             )}
@@ -3086,8 +3271,14 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
               <button
                 type="button"
                 className={`curves-coords-toggle-btn ${coordsOpen ? 'active' : ''}`}
-                title="Coordenadas numéricas e resolução de samples"
-                aria-label="Abrir coordenadas numéricas e samples"
+                title={tx(
+                  'Numeric coordinates & sample resolution',
+                  'Coordenadas numéricas e resolução de samples',
+                )}
+                aria-label={tx(
+                  'Open numeric coordinates and samples',
+                  'Abrir coordenadas numéricas e samples',
+                )}
                 onClick={() => setCoordsOpen((v) => !v)}
               >
                 <SlidersHorizontal size={11} />
@@ -3117,13 +3308,18 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                   <div className="curves-samples-section">
                     <div className="curves-samples-header">
                       <span className="prop-label">
-                        {samples === 0 ? 'Amostras: Frame a frame (Auto)' : `Amostras: ${samples}`}
+                        {samples === 0
+                          ? tx('Samples: Frame by frame (Auto)', 'Amostras: Frame a frame (Auto)')
+                          : tx(`Samples: ${samples}`, `Amostras: ${samples}`)}
                       </span>
                       <button
                         type="button"
                         className={`curves-samples-auto-btn ${samples === 0 ? 'active' : ''}`}
                         aria-pressed={samples === 0}
-                        title="Alternar entre frame a frame automático e amostragem manual"
+                        title={tx(
+                          'Toggle between automatic frame-by-frame and manual sampling',
+                          'Alternar entre frame a frame automático e amostragem manual',
+                        )}
                         onClick={() => setSamples((prev) => (prev === 0 ? 24 : 0))}
                       >
                         Auto
@@ -3135,7 +3331,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                         min={8}
                         max={120}
                         step={1}
-                        aria-label="Amostras manuais"
+                        aria-label={tx('Manual samples', 'Amostras manuais')}
                         value={samples > 0 ? samples : 24}
                         onChange={(e) => setSamples(Number(e.target.value))}
                         {...blockHtml5DragProps}
@@ -3275,8 +3471,8 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                 <button
                   type="button"
                   className={`curves-preset-card curves-preset-add-card ${addingPreset ? 'active' : ''}`}
-                  title="Salvar curva atual como preset customizado"
-                  aria-label="Salvar novo preset de curva"
+                  title={tx('Save current curve as custom preset', 'Salvar curva atual como preset customizado')}
+                  aria-label={tx('Save new curve preset', 'Salvar novo preset de curva')}
                   onClick={() => setAddingPreset((v) => !v)}
                 >
                   <Plus size={15} />
@@ -3290,7 +3486,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                     type="text"
                     className="prop-input curves-preset-inline-input"
                     value={newPresetName}
-                    placeholder="Nome..."
+                    placeholder={tx('Name...', 'Nome...')}
                     onChange={(e) => setNewPresetName(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === 'Escape') {
@@ -3305,7 +3501,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                     className="btn-primary curves-preset-save-btn"
                     disabled={!newPresetName.trim()}
                   >
-                    Salvar
+                    {tx('Save', 'Salvar')}
                   </button>
                   <button
                     type="button"
@@ -3315,7 +3511,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                       setNewPresetName('');
                     }}
                   >
-                    Cancelar
+                    {tx('Cancel', 'Cancelar')}
                   </button>
                 </form>
               )}
@@ -3330,14 +3526,20 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                 disabled={!canPreviewPremiere}
                 title={
                   previewingCurveSegment
-                    ? 'Parar pré-visualização e restaurar playhead'
+                    ? tx('Stop preview and restore playhead', 'Parar pré-visualização e restaurar playhead')
                     : canPreviewPremiere
-                      ? 'Fazer scrub contínuo deste segmento na timeline do Premiere'
-                      : 'Adicione 2+ keyframes separados para pré-visualizar na timeline'
+                      ? tx(
+                          'Continuously scrub this segment on the Premiere timeline',
+                          'Fazer scrub contínuo deste segmento na timeline do Premiere',
+                        )
+                      : tx(
+                          'Add 2+ separate keyframes to preview on the timeline',
+                          'Adicione 2+ keyframes separados para pré-visualizar na timeline',
+                        )
                 }
                 onClick={() => void handleTogglePreviewPremiere()}
               >
-                {previewingCurveSegment ? 'Parar' : 'Pré-visualizar'}
+                {previewingCurveSegment ? tx('Stop', 'Parar') : tx('Preview', 'Pré-visualizar')}
               </button>
 
               <button
@@ -3347,20 +3549,35 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                 title={
                   canApplyCurve
                     ? selectedTargetEntries.length > 1
-                      ? `Aplicar curva simultaneamente em ${selectedTargetEntries.map((e) => e.row.spec.label).join(' + ')}`
+                      ? tx(
+                          `Apply curve simultaneously to ${selectedTargetEntries.map((e) => e.row.spec.label).join(' + ')}`,
+                          `Aplicar curva simultaneamente em ${selectedTargetEntries.map((e) => e.row.spec.label).join(' + ')}`,
+                        )
                       : displayTargetSegment
-                        ? `Aplicar curva em ${displayTargetRow.spec.label} (keyframes ${displayTargetSegment.index + 1} → ${displayTargetSegment.index + 2})`
-                        : `Aplicar curva em ${displayTargetRow.spec.label}`
-                    : `Adicione pelo menos 2 keyframes em ${activeRow.spec.label} para aplicar a curva`
+                        ? tx(
+                            `Apply curve to ${displayTargetRow.spec.label} (keyframes ${displayTargetSegment.index + 1} → ${displayTargetSegment.index + 2})`,
+                            `Aplicar curva em ${displayTargetRow.spec.label} (keyframes ${displayTargetSegment.index + 1} → ${displayTargetSegment.index + 2})`,
+                          )
+                        : tx(
+                            `Apply curve to ${displayTargetRow.spec.label}`,
+                            `Aplicar curva em ${displayTargetRow.spec.label}`,
+                          )
+                    : tx(
+                        `Add at least 2 keyframes on ${activeRow.spec.label} to apply curve`,
+                        `Adicione pelo menos 2 keyframes em ${activeRow.spec.label} para aplicar a curva`,
+                      )
                 }
                 onClick={() => void handleApplyCurve()}
               >
                 <span>
                   {applying
-                    ? 'Aplicando...'
+                    ? tx('Applying...', 'Aplicando...')
                     : selectedTargetEntries.length > 1
-                      ? `Aplicar curva (${selectedTargetEntries.length})`
-                      : 'Aplicar curva'}
+                      ? tx(
+                          `Apply curve (${selectedTargetEntries.length})`,
+                          `Aplicar curva (${selectedTargetEntries.length})`,
+                        )
+                      : tx('Apply curve', 'Aplicar curva')}
                 </span>
               </button>
             </div>
@@ -3394,13 +3611,17 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
           )}
         </div>
         <div className="curves-header-right">
-          <span className="curves-timecode" title="Timecode atual na sequência">
+          <span
+            className="curves-timecode"
+            title={tx('Current sequence timecode', 'Timecode atual na sequência')}
+          >
             {headerTimecode}
           </span>
           <button
             type="button"
             className="icon-btn curves-refresh-btn"
-            title="Atualizar dados do clipe selecionado"
+            title={tx('Refresh selected clip data', 'Atualizar dados do clipe selecionado')}
+            aria-label={tx('Refresh selected clip data', 'Atualizar dados do clipe selecionado')}
             onClick={handleRefresh}
           >
             <RefreshCw size={11} />
@@ -3411,27 +3632,41 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
       {!clipNodeId ? (
         <div className="empty-state curves-empty-state">
           <Sparkles size={26} color="#6e6e78" />
-          <div className="curves-empty-title">Nenhum clipe selecionado na Timeline</div>
+          <div className="curves-empty-title">
+            {tx('No clip selected on Timeline', 'Nenhum clipe selecionado na Timeline')}
+          </div>
           <div className="curves-empty-sub">
-            Selecione um clipe de vídeo na sequência ativa para ajustar Position, Scale, Rotation,
-            Opacity e aplicar curvas de animação.
+            {tx(
+              'Select a video clip in the active sequence to adjust Position, Scale, Rotation, Opacity, and apply easing curves.',
+              'Selecione um clipe de vídeo na sequência ativa para ajustar Position, Scale, Rotation, Opacity e aplicar curvas de animação.',
+            )}
           </div>
           <button type="button" className="btn-secondary" onClick={handleRefresh}>
             <RefreshCw size={11} />
-            <span>Atualizar</span>
+            <span>{tx('Refresh', 'Atualizar')}</span>
           </button>
         </div>
       ) : isAudioClip ? (
         <div className="empty-state curves-empty-state">
           <Sparkles size={26} color="#6e6e78" />
-          <div className="curves-empty-title">Clipe de áudio selecionado</div>
+          <div className="curves-empty-title">
+            {tx('Audio clip selected', 'Clipe de áudio selecionado')}
+          </div>
           <div className="curves-empty-sub">
-            O editor de curvas de movimento atua sobre o efeito <strong>Transform</strong> em clipes
-            de vídeo. Selecione um clipe de vídeo na timeline.
+            {tx(
+              <>
+                The motion curve editor operates on the <strong>Transform</strong> effect on video
+                clips. Select a video clip on the timeline.
+              </> as unknown as string,
+              <>
+                O editor de curvas de movimento atua sobre o efeito <strong>Transform</strong> em
+                clipes de vídeo. Selecione um clipe de vídeo na timeline.
+              </> as unknown as string,
+            )}
           </div>
           <button type="button" className="btn-secondary" onClick={handleRefresh}>
             <RefreshCw size={11} />
-            <span>Atualizar</span>
+            <span>{tx('Refresh', 'Atualizar')}</span>
           </button>
         </div>
       ) : (
@@ -3441,7 +3676,10 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
             key="divider"
             className="curves-pane-divider"
             data-dragging={activeSplitter === 'main' ? 'true' : undefined}
-            title="Arraste para redimensionar os painéis (duplo clique para restaurar)"
+            title={tx(
+              'Drag to resize panes (double-click to reset)',
+              'Arraste para redimensionar os painéis (duplo clique para restaurar)',
+            )}
             onPointerDown={startMainSplitterDrag}
             onDoubleClick={() =>
               setLayoutPrefs((prev) => ({

@@ -11,9 +11,15 @@ import type {
   TrayProfile,
 } from '../shared/types';
 import { deduplicateLinkedTrayClips } from '../shared/traysLayout';
-import { isPlainObject, isSafeRecordKey, readJsonSafe, writeAtomicJson } from './atomicFs';
+import { backupCorruptFile, isPlainObject, isSafeRecordKey, readJsonSafe, sleepSyncMs, writeAtomicJson } from './atomicFs';
 import { getDefaultDataDir } from './configStore';
 import { getNodeModule } from './fsBridge';
+import {
+  internalizeTrayItemAssets,
+  internalizeTrayProfileAssets,
+  pruneUnreferencedTrayVaultAssets,
+  resolveTrayAssetsDir,
+} from './trayAssetVault';
 
 export type TrayScope = 'general' | 'project';
 
@@ -119,6 +125,20 @@ function sanitizeTicksString(value: unknown, fallback = '0'): string {
     return rounded < 0 ? fallback : BigInt(rounded).toString();
   }
   return fallback;
+}
+
+function parseSignedTicksBigInt(value: unknown): bigint | null {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^-?\d+$/.test(trimmed)) {
+      return BigInt(trimmed);
+    }
+    return null;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return BigInt(Math.round(value));
+  }
+  return null;
 }
 
 function sanitizeNonNegInt(value: unknown, fallback = 0): number {
@@ -533,18 +553,10 @@ export function sanitizeTrayItem(raw: unknown): TrayItem | null {
 
   let transitionCutOffsetTicks: string | undefined;
   if (raw.transitionCutOffsetTicks !== undefined && raw.transitionCutOffsetTicks !== null) {
-    const sanitizedCut = sanitizeTicksString(raw.transitionCutOffsetTicks, '');
-    if (sanitizedCut !== '') {
+    const parsedCut = parseSignedTicksBigInt(raw.transitionCutOffsetTicks);
+    if (parsedCut !== null) {
       const maxCut = BigInt(totalDurationTicks);
-      const parsedCut = BigInt(sanitizedCut);
       transitionCutOffsetTicks = (parsedCut > maxCut ? maxCut : parsedCut).toString();
-    } else if (
-      (typeof raw.transitionCutOffsetTicks === 'string' &&
-        /^-?\d+$/.test(raw.transitionCutOffsetTicks.trim())) ||
-      (typeof raw.transitionCutOffsetTicks === 'number' &&
-        Number.isFinite(raw.transitionCutOffsetTicks))
-    ) {
-      transitionCutOffsetTicks = '0';
     }
   }
 
@@ -676,7 +688,12 @@ export class TrayStore {
       for (const entry of entries) {
         const stem = entry.name.slice(0, -5);
         if (!isSafeProfileId(stem)) continue;
-        const raw = readJsonSafe(path.join(trayDir, entry.name));
+        const fullEntryPath = path.join(trayDir, entry.name);
+        const raw = readJsonSafe(fullEntryPath);
+        if (raw === undefined) {
+          backupCorruptFile(fullEntryPath);
+          continue;
+        }
         const profile = sanitizeTrayProfile(raw);
         if (!profile || profile.id.toLowerCase() !== stem.toLowerCase()) continue;
         const lowerId = profile.id.toLowerCase();
@@ -692,6 +709,7 @@ export class TrayStore {
       return [cloneTrayProfile(seeded)];
     }
 
+    const assetsDir = resolveTrayAssetsDir(trayDir);
     const defaultId =
       scope === 'general' ? DEFAULT_GENERAL_PROFILE_ID : DEFAULT_PROJECT_PROFILE_ID;
     profiles.sort((a, b) => {
@@ -700,7 +718,26 @@ export class TrayStore {
       return a.id.localeCompare(b.id);
     });
 
-    return profiles.map(cloneTrayProfile);
+    const migratedProfiles = profiles.map((p) => {
+      const migrated = internalizeTrayProfileAssets(p, assetsDir);
+      if (migrated.changed) {
+        try {
+          this.writeProfile(trayDir, migrated.profile);
+        } catch {
+          // Non-fatal: still return migrated profile paths in memory
+        }
+      }
+      return migrated.profile;
+    });
+
+    return migratedProfiles.map(cloneTrayProfile);
+  }
+
+  private findProfileById(profiles: TrayProfile[], profileId: string): TrayProfile | undefined {
+    const exact = profiles.find((p) => p.id === profileId);
+    if (exact) return exact;
+    const lower = profileId.toLowerCase();
+    return profiles.find((p) => p.id.toLowerCase() === lower);
   }
 
   /** Loads the requested profile (or first available profile), throwing if project scope is unsaved. */
@@ -712,7 +749,7 @@ export class TrayStore {
   ): TrayProfile {
     this.resolveWritableDir(scope, projectPath, projectName);
     const profiles = this.listProfiles(scope, projectPath, projectName);
-    const match = profileId ? profiles.find((p) => p.id === profileId) : undefined;
+    const match = profileId ? this.findProfileById(profiles, profileId) : undefined;
     return cloneTrayProfile(match ?? profiles[0]);
   }
 
@@ -732,7 +769,7 @@ export class TrayStore {
 
     const profiles = this.listProfiles(scope, projectPath, projectName);
     const source = opts?.copyFromProfileId
-      ? profiles.find((p) => p.id === opts.copyFromProfileId)
+      ? this.findProfileById(profiles, opts.copyFromProfileId)
       : undefined;
 
     const host: AlbertHostKind =
@@ -758,22 +795,31 @@ export class TrayStore {
     profileId: string,
   ): TrayProfile[] {
     const trayDir = this.resolveWritableDir(scope, projectPath, projectName);
-    const targetPath = this.resolveProfilePath(trayDir, profileId);
+    this.resolveProfilePath(trayDir, profileId);
     const profiles = this.listProfiles(scope, projectPath, projectName);
+    const matched = this.findProfileById(profiles, profileId);
 
-    if (!profiles.some((p) => p.id === profileId)) {
+    if (!matched) {
       throw new Error(`Perfil de Trays não encontrado: ${profileId}`);
     }
     if (profiles.length <= 1) {
       throw new Error('Não é possível excluir o último perfil de Trays.');
     }
 
+    const targetPath = this.resolveProfilePath(trayDir, matched.id);
     const fs = getNodeModule('fs');
     if (fs.existsSync(targetPath)) {
       fs.unlinkSync(targetPath);
     }
 
-    return profiles.filter((p) => p.id !== profileId).map(cloneTrayProfile);
+    const remainingProfiles = profiles.filter((p) => p.id !== matched.id);
+    try {
+      pruneUnreferencedTrayVaultAssets(remainingProfiles, resolveTrayAssetsDir(trayDir));
+    } catch {
+      // Non-fatal cleanup
+    }
+
+    return remainingProfiles.map(cloneTrayProfile);
   }
 
   private requireMutableProfile(
@@ -785,7 +831,7 @@ export class TrayStore {
     const trayDir = this.resolveWritableDir(scope, projectPath, projectName);
     this.resolveProfilePath(trayDir, profileId);
     const profiles = this.listProfiles(scope, projectPath, projectName);
-    const profile = profiles.find((p) => p.id === profileId);
+    const profile = this.findProfileById(profiles, profileId);
     if (!profile) {
       throw new Error(`Perfil de Trays não encontrado: ${profileId}`);
     }
@@ -812,12 +858,14 @@ export class TrayStore {
     if (!sanitized) {
       throw new Error('Item de Tray inválido.');
     }
+    const internalized = internalizeTrayItemAssets(sanitized, resolveTrayAssetsDir(trayDir));
+    const readyItem = sanitizeTrayItem(internalized.item) ?? internalized.item;
 
-    const idx = profile.items.findIndex((it) => it.id === sanitized.id);
+    const idx = profile.items.findIndex((it) => it.id === readyItem.id);
     if (idx >= 0) {
-      profile.items[idx] = sanitized;
+      profile.items[idx] = readyItem;
     } else {
-      profile.items.push(sanitized);
+      profile.items.push(readyItem);
     }
     profile.updatedAt = now;
 
@@ -844,6 +892,12 @@ export class TrayStore {
     profile.updatedAt = new Date().toISOString();
 
     this.writeProfile(trayDir, profile);
+    try {
+      const allProfiles = this.listProfiles(scope, projectPath, projectName);
+      pruneUnreferencedTrayVaultAssets(allProfiles, resolveTrayAssetsDir(trayDir));
+    } catch {
+      // Non-fatal cleanup
+    }
     return cloneTrayProfile(profile);
   }
 
@@ -899,7 +953,8 @@ export class TrayStore {
     profileId?: string,
   ): TrayItem[] {
     const profiles = this.listProfiles(scope, projectPath, projectName);
-    const targetProfiles = profileId ? profiles.filter((p) => p.id === profileId) : profiles;
+    const targetProfile = profileId ? this.findProfileById(profiles, profileId) : undefined;
+    const targetProfiles = profileId ? (targetProfile ? [targetProfile] : []) : profiles;
 
     const cleanFolder = sanitizeFolderPath(folder).toLowerCase();
     const q = (query ?? '').trim().toLowerCase();
@@ -964,7 +1019,7 @@ export class TrayStore {
 
     let parsed: unknown;
     try {
-      parsed = JSON.parse(rawJson) as unknown;
+      parsed = JSON.parse(rawJson.replace(/^\uFEFF/, '')) as unknown;
     } catch {
       throw new Error('JSON do perfil de Trays malformado.');
     }
@@ -973,16 +1028,42 @@ export class TrayStore {
       throw new Error('JSON do perfil de Trays contém chaves inseguras.');
     }
 
-    if (
-      !isPlainObject(parsed) ||
-      parsed.kind !== EXPORT_SCHEMA_KIND ||
-      parsed.version !== EXPORT_SCHEMA_VERSION ||
-      !isPlainObject(parsed.profile)
-    ) {
+    if (!isPlainObject(parsed)) {
       throw new Error('Esquema do perfil de Trays inválido.');
     }
 
-    const rawProfile = parsed.profile;
+    let rawProfile: Record<string, unknown>;
+    if (
+      parsed.kind === EXPORT_SCHEMA_KIND &&
+      parsed.version === EXPORT_SCHEMA_VERSION &&
+      isPlainObject(parsed.profile)
+    ) {
+      rawProfile = parsed.profile;
+    } else if (parsed.kind === undefined && parsed.version === undefined && Array.isArray(parsed.items)) {
+      rawProfile = parsed;
+    } else if (
+      parsed.kind === undefined &&
+      parsed.version === undefined &&
+      Array.isArray(parsed.profiles) &&
+      parsed.profiles.length > 0 &&
+      isPlainObject(parsed.profiles[0])
+    ) {
+      rawProfile = parsed.profiles[0];
+    } else if (
+      parsed.kind === undefined &&
+      parsed.version === undefined &&
+      Array.isArray(parsed.clips) &&
+      typeof parsed.name === 'string'
+    ) {
+      rawProfile = {
+        name: sanitizeRequiredString(opts?.name) ?? parsed.name,
+        host: sanitizeHost(parsed.host) ?? 'PPRO',
+        items: [parsed],
+      };
+    } else {
+      throw new Error('Esquema do perfil de Trays inválido.');
+    }
+
     if (rawProfile.id !== undefined && !isSafeProfileId(rawProfile.id)) {
       throw new Error('Identificador do perfil de Trays inválido.');
     }
@@ -1015,29 +1096,66 @@ export class TrayStore {
     if (!preValidated) {
       throw new Error('Perfil de Trays importado inválido.');
     }
+    if (rawProfile.items.length > 0 && preValidated.items.length === 0) {
+      throw new Error('Nenhum item válido encontrado no perfil de Trays importado.');
+    }
 
     const profiles = this.listProfiles(scope, projectPath, projectName);
     const assignedId =
       explicitTargetId ??
       makeUniqueId(slugifyId(assignedName), profiles.map((p) => p.id), true);
 
-    const finalized: TrayProfile = {
+    const finalizedRaw: TrayProfile = {
       ...preValidated,
       id: assignedId,
     };
+    const finalized = internalizeTrayProfileAssets(finalizedRaw, resolveTrayAssetsDir(trayDir)).profile;
 
-    if (explicitTargetId) {
-      const caseMatch = profiles.find((p) => p.id.toLowerCase() === explicitTargetId.toLowerCase());
-      if (caseMatch && caseMatch.id !== explicitTargetId) {
-        const fs = getNodeModule('fs');
-        const oldPath = this.resolveProfilePath(trayDir, caseMatch.id);
-        if (fs.existsSync(oldPath)) {
-          fs.unlinkSync(oldPath);
+    const caseMatch = explicitTargetId
+      ? profiles.find((p) => p.id.toLowerCase() === explicitTargetId.toLowerCase() && p.id !== explicitTargetId)
+      : undefined;
+
+    this.writeProfile(trayDir, finalized);
+
+    // After atomic write succeeds, normalize case-insensitive collisions on POSIX vs Windows NTFS
+    if (caseMatch) {
+      const fs = getNodeModule('fs');
+      const path = getNodeModule('path');
+      const expectedFileName = `${finalized.id}.json`;
+      const oldFileName = `${caseMatch.id}.json`;
+      const entries = fs.readdirSync(trayDir);
+      const hasNewExact = entries.includes(expectedFileName);
+      const hasOldExact = entries.includes(oldFileName);
+      if (hasNewExact && hasOldExact) {
+        fs.unlinkSync(path.join(trayDir, oldFileName));
+      } else if (!hasNewExact && hasOldExact) {
+        const oldFullPath = path.join(trayDir, oldFileName);
+        const newFullPath = path.join(trayDir, expectedFileName);
+        let lastRenameErr: unknown;
+        let renamed = false;
+        for (let attempt = 0; attempt < 5; attempt += 1) {
+          try {
+            fs.renameSync(oldFullPath, newFullPath);
+            renamed = true;
+            break;
+          } catch (err) {
+            lastRenameErr = err;
+            const code = (err as { code?: string } | null)?.code;
+            if (
+              attempt === 4 ||
+              (code !== 'EBUSY' && code !== 'EPERM' && code !== 'EACCES' && code !== 'EEXIST')
+            ) {
+              break;
+            }
+            sleepSyncMs(25 * (attempt + 1));
+          }
+        }
+        if (!renamed) {
+          throw lastRenameErr;
         }
       }
     }
 
-    this.writeProfile(trayDir, finalized);
     return cloneTrayProfile(finalized);
   }
 }

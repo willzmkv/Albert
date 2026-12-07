@@ -1,6 +1,6 @@
 import { resolveActiveQeSequence } from './hostUtils';
 import { revertBricksDropAndLocateAnchor } from './importer';
-import { jsonParse } from './jsonPolyfill';
+import { jsonParse, jsonStringify } from './jsonPolyfill';
 
 declare var $: any;
 declare var app: any;
@@ -114,7 +114,13 @@ function isCapsuleDisplayName(displayName: string): boolean {
   return (
     n === 'graphic parameters' ||
     n === 'par\u00e2metros gr\u00e1ficos' ||
-    n === 'parametros graficos'
+    n === 'parametros graficos' ||
+    n === 'par\u00e2metros de gr\u00e1fico' ||
+    n === 'parametros de grafico' ||
+    n === 'par\u00e1metros gr\u00e1ficos' ||
+    n === 'param\u00e8tres graphiques' ||
+    n === 'parametri grafica' ||
+    n === 'grafikparameter'
   );
 }
 
@@ -825,6 +831,116 @@ function evaluatePropValueAtTicks(
   return fallbackValue;
 }
 
+function toNumericVecEs3(val: unknown, kind: string): number[] | null {
+  if (kind !== 'number' && kind !== 'point2d') return null;
+  if (typeof val === 'number' && isFinite(val)) return [val];
+  if (isArrayLike(val)) {
+    var out: number[] = [];
+    for (var i = 0; i < (val as any[]).length; i++) {
+      var n = Number((val as any[])[i]);
+      if (!isFinite(n)) return null;
+      out.push(n);
+    }
+    return out.length > 0 ? out : null;
+  }
+  return null;
+}
+
+function numericVecsCloseEs3(a: number[], b: number[], tol: number): boolean {
+  if (!a || !b || a.length === 0 || a.length !== b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (Math.abs(a[i] - b[i]) > tol) return false;
+  }
+  return true;
+}
+
+function lerpNumericVecEs3(a: number[], b: number[], frac: number): number[] {
+  var out: number[] = [];
+  for (var i = 0; i < a.length; i++) {
+    out.push(a[i] + (b[i] - a[i]) * frac);
+  }
+  return out;
+}
+
+function inferMissingInterpFromSamplesEs3(
+  prop: any,
+  kind: string,
+  kfsOut: Array<Record<string, unknown>>,
+): void {
+  if (!prop || typeof prop.getValueAtTime !== 'function' || typeof Time === 'undefined') return;
+  if ((kind !== 'number' && kind !== 'point2d') || kfsOut.length < 2) return;
+
+  var tolMatch = kind === 'point2d' ? 1e-5 : 1e-4;
+  var tolLinear = kind === 'point2d' ? 5e-5 : 1e-3;
+  var fracs = [0.25, 0.5, 0.85];
+  var holdSegments = 0;
+  var otherSegments = 0;
+
+  // Premiere ExtendScript lacks getInterpolationTypeAtKey on PPRO 27+, and UXP PointKeyframe
+  // hides temporal interpolation on Position; sampling getValueAtTime cleanly detects Hold segments.
+  for (var i = 0; i < kfsOut.length - 1; i++) {
+    var cur = kfsOut[i];
+    var nxt = kfsOut[i + 1];
+    var t0 = Number(cur.ticks);
+    var t1 = Number(nxt.ticks);
+    if (!isFinite(t0) || !isFinite(t1) || t1 - t0 <= 1000) continue;
+
+    var v0 = toNumericVecEs3(cur.value, kind);
+    var v1 = toNumericVecEs3(nxt.value, kind);
+    if (!v0 || !v1 || numericVecsCloseEs3(v0, v1, tolMatch)) continue;
+
+    var allMatchStart = true;
+    var allMatchLinear = true;
+    var sampleOkCount = 0;
+    for (var fi = 0; fi < fracs.length; fi++) {
+      var f = fracs[fi];
+      try {
+        var sTime = new Time();
+        sTime.ticks = String(Math.round(t0 + (t1 - t0) * f));
+        var sVec = toNumericVecEs3(prop.getValueAtTime(sTime), kind);
+        if (!sVec) {
+          allMatchStart = false;
+          allMatchLinear = false;
+          break;
+        }
+        sampleOkCount += 1;
+        if (!numericVecsCloseEs3(sVec, v0, tolMatch)) {
+          allMatchStart = false;
+        }
+        if (!numericVecsCloseEs3(sVec, lerpNumericVecEs3(v0, v1, f), tolLinear)) {
+          allMatchLinear = false;
+        }
+      } catch (eSample) {
+        allMatchStart = false;
+        allMatchLinear = false;
+        break;
+      }
+    }
+
+    if (sampleOkCount === fracs.length) {
+      if (allMatchStart) {
+        cur.interp = 4;
+        holdSegments += 1;
+      } else if (allMatchLinear) {
+        cur.interp = 0;
+        otherSegments += 1;
+      } else {
+        cur.interp = 5;
+        otherSegments += 1;
+      }
+    }
+  }
+
+  if (holdSegments > 0 && otherSegments === 0) {
+    for (var j = 0; j < kfsOut.length; j++) {
+      var kj = kfsOut[j];
+      if (Number(kj.interp || 0) === 0) {
+        kj.interp = 4;
+      }
+    }
+  }
+}
+
 function readPropKeyframesSafe(
   prop: any,
   kind: string,
@@ -842,6 +958,7 @@ function readPropKeyframesSafe(
         ? keyOutTicks
         : keyBaseTicks + keySpan;
     var presetSpanSec = keySpan > 0 ? keySpan / EFFECT_TICKS_PER_SEC : 0;
+    var hasNativeInterp = false;
     for (var k = 0; k < keys.length; k++) {
       var kt = keys[k];
       var kTicks = Number(kt.ticks);
@@ -871,7 +988,10 @@ function readPropKeyframesSafe(
       try {
         if (prop.getInterpolationTypeAtKey) {
           var rawInterp = Number(prop.getInterpolationTypeAtKey(kt));
-          if (isFinite(rawInterp)) interp = rawInterp;
+          if (isFinite(rawInterp)) {
+            interp = rawInterp;
+            hasNativeInterp = true;
+          }
         }
       } catch (e) {}
       kfsOut.push({
@@ -887,6 +1007,9 @@ function readPropKeyframesSafe(
     kfsOut.sort(function (a, b) {
       return Number(a.ticks) - Number(b.ticks);
     });
+    if (!hasNativeInterp) {
+      inferMissingInterpFromSamplesEs3(prop, kind, kfsOut);
+    }
   } catch (e) {}
   return kfsOut;
 }
@@ -2162,13 +2285,13 @@ export function applyInstalledEffectAction(opts: {
     if (isTrans) {
       var detail = res.skippedEffects.length > 0 ? ' [' + res.skippedEffects.join(', ') + ']' : '';
       throw new Error(
-        'Não foi possível aplicar a transição "' +
+        'N\u00e3o foi poss\u00edvel aplicar a transi\u00e7\u00e3o "' +
           opts.effectName +
-          '". Verifique se o clipe tem sobra/espaço suficiente na borda selecionada.' +
+          '". Verifique se o clipe tem sobra/espa\u00e7o suficiente na borda selecionada.' +
           detail,
       );
     }
-    throw new Error('Não foi possível aplicar "' + opts.effectName + '" nos clipes selecionados.');
+    throw new Error('N\u00e3o foi poss\u00edvel aplicar "' + opts.effectName + '" nos clipes selecionados.');
   }
 
   return { appliedCount: res.appliedOperations };
@@ -2203,7 +2326,7 @@ export function applyMultipleInstalledEffectsAction(opts: {
   var res = applyCatalogListToMatches(seq, qeSeq, clips, items, opts.transitionEdge);
   if (res.appliedEffects === 0 && res.skippedEffects.length > 0) {
     throw new Error(
-      'Nenhum efeito pôde ser aplicado nos clipes selecionados (' + res.skippedEffects.join(', ') + ').',
+      'Nenhum efeito p\u00f4de ser aplicado nos clipes selecionados (' + res.skippedEffects.join(', ') + ').',
     );
   }
 
@@ -2345,22 +2468,22 @@ export function setClipEffectParamAction(opts: {
   toggleKeyframeAtPlayhead?: boolean;
 }): { ok: boolean } {
   var seq = app.project ? app.project.activeSequence : null;
-  if (!seq) throw new Error('Nenhuma sequência ativa.');
+  if (!seq) throw new Error('Nenhuma sequ\u00eancia ativa.');
   var match = findDomClipWithTrack(seq, opts.clipNodeId);
   if (!match || !match.clip || !match.clip.components) {
-    throw new Error('Clipe não encontrado.');
+    throw new Error('Clipe n\u00e3o encontrado.');
   }
   var comp = match.clip.components[opts.componentIndex];
-  if (!comp || !comp.properties) throw new Error('Componente inválido.');
+  if (!comp || !comp.properties) throw new Error('Componente inv\u00e1lido.');
   var prop = comp.properties[opts.paramIndex];
-  if (!prop) throw new Error('Parâmetro inválido.');
+  if (!prop) throw new Error('Par\u00e2metro inv\u00e1lido.');
 
   if (opts.toggleKeyframeAtPlayhead) {
     if (typeof prop.areKeyframesSupported === 'function' && !prop.areKeyframesSupported()) {
-      throw new Error('Este parâmetro não suporta keyframes.');
+      throw new Error('Este par\u00e2metro n\u00e3o suporta keyframes.');
     }
     if (!prop.setTimeVarying) {
-      throw new Error('Parâmetro não expõe controle de keyframes no Premiere.');
+      throw new Error('Par\u00e2metro n\u00e3o exp\u00f5e controle de keyframes no Premiere.');
     }
     var playKey = resolveClipKeyTimeForPlayhead(seq, match.clip);
     var alreadyTV = prop.isTimeVarying ? Boolean(prop.isTimeVarying()) : false;
@@ -2386,10 +2509,10 @@ export function setClipEffectParamAction(opts: {
 
   if (typeof opts.setTimeVarying === 'boolean') {
     if (opts.setTimeVarying && typeof prop.areKeyframesSupported === 'function' && !prop.areKeyframesSupported()) {
-      throw new Error('Este parâmetro não suporta keyframes.');
+      throw new Error('Este par\u00e2metro n\u00e3o suporta keyframes.');
     }
     if (!prop.setTimeVarying) {
-      throw new Error('Parâmetro não expõe controle de keyframes no Premiere.');
+      throw new Error('Par\u00e2metro n\u00e3o exp\u00f5e controle de keyframes no Premiere.');
     }
 
     var firstKey = resolveClipKeyTimeForPlayhead(seq, match.clip);
@@ -2481,10 +2604,10 @@ export function setClipPlayheadRatioAction(opts: {
   ratio: number;
 }): { ok: boolean; playheadRatio: number; clipNodeId: string | null } {
   var seq = app.project ? app.project.activeSequence : null;
-  if (!seq) throw new Error('Nenhuma sequência ativa.');
+  if (!seq) throw new Error('Nenhuma sequ\u00eancia ativa.');
   var match = findDomClipWithTrack(seq, opts ? opts.clipNodeId : undefined);
   if (!match || !match.clip) {
-    throw new Error('Clipe não encontrado.');
+    throw new Error('Clipe n\u00e3o encontrado.');
   }
   var clip = match.clip;
   var clipFrame = resolveClipTimeFrame(seq, clip);
@@ -2496,7 +2619,7 @@ export function setClipPlayheadRatioAction(opts: {
   if (targetTicks < 0) targetTicks = 0;
 
   if (typeof seq.setPlayerPosition !== 'function') {
-    throw new Error('Sequência não suporta setPlayerPosition.');
+    throw new Error('Sequ\u00eancia n\u00e3o suporta setPlayerPosition.');
   }
   seq.setPlayerPosition(String(Math.round(targetTicks)));
 
@@ -2526,41 +2649,47 @@ export function moveClipEffectKeyframeAction(opts: {
   oldTicks: string;
   newOffsetRatio: number;
   newValue?: unknown;
+  interp?: number;
 }): { ok: boolean; ticks: string; offsetRatio: number } {
   var seq = app.project ? app.project.activeSequence : null;
-  if (!seq) throw new Error('Nenhuma sequência ativa.');
+  if (!seq) throw new Error('Nenhuma sequ\u00eancia ativa.');
   var match = findDomClipWithTrack(seq, opts.clipNodeId);
   if (!match || !match.clip || !match.clip.components) {
-    throw new Error('Clipe não encontrado.');
+    throw new Error('Clipe n\u00e3o encontrado.');
   }
   var comp = match.clip.components[opts.componentIndex];
-  if (!comp || !comp.properties) throw new Error('Componente inválido.');
+  if (!comp || !comp.properties) throw new Error('Componente inv\u00e1lido.');
   var prop = comp.properties[opts.paramIndex];
-  if (!prop) throw new Error('Parâmetro inválido.');
+  if (!prop) throw new Error('Par\u00e2metro inv\u00e1lido.');
   if (typeof prop.removeKey !== 'function' || typeof prop.addKey !== 'function') {
-    throw new Error('Parâmetro não suporta movimentação de keyframes.');
+    throw new Error('Par\u00e2metro n\u00e3o suporta movimenta\u00e7\u00e3o de keyframes.');
   }
 
   var clipFrame = resolveClipTimeFrame(seq, match.clip);
   var oldTicksStr = trimSpaces(String(opts.oldTicks == null ? '' : opts.oldTicks));
   var oldTicksNum = Number(oldTicksStr);
   if (!oldTicksStr || !isFinite(oldTicksNum)) {
-    throw new Error('Timestamp do keyframe original inválido.');
+    throw new Error('Timestamp do keyframe original inv\u00e1lido.');
   }
   var halfFrameTicks = clipFrame.ticksPerFrame * 0.55;
   var oldKey = findExistingKeyNearTicks(prop, oldTicksNum, halfFrameTicks, oldTicksStr);
   if (!oldKey) {
-    throw new Error('Keyframe original não encontrado.');
+    throw new Error('Keyframe original n\u00e3o encontrado.');
   }
   var oldKeyTicks = oldKey.ticks != null ? Number(oldKey.ticks) : oldTicksNum;
 
   var oldInterp = 0;
-  try {
-    if (typeof prop.getInterpolationTypeAtKey === 'function') {
-      var rawInterp = Number(prop.getInterpolationTypeAtKey(oldKey));
-      if (isFinite(rawInterp)) oldInterp = rawInterp;
-    }
-  } catch (eInterp) {}
+  if (typeof opts.interp === 'number' && isFinite(opts.interp)) {
+    oldInterp = Math.round(opts.interp);
+  } else {
+    try {
+      if (typeof prop.getInterpolationTypeAtKey === 'function') {
+        var rawInterp = Number(prop.getInterpolationTypeAtKey(oldKey));
+        if (isFinite(rawInterp)) oldInterp = rawInterp;
+      }
+    } catch (eInterp) {}
+  }
+  if (oldInterp < 0 || oldInterp > 5) oldInterp = 0;
 
   var curSnap = readCurrentPropScalarAndColor(prop, opts.kind);
   var keyVal: unknown = curSnap.val;
@@ -2678,7 +2807,7 @@ export function moveClipEffectKeyframeAction(opts: {
     }
 
     if (!foundFree) {
-      throw new Error('Já existe outro keyframe nesta posição.');
+      throw new Error('J\u00e1 existe outro keyframe nesta posi\u00e7\u00e3o.');
     }
   }
 
@@ -2689,7 +2818,8 @@ export function moveClipEffectKeyframeAction(opts: {
 
   if (typeof prop.setInterpolationTypeAtKey === 'function') {
     try {
-      prop.setInterpolationTypeAtKey(newTimeObj, oldInterp, true);
+      var newKeyHandle = findExistingKeyNearTicks(prop, resolvedTicks, 100, resolvedTicksStr) || newTimeObj;
+      prop.setInterpolationTypeAtKey(newKeyHandle, oldInterp, true);
     } catch (eSetInterp) {}
   }
 
@@ -3073,15 +3203,15 @@ export function removeClipEffectAction(opts: {
   ensureQeReady();
   var seq = app.project ? app.project.activeSequence : null;
   var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
-  if (!seq) throw new Error('Nenhuma sequência ativa.');
+  if (!seq) throw new Error('Nenhuma sequ\u00eancia ativa.');
 
   var match = findDomClipWithTrack(seq, opts.clipNodeId);
   if (!match || !match.clip || !match.clip.components) {
-    throw new Error('Clipe não encontrado.');
+    throw new Error('Clipe n\u00e3o encontrado.');
   }
 
   var comp = match.clip.components[opts.componentIndex];
-  if (!comp) throw new Error('Componente não encontrado no clipe.');
+  if (!comp) throw new Error('Componente n\u00e3o encontrado no clipe.');
   var compMatch = String(comp.matchName || '');
   var compDisp = String(comp.displayName || compMatch || 'Effect');
   if (
@@ -3133,7 +3263,7 @@ export function removeClipEffectAction(opts: {
   }
 
   if (!removed) {
-    throw new Error('Premiere Pro não permitiu remover "' + compDisp + '" via QE/DOM.');
+    throw new Error('Premiere Pro n\u00e3o permitiu remover "' + compDisp + '" via QE/DOM.');
   }
 
   return { ok: true, removedName: compDisp };
@@ -3235,11 +3365,16 @@ export function captureClipComponentsForHost(
 export function captureClipEffectsPresetAction(opts: {
   clipNodeId?: string;
   componentIndices: number[];
-}): { components: Array<Record<string, unknown>> } {
+  outputFilePath?: string;
+}): {
+  components?: Array<Record<string, unknown>>;
+  outputFilePath?: string;
+  componentCount?: number;
+} {
   ensureQeReady();
   var seq = app.project ? app.project.activeSequence : null;
   var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
-  if (!seq) throw new Error('Nenhuma sequência ativa.');
+  if (!seq) throw new Error('Nenhuma sequ\u00eancia ativa.');
   var match = findDomClipWithTrack(seq, opts.clipNodeId);
   if (!match || !match.clip || !match.clip.components) {
     throw new Error('Selecione um clipe na timeline.');
@@ -3273,6 +3408,40 @@ export function captureClipEffectsPresetAction(opts: {
     );
   }
 
+  var outPath = opts && opts.outputFilePath ? String(opts.outputFilePath).replace(/^\s+|\s+$/g, '') : '';
+  if (outPath) {
+    if (typeof File === 'undefined') {
+      throw new Error('ExtendScript File API indispon\u00edvel.');
+    }
+    var outFile = new File(outPath);
+    try {
+      if (outFile.parent && !outFile.parent.exists) {
+        outFile.parent.create();
+      }
+    } catch (eMk) {}
+    outFile.encoding = 'UTF-8';
+    if (!outFile.open('w')) {
+      throw new Error('Falha ao gravar preset capturado em arquivo tempor\u00e1rio: ' + outPath);
+    }
+    var writeErr: any = null;
+    try {
+      var wrote = outFile.write(jsonStringify({ components: out }));
+      if (wrote === false) {
+        writeErr = new Error('Falha ao gravar preset capturado em arquivo tempor\u00e1rio: ' + outPath);
+      }
+    } catch (eWrite) {
+      writeErr = eWrite;
+    }
+    try {
+      outFile.close();
+    } catch (eClose) {}
+    if (writeErr) throw writeErr;
+    return {
+      outputFilePath: outFile.fsName ? String(outFile.fsName) : outPath,
+      componentCount: out.length
+    };
+  }
+
   return { components: out };
 }
 
@@ -3280,6 +3449,13 @@ function componentMatchesSpec(comp: any, matchName: string, displayName: string)
   if (!comp) return false;
   var compMatch = String(comp.matchName || '');
   var compDisp = String(comp.displayName || '');
+  var specIsCapsule =
+    matchName === 'AE.ADBE Capsule' || (!matchName && isCapsuleDisplayName(displayName));
+  var compIsCapsule =
+    compMatch === 'AE.ADBE Capsule' || (!compMatch && isCapsuleDisplayName(compDisp));
+  if (specIsCapsule && compIsCapsule) {
+    return true;
+  }
   if (matchName) {
     return compMatch === matchName || (displayName ? compDisp === displayName : false);
   }
@@ -3712,8 +3888,11 @@ function applyKeyframeSpecListToProp(
     writePropKeyValueSafe(prop, tObj, kind, val, colorArr);
     if (prop.setInterpolationTypeAtKey) {
       try {
-        prop.setInterpolationTypeAtKey(tObj, safeInterp, true);
-        return true;
+        var keyForInterp = findExistingKeyNearTicks(prop, roundedTick, 100, tickKey) || tObj;
+        var setRes = prop.setInterpolationTypeAtKey(keyForInterp, safeInterp, true);
+        if (setRes !== false) {
+          return true;
+        }
       } catch (eSetInterp) {}
     }
     return false;
@@ -3893,6 +4072,21 @@ function applyKeyframeSpecListToProp(
       writeKeyAtTick(t1, kf1.value, rightEndpointInterp);
     }
   }
+
+  if (prop.setInterpolationTypeAtKey) {
+    for (var fpIdx = 0; fpIdx < items.length; fpIdx++) {
+      var fpRaw = isFiniteNumber(items[fpIdx].kf.interp) ? (items[fpIdx].kf.interp as number) : 0;
+      if (fpRaw === 4) {
+        var fpRounded = Math.round(items[fpIdx].targetTicks);
+        try {
+          var fpKey =
+            findExistingKeyNearTicks(prop, fpRounded, 100, String(fpRounded)) ||
+            makePresetKeyTime(fpRounded);
+          prop.setInterpolationTypeAtKey(fpKey, 4, true);
+        } catch (eFp) {}
+      }
+    }
+  }
 }
 
 function isUniformScaleParamSpec(
@@ -3920,6 +4114,39 @@ function isUniformScaleParamSpec(
   return false;
 }
 
+function pushUniqueEffectWarning(outList: string[] | undefined, msg: string): void {
+  if (!outList || !msg) return;
+  for (var i = 0; i < outList.length; i++) {
+    if (outList[i] === msg) return;
+  }
+  outList.push(msg);
+}
+
+function isScaleWidthParamSpec(
+  paramSpec: Record<string, unknown>,
+  compMatchName: string,
+): boolean {
+  var name = String(paramSpec.displayName || '');
+  if (
+    name === 'Scale Width' ||
+    name === 'Largura da escala' ||
+    name === 'Dimensionar largura'
+  ) {
+    return true;
+  }
+  var isMotionLike =
+    compMatchName === 'AE.ADBE Motion' || compMatchName === 'AE.ADBE Geometry2';
+  if (!isMotionLike) return false;
+  var expectedIdx = compMatchName === 'AE.ADBE Motion' ? 2 : 4;
+  if (
+    Number(paramSpec.paramIndex) === expectedIdx &&
+    String(paramSpec.kind || '') === 'number'
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function applyCapturedParamsToComponent(
   seq: any,
   domClip: any,
@@ -3930,6 +4157,7 @@ function applyCapturedParamsToComponent(
     params: Array<Record<string, unknown>>;
   },
   exactCurve?: boolean,
+  paramWarningsOut?: string[],
 ): number {
   var updatedParams = 0;
   var clipFrame = resolveClipTimeFrame(seq, domClip);
@@ -3951,13 +4179,29 @@ function applyCapturedParamsToComponent(
 
   var isCapsuleComp =
     String(spec.matchName || '') === 'AE.ADBE Capsule' ||
-    String((targetComp && targetComp.matchName) || '') === 'AE.ADBE Capsule';
+    String((targetComp && targetComp.matchName) || '') === 'AE.ADBE Capsule' ||
+    isCapsuleDisplayName(String((targetComp && targetComp.displayName) || ''));
   var nameOccurrenceCounts: Record<string, number> = {};
-  for (var pIdx = 0; pIdx < spec.params.length; pIdx++) {
-    var paramSpec = spec.params[pIdx];
+  var uniformEntries: Array<{ paramSpec: Record<string, unknown>; occ: number; origIdx: number }> = [];
+  var normalEntries: Array<{ paramSpec: Record<string, unknown>; occ: number; origIdx: number }> = [];
+  for (var countIdx = 0; countIdx < spec.params.length; countIdx++) {
+    var rawSpec = spec.params[countIdx];
+    var rawName = String(rawSpec.displayName || '');
+    var rawOcc = nameOccurrenceCounts[rawName] ? nameOccurrenceCounts[rawName] : 0;
+    if (rawName) nameOccurrenceCounts[rawName] = rawOcc + 1;
+    var entry = { paramSpec: rawSpec, occ: rawOcc, origIdx: countIdx };
+    if (isMotionComp && isUniformScaleParamSpec(rawSpec, spec.matchName)) {
+      uniformEntries.push(entry);
+    } else {
+      normalEntries.push(entry);
+    }
+  }
+  var orderedEntries = uniformEntries.concat(normalEntries);
+
+  for (var pIdx = 0; pIdx < orderedEntries.length; pIdx++) {
+    var paramSpec = orderedEntries[pIdx].paramSpec;
     var pName = String(paramSpec.displayName || '');
-    var occ = nameOccurrenceCounts[pName] ? nameOccurrenceCounts[pName] : 0;
-    if (pName) nameOccurrenceCounts[pName] = occ + 1;
+    var occ = orderedEntries[pIdx].occ;
 
     var allowOpaqueCapsuleString =
       paramSpec.kind === 'opaque' &&
@@ -3966,12 +4210,7 @@ function applyCapturedParamsToComponent(
       paramSpec.value !== '';
     if (paramSpec.kind === 'opaque' && !allowOpaqueCapsuleString) continue;
     if (isSkippableInternalParamName(pName)) continue;
-    if (
-      uniformScaleEnabled &&
-      (pName === 'Scale Width' ||
-        pName === 'Largura da escala' ||
-        pName === 'Dimensionar largura')
-    ) {
+    if (uniformScaleEnabled && isScaleWidthParamSpec(paramSpec, spec.matchName)) {
       continue;
     }
 
@@ -4026,7 +4265,25 @@ function applyCapturedParamsToComponent(
           }
         }
       }
-    } catch (eParam) {}
+    } catch (eParam) {
+      if (isCapsuleComp && paramWarningsOut) {
+        var errMsg = '';
+        try {
+          errMsg =
+            eParam && (eParam as any).message
+              ? String((eParam as any).message)
+              : String(eParam || '');
+        } catch (eErrStr) {}
+        var paramLabel = pName || ('#' + String(pIdx));
+        pushUniqueEffectWarning(
+          paramWarningsOut,
+          'Par\u00e2metro de Graphic Parameters "' +
+            paramLabel +
+            '" n\u00e3o p\u00f4de ser aplicado' +
+            (errMsg ? ': ' + errMsg : '.'),
+        );
+      }
+    }
   }
 
   // Batch UI flush once at the end of component parameter writes
@@ -4043,7 +4300,22 @@ function applyCapturedParamsToComponent(
       } else if (lastStaticProp.setValue && lastStaticVal !== null && lastStaticVal !== undefined) {
         lastStaticProp.setValue(lastStaticVal, true);
       }
-    } catch (eFlush) {}
+    } catch (eFlush) {
+      if (isCapsuleComp && paramWarningsOut) {
+        var flushErrMsg = '';
+        try {
+          flushErrMsg =
+            eFlush && (eFlush as any).message
+              ? String((eFlush as any).message)
+              : String(eFlush || '');
+        } catch (eFlushStr) {}
+        pushUniqueEffectWarning(
+          paramWarningsOut,
+          'Falha ao confirmar par\u00e2metro de Graphic Parameters' +
+            (flushErrMsg ? ': ' + flushErrMsg : '.'),
+        );
+      }
+    }
   }
 
   return updatedParams;
@@ -4094,24 +4366,52 @@ function addQeEffectAndFindDomTarget(
   return { domClip: domClip, targetComp: targetComp };
 }
 
+function applyCachedInterpOverridesToParam(
+  paramSpec: Record<string, unknown>,
+  cachedList: Array<{ ticks: string; interp: number }> | undefined,
+): void {
+  if (!cachedList || cachedList.length === 0 || !isArrayLike(paramSpec.keyframes)) return;
+  var kfs = paramSpec.keyframes as Array<Record<string, unknown>>;
+  for (var i = 0; i < kfs.length; i++) {
+    var kf = kfs[i];
+    if (!kf || kf.ticks === undefined || kf.ticks === null) continue;
+    var kStr = String(kf.ticks);
+    var kNum = Number(kStr);
+    for (var j = 0; j < cachedList.length; j++) {
+      var cand = cachedList[j];
+      if (!cand || !isFiniteNumber(cand.interp)) continue;
+      if (String(cand.ticks) === kStr) {
+        kf.interp = Math.round(Number(cand.interp));
+        break;
+      }
+      var cNum = Number(cand.ticks);
+      if (isFinite(kNum) && isFinite(cNum) && Math.abs(cNum - kNum) <= 2000) {
+        kf.interp = Math.round(Number(cand.interp));
+        break;
+      }
+    }
+  }
+}
+
 export function reorderClipEffectsAction(opts: {
   clipNodeId?: string;
   orderedComponentIndices: number[];
+  cachedInterps?: Record<string, Array<{ ticks: string; interp: number }>>;
 }): { ok: boolean; reorderedCount: number } {
   ensureQeReady();
   var seq = app.project ? app.project.activeSequence : null;
   var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
-  if (!seq || !qeSeq) throw new Error('Nenhuma sequência ativa.');
+  if (!seq || !qeSeq) throw new Error('Nenhuma sequ\u00eancia ativa.');
 
   var match = findDomClipWithTrack(seq, opts.clipNodeId);
   if (!match || !match.clip || !match.clip.components) {
-    throw new Error('Clipe não encontrado.');
+    throw new Error('Clipe n\u00e3o encontrado.');
   }
 
   var clip = match.clip;
   var qeItem = findMatchingQeClip(qeSeq, clip, match.trackType, match.trackIndex);
   if (!qeItem) {
-    throw new Error('Item QE correspondente não encontrado para reordenar.');
+    throw new Error('Item QE correspondente n\u00e3o encontrado para reordenar.');
   }
 
   // Build deduplicated target non-intrinsic DOM index order
@@ -4162,7 +4462,8 @@ export function reorderClipEffectsAction(opts: {
   }> = [];
 
   for (var s = 0; s < targetDomIndices.length; s++) {
-    var comp = clip.components[targetDomIndices[s]];
+    var domIdx = targetDomIndices[s];
+    var comp = clip.components[domIdx];
     var snap = captureSingleComponentSnapshot(
       comp,
       clipFrame.srcInTicks,
@@ -4170,10 +4471,17 @@ export function reorderClipEffectsAction(opts: {
       match.trackType,
       clipFrame.srcOutTicks,
     );
+    if (opts && opts.cachedInterps && isArrayLike(snap.params)) {
+      for (var cp = 0; cp < snap.params.length; cp++) {
+        var cParam = snap.params[cp];
+        var cacheKey = String(domIdx) + ':' + String(cParam.paramIndex);
+        applyCachedInterpOverridesToParam(cParam, opts.cachedInterps[cacheKey]);
+      }
+    }
     var qeFx = resolveQeEffect(match.trackType, snap.displayName, snap.matchName);
     if (!qeFx) {
       throw new Error(
-        'Não foi possível resolver "' + snap.displayName + '" no QE para reordenar sem perda.',
+        'N\u00e3o foi poss\u00edvel resolver "' + snap.displayName + '" no QE para reordenar sem perda.',
       );
     }
     specsToRestore.push({
@@ -4301,10 +4609,12 @@ function applyStackSpecsToMatches(
   appliedComponents: number;
   skippedComponents: string[];
   updatedParams: number;
+  warnings?: string[];
 } {
   var appliedComponents = 0;
   var updatedParams = 0;
   var skippedComponents: string[] = [];
+  var paramWarnings: string[] = [];
 
   for (var cIdx = 0; cIdx < clips.length; cIdx++) {
     var clipInfo = clips[cIdx];
@@ -4441,15 +4751,31 @@ function applyStackSpecsToMatches(
       }
 
       appliedComponents++;
-      updatedParams += applyCapturedParamsToComponent(seq, domClip, targetComp, spec, exactCurve);
+      updatedParams += applyCapturedParamsToComponent(
+        seq,
+        domClip,
+        targetComp,
+        spec,
+        exactCurve,
+        paramWarnings,
+      );
     }
   }
 
-  return {
+  var stackRes: {
+    appliedComponents: number;
+    skippedComponents: string[];
+    updatedParams: number;
+    warnings?: string[];
+  } = {
     appliedComponents: appliedComponents,
     skippedComponents: skippedComponents,
     updatedParams: updatedParams,
   };
+  if (paramWarnings.length > 0) {
+    stackRes.warnings = paramWarnings;
+  }
+  return stackRes;
 }
 
 export function applyComponentsToHostClip(
@@ -4464,6 +4790,7 @@ export function applyComponentsToHostClip(
   appliedComponents: number;
   skippedComponents: string[];
   updatedParams: number;
+  warnings?: string[];
 } {
   if (!seq || !clip || !isArrayLike(components) || components.length === 0) {
     return { appliedComponents: 0, skippedComponents: [], updatedParams: 0 };
@@ -4527,6 +4854,7 @@ export function applyEffectStackPresetAction(opts: {
   appliedComponents: number;
   skippedComponents: string[];
   updatedParams: number;
+  warnings?: string[];
 } {
   ensureQeReady();
   var seq = app.project ? app.project.activeSequence : null;
@@ -4701,7 +5029,7 @@ export function dropBricksEffectAction(opts: {
     var catRes = applyCatalogListToMatches(seq, qeSeq, dropMatches, catItems, dropEdge);
     if (catRes.appliedOperations === 0 && catRes.skippedEffects.length > 0) {
       throw new Error(
-        'Não foi possível aplicar no clipe "' +
+        'N\u00e3o foi poss\u00edvel aplicar no clipe "' +
           String(primaryMatch.clip.name || 'Clip') +
           '" (' +
           catRes.skippedEffects.join(', ') +
@@ -4722,7 +5050,7 @@ export function dropBricksEffectAction(opts: {
   var stRes = applyStackSpecsToMatches(seq, qeSeq, dropMatches, comps, dropEdge);
   if (stRes.appliedComponents === 0 && stRes.skippedComponents.length > 0) {
     throw new Error(
-      'Nenhum componente do preset pôde ser aplicado em "' +
+      'Nenhum componente do preset p\u00f4de ser aplicado em "' +
         String(primaryMatch.clip.name || 'Clip') +
         '" (' +
         stRes.skippedComponents.join(', ') +

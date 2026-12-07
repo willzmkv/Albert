@@ -50,6 +50,7 @@ import {
   listFolioSequencesAction,
 } from './folioHost';
 import {
+  captureSequenceFramePreviewAction,
   executeValetToolAction,
   getSequenceSnapshotInfoAction,
 } from './valetToolsHost';
@@ -57,7 +58,10 @@ import {
   captureTraySelectionAction,
   dropBricksTrayAction,
   exportTrayPayloadToFileAction,
+  finalizeTrayAdjustmentTargetAction,
   insertTraySelectionAction,
+  resolveTrayPlacementPlanAction,
+  selectTrayAdjustmentTargetAction,
 } from './traysHost';
 
 declare var $: any;
@@ -115,7 +119,7 @@ function onProjectChanged(): void {
   }
 }
 
-var ALBERT_HOST_VERSION = '2026-12-05-v26';
+var ALBERT_HOST_VERSION = '2026-12-07-v41';
 
 function enableQeIfPresent(): void {
   try {
@@ -209,19 +213,43 @@ $.albert = {
     return { path: selected ? String(selected.fsName) : null };
   }),
   pickFileDialog: wrapCall(function (opts) {
+    var allowMultiple = Boolean(opts && opts.allowMultiple);
     var start = opts && opts.initialPath ? new Folder(String(opts.initialPath)) : null;
     var filter = opts && opts.filter ? String(opts.filter) : '*.*';
     var promptText = opts && opts.title ? String(opts.title) : 'Selecionar arquivo';
-    var selected = null;
+    var selected: any = null;
     try {
       if (start && start.exists && typeof start.openDlg === 'function') {
-        selected = start.openDlg(promptText, filter, false);
+        selected = start.openDlg(promptText, filter, allowMultiple);
       } else {
         var ExtendFile: any = File;
-        selected = ExtendFile.openDialog(promptText, filter, false);
+        selected = ExtendFile.openDialog(promptText, filter, allowMultiple);
       }
     } catch (e) {}
-    return { path: selected ? String(selected.fsName) : null };
+    var paths: string[] = [];
+    if (selected) {
+      if (
+        selected instanceof Array ||
+        (typeof selected.length === 'number' && typeof selected !== 'string')
+      ) {
+        for (var i = 0; i < selected.length; i++) {
+          var selItem = selected[i];
+          if (selItem && selItem.fsName) {
+            paths.push(String(selItem.fsName));
+          } else if (typeof selItem === 'string' && selItem) {
+            paths.push(selItem);
+          }
+        }
+      } else if (selected.fsName) {
+        paths.push(String(selected.fsName));
+      } else if (typeof selected === 'string' && selected) {
+        paths.push(selected);
+      }
+    }
+    return {
+      path: paths.length > 0 ? paths[0] : null,
+      paths: paths
+    };
   }),
   getInstalledEffects: wrapCall(function () {
     return getInstalledEffectsAction();
@@ -304,6 +332,9 @@ $.albert = {
   executeValetTool: wrapCall(function (opts) {
     return executeValetToolAction(opts);
   }),
+  captureSequenceFramePreview: wrapCall(function (opts) {
+    return captureSequenceFramePreviewAction(opts);
+  }),
   captureTraySelection: wrapCall(function (opts) {
     return captureTraySelectionAction(opts);
   }),
@@ -315,5 +346,14 @@ $.albert = {
   }),
   exportTrayPayloadToFile: wrapCall(function (opts) {
     return exportTrayPayloadToFileAction(opts);
+  }),
+  resolveTrayPlacementPlan: wrapCall(function (opts) {
+    return resolveTrayPlacementPlanAction(opts);
+  }),
+  selectTrayAdjustmentTarget: wrapCall(function (opts) {
+    return selectTrayAdjustmentTargetAction(opts);
+  }),
+  finalizeTrayAdjustmentTarget: wrapCall(function (opts) {
+    return finalizeTrayAdjustmentTargetAction(opts);
   }),
 };

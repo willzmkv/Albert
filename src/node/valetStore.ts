@@ -6,7 +6,7 @@ import type {
   ValetSlotAction,
   ValetToolId,
 } from '../shared/types';
-import { isPlainObject, isSafeRecordKey, readJsonSafe, writeAtomicJson } from './atomicFs';
+import { backupCorruptFile, isPlainObject, isSafeRecordKey, readJsonSafe, writeAtomicJson } from './atomicFs';
 import { getDefaultDataDir } from './configStore';
 import { getNodeModule } from './fsBridge';
 
@@ -150,11 +150,11 @@ function slugifyProfileName(name: string): string {
 }
 
 function generateUniqueProfileId(name: string, existing: ValetProfile[]): string {
-  const used = new Set(existing.map((p) => p.id));
+  const used = new Set(existing.map((p) => p.id.toLowerCase()));
   const base = slugifyProfileName(name);
-  if (!used.has(base)) return base;
+  if (!used.has(base.toLowerCase())) return base;
   let suffix = 2;
-  while (used.has(`${base}-${suffix}`)) {
+  while (used.has(`${base}-${suffix}`.toLowerCase())) {
     suffix += 1;
   }
   return `${base}-${suffix}`;
@@ -646,8 +646,14 @@ export class ValetStore {
     }
 
     const raw = readJsonSafe(file);
+    if (raw === undefined) {
+      backupCorruptFile(file);
+    }
     const sanitized = sanitizeProfileList(raw);
     if (sanitized.length === 0) {
+      if (raw !== undefined && !Array.isArray(raw)) {
+        backupCorruptFile(file);
+      }
       const defaults = createDefaultValetProfiles();
       writeAtomicJson(file, defaults);
       return cloneProfiles(defaults);
@@ -663,6 +669,20 @@ export class ValetStore {
     return cloneProfiles(next);
   }
 
+  private findProfileById(profiles: ValetProfile[], profileId: string): ValetProfile | undefined {
+    const exact = profiles.find((p) => p.id === profileId);
+    if (exact) return exact;
+    const lower = profileId.toLowerCase();
+    return profiles.find((p) => p.id.toLowerCase() === lower);
+  }
+
+  private findProfileIndexById(profiles: ValetProfile[], profileId: string): number {
+    const exactIdx = profiles.findIndex((p) => p.id === profileId);
+    if (exactIdx >= 0) return exactIdx;
+    const lower = profileId.toLowerCase();
+    return profiles.findIndex((p) => p.id.toLowerCase() === lower);
+  }
+
   public createProfile(
     name: string,
     opts?: { copyFromProfileId?: string; host?: AlbertHostKind; columns?: number },
@@ -674,7 +694,7 @@ export class ValetStore {
 
     const profiles = this.loadProfiles();
     const source = opts?.copyFromProfileId
-      ? profiles.find((p) => p.id === opts.copyFromProfileId)
+      ? this.findProfileById(profiles, opts.copyFromProfileId)
       : undefined;
 
     const host: AlbertHostKind =
@@ -694,7 +714,7 @@ export class ValetStore {
     };
 
     const saved = this.saveProfiles([...profiles, created]);
-    return cloneProfile(saved.find((p) => p.id === created.id) ?? created);
+    return cloneProfile(this.findProfileById(saved, created.id) ?? created);
   }
 
   public upsertProfile(profile: ValetProfile): ValetProfile {
@@ -707,34 +727,34 @@ export class ValetStore {
     }
 
     const profiles = this.loadProfiles();
-    const idx = profiles.findIndex((p) => p.id === sanitized.id);
+    const idx = this.findProfileIndexById(profiles, sanitized.id);
     if (idx >= 0) {
-      profiles[idx] = sanitized;
+      profiles[idx] = { ...sanitized, id: profiles[idx].id };
     } else {
       profiles.push(sanitized);
     }
 
     const saved = this.saveProfiles(profiles);
-    return cloneProfile(saved.find((p) => p.id === sanitized.id) ?? sanitized);
+    return cloneProfile(this.findProfileById(saved, sanitized.id) ?? sanitized);
   }
 
   public deleteProfile(profileId: string): ValetProfile[] {
     const profiles = this.loadProfiles();
-    const idx = profiles.findIndex((p) => p.id === profileId);
-    if (idx === -1) {
+    const matched = this.findProfileById(profiles, profileId);
+    if (!matched) {
       throw new Error(`Perfil do Valet nao encontrado: ${profileId}`);
     }
     if (profiles.length <= 1) {
       throw new Error('Nao e possivel excluir o ultimo perfil do Valet.');
     }
 
-    const next = profiles.filter((p) => p.id !== profileId);
+    const next = profiles.filter((p) => p.id !== matched.id);
     return this.saveProfiles(next);
   }
 
   public upsertButton(profileId: string, button: ValetButtonDef): ValetProfile {
     const profiles = this.loadProfiles();
-    const profile = profiles.find((p) => p.id === profileId);
+    const profile = this.findProfileById(profiles, profileId);
     if (!profile) {
       throw new Error(`Perfil do Valet nao encontrado: ${profileId}`);
     }
@@ -757,12 +777,12 @@ export class ValetStore {
     profile.updatedAt = new Date().toISOString();
 
     const saved = this.saveProfiles(profiles);
-    return cloneProfile(saved.find((p) => p.id === profileId) ?? profile);
+    return cloneProfile(this.findProfileById(saved, profile.id) ?? profile);
   }
 
   public removeButton(profileId: string, buttonId: string): ValetProfile {
     const profiles = this.loadProfiles();
-    const profile = profiles.find((p) => p.id === profileId);
+    const profile = this.findProfileById(profiles, profileId);
     if (!profile) {
       throw new Error(`Perfil do Valet nao encontrado: ${profileId}`);
     }
@@ -771,12 +791,12 @@ export class ValetStore {
     profile.updatedAt = new Date().toISOString();
 
     const saved = this.saveProfiles(profiles);
-    return cloneProfile(saved.find((p) => p.id === profileId) ?? profile);
+    return cloneProfile(this.findProfileById(saved, profile.id) ?? profile);
   }
 
   public reorderButtons(profileId: string, orderedIds: string[]): ValetProfile {
     const profiles = this.loadProfiles();
-    const profile = profiles.find((p) => p.id === profileId);
+    const profile = this.findProfileById(profiles, profileId);
     if (!profile) {
       throw new Error(`Perfil do Valet nao encontrado: ${profileId}`);
     }
@@ -803,12 +823,12 @@ export class ValetStore {
     profile.updatedAt = new Date().toISOString();
 
     const saved = this.saveProfiles(profiles);
-    return cloneProfile(saved.find((p) => p.id === profileId) ?? profile);
+    return cloneProfile(this.findProfileById(saved, profile.id) ?? profile);
   }
 
   public exportProfileJson(profileId: string): string {
     const profiles = this.loadProfiles();
-    const profile = profiles.find((p) => p.id === profileId);
+    const profile = this.findProfileById(profiles, profileId);
     if (!profile) {
       throw new Error(`Perfil do Valet nao encontrado: ${profileId}`);
     }
@@ -834,7 +854,7 @@ export class ValetStore {
 
     let parsed: unknown;
     try {
-      parsed = JSON.parse(rawJson) as unknown;
+      parsed = JSON.parse(rawJson.replace(/^\uFEFF/, '')) as unknown;
     } catch {
       throw new Error('JSON do perfil Valet malformado.');
     }
@@ -843,16 +863,35 @@ export class ValetStore {
       throw new Error('JSON do perfil Valet contem chaves inseguras.');
     }
 
-    if (
-      !isPlainObject(parsed) ||
-      parsed.version !== EXPORT_SCHEMA_VERSION ||
-      parsed.kind !== EXPORT_SCHEMA_KIND ||
-      !isPlainObject(parsed.profile)
-    ) {
+    if (!isPlainObject(parsed)) {
       throw new Error('Esquema do perfil Valet invalido.');
     }
 
-    const rawProfile = parsed.profile;
+    let rawProfile: Record<string, unknown>;
+    if (
+      parsed.version === EXPORT_SCHEMA_VERSION &&
+      parsed.kind === EXPORT_SCHEMA_KIND &&
+      isPlainObject(parsed.profile)
+    ) {
+      rawProfile = parsed.profile;
+    } else if (
+      parsed.kind === undefined &&
+      parsed.version === undefined &&
+      Array.isArray(parsed.buttons)
+    ) {
+      rawProfile = parsed;
+    } else if (
+      parsed.kind === undefined &&
+      parsed.version === undefined &&
+      Array.isArray(parsed.profiles) &&
+      parsed.profiles.length > 0 &&
+      isPlainObject(parsed.profiles[0])
+    ) {
+      rawProfile = parsed.profiles[0];
+    } else {
+      throw new Error('Esquema do perfil Valet invalido.');
+    }
+
     if (
       rawProfile.id !== undefined &&
       !sanitizeRequiredSafeId(rawProfile.id)
@@ -869,7 +908,6 @@ export class ValetStore {
     }
     const rawName = sanitizeRequiredString(opts?.name) ?? sourceName;
 
-    const profiles = this.loadProfiles();
     let explicitTargetId: string | undefined;
     if (opts?.targetProfileId !== undefined) {
       explicitTargetId = sanitizeTargetProfileId(opts.targetProfileId);
@@ -877,20 +915,36 @@ export class ValetStore {
         throw new Error('targetProfileId do perfil Valet invalido.');
       }
     }
-    const assignedId = explicitTargetId ?? generateUniqueProfileId(rawName, profiles);
 
-    const sanitized = sanitizeValetProfile({
+    // Validate full profile schema BEFORE loading/seeding default profiles on disk.
+    const now = new Date().toISOString();
+    const preValidated = sanitizeValetProfile({
       ...rawProfile,
-      id: assignedId,
+      id: explicitTargetId ?? 'import-preview',
       name: rawName,
-      updatedAt: new Date().toISOString(),
+      updatedAt: now,
     });
-
-    if (!sanitized) {
+    if (!preValidated) {
       throw new Error('Perfil Valet importado invalido.');
     }
+    if (rawProfile.buttons.length > 0 && preValidated.buttons.length === 0) {
+      throw new Error('Nenhum botao valido encontrado no perfil Valet importado.');
+    }
 
-    const existingIdx = profiles.findIndex((p) => p.id === sanitized.id);
+    const profiles = this.loadProfiles();
+    const existingIdx = explicitTargetId
+      ? this.findProfileIndexById(profiles, explicitTargetId)
+      : -1;
+    const assignedId =
+      existingIdx >= 0
+        ? profiles[existingIdx].id
+        : explicitTargetId ?? generateUniqueProfileId(rawName, profiles);
+
+    const sanitized: ValetProfile = {
+      ...preValidated,
+      id: assignedId,
+    };
+
     if (existingIdx >= 0) {
       profiles[existingIdx] = sanitized;
     } else {
@@ -898,6 +952,6 @@ export class ValetStore {
     }
 
     const saved = this.saveProfiles(profiles);
-    return cloneProfile(saved.find((p) => p.id === sanitized.id) ?? sanitized);
+    return cloneProfile(this.findProfileById(saved, sanitized.id) ?? sanitized);
   }
 }

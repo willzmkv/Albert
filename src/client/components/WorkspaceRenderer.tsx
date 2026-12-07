@@ -14,6 +14,7 @@ import {
   type WorkspaceNode,
 } from '../workspace/workspaceTree';
 import { WorkspaceGroupPane } from './WorkspaceGroupPane';
+import { useI18n } from '../useI18n';
 
 interface TabDragSession {
   kind: 'tab' | 'swap';
@@ -57,6 +58,7 @@ function releasePointerSafe(el: Element | null, pointerId: number): void {
 }
 
 export const WorkspaceRenderer: React.FC = () => {
+  const { tx } = useI18n();
   const workspace = useAlbertStore((s) => s.workspace);
   const setWorkspace = useAlbertStore((s) => s.setWorkspace);
 
@@ -372,7 +374,10 @@ export const WorkspaceRenderer: React.FC = () => {
         <div
           className={`ws-splitter ws-splitter-${node.direction === 'horizontal' ? 'h' : 'v'}`}
           data-dragging={draggingSplitId === node.id ? 'true' : undefined}
-          title="Arraste para redimensionar os painéis (duplo clique para 50/50)"
+          title={tx(
+            'Drag to resize panes (double-click for 50/50)',
+            'Arraste para redimensionar os painéis (duplo clique para 50/50)',
+          )}
           onPointerDown={(e) => startSplitResize(e, node.id, node.direction)}
           onDoubleClick={() => setWorkspace((prev) => resizeSplitRatio(prev, node.id, 0.5))}
           {...blockHtml5DragProps}

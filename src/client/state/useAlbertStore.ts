@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type {
   AlbertConfig,
+  AlbertLanguage,
   AnimatedKeyframeSnapshot,
   AnimatedPropertiesState,
   AssetItem,
@@ -24,6 +25,7 @@ import type {
   RawSelectionState,
   RgbaColor01,
   SavedCurvePreset,
+  SequenceFramePreviewResult,
   TransitionPlacement,
   ConciergeUsageMap,
   EtiquetteDspOptions,
@@ -59,6 +61,7 @@ import {
   DEFAULT_CONCIERGE_COMMAND_SHORTCUT,
   DEFAULT_CONCIERGE_SHORTCUT,
 } from '../../shared/shortcuts';
+import { pickLocale } from '../../shared/i18n';
 import {
   bakeCurveSegment,
   bakePropertySegments,
@@ -78,10 +81,36 @@ import {
   type TransformControlId,
 } from '../../shared/curvesTransform';
 import { ConfigStore, getDefaultDataDir } from '../../node/configStore';
-import { isSafeRecordKey } from '../../node/atomicFs';
+import { isSafeRecordKey, writeAtomicUtf8 } from '../../node/atomicFs';
 import { ValetStore } from '../../node/valetStore';
 import { TrayStore, type TrayScope } from '../../node/trayStore';
-import { ensureSyntheticMediaPrprojFile } from '../../node/valetPrprojBuilder';
+import {
+  ensureSyntheticMediaPrprojFile,
+  resolveDefaultTextMogrtPath,
+  type SyntheticMediaPrprojSpec,
+} from '../../node/valetPrprojBuilder';
+import {
+  ensureControlSurfaceSettingsXml,
+  execControlSurfaceCommand,
+  getControlSurfaceInstallPaths,
+  isControlSurfacePluginInstalled,
+  pingControlSurface,
+  readControlSurfaceStatus,
+} from '../../node/controlSurfaceClient';
+import {
+  ensureUxpBridgeServer,
+  isUxpBridgeConnected,
+  sendUxpBridgeCommand,
+} from '../../node/uxpBridgeServer';
+import {
+  buildTrayComponentsHaveKeyframes,
+  enrichAnimatedPropertiesWithUxpKeyframes,
+  enrichClipEffectsStateWithUxpKeyframes,
+  enrichPresetComponentsWithUxpKeyframes,
+  enrichTrayItemWithUxpKeyframes,
+  lookupCachedKeyframeInterp,
+  type UxpInspectedClipMeta,
+} from '../../shared/keyframeEnrichment';
 import { ensurePackagedMogrtFromAegraphic } from '../../node/mogrtPackager';
 import {
   copyPngToClipboard,
@@ -101,7 +130,7 @@ import { PreviewGenerator } from '../../node/previewGenerator';
 import { createBricksTempFile, removeBricksTempFileSafe } from '../../node/bricksBuilder';
 import { listSystemFonts } from '../../node/fontEnumerator';
 import { parseAegraphicFile, parseMogrtFile } from '../../node/mogrtParser';
-import { loadAllPremierePresets } from '../../node/prfpsetParser';
+import { loadAllPremierePresets, parsePrfpsetXml } from '../../node/prfpsetParser';
 import { getNodeModule, isNodeAvailable } from '../../node/fsBridge';
 import {
   ensureHostInitialized,
@@ -109,11 +138,15 @@ import {
   isRunningInCep,
   openDirectoryInExplorer,
   pickFolderDialog,
-  pickLocalFilesDialog,
+  pickLocalFilesDialogAsync,
   pickPrfpsetFileDialog,
+  setCepBridgeLanguage,
   subscribeHostEvent,
   type SequenceSnapshotInfo,
+  type TrayInsertHostPayload,
   type TrayInsertHostResult,
+  type TrayPendingAdjustmentClipInfo,
+  type TrayPlacedClipLocator,
 } from '../cepBridge';
 import {
   EtiquetteCancelledError,
@@ -470,6 +503,7 @@ interface AlbertStoreState {
     oldTicks: string;
     newOffsetRatio: number;
     newValue?: unknown;
+    interp?: number;
   }) => Promise<void>;
   applyInstalledEffect: (effectName: string, effectKind: InstalledEffectCategory) => Promise<void>;
   applyConciergeCatalogEffect: (
@@ -554,6 +588,7 @@ interface AlbertStoreState {
   applyEffectStackPreset: (preset: EffectStackPreset) => Promise<void>;
   deleteEffectPreset: (presetId: string) => void;
   toggleFavoriteEffect: (effectKey: string) => void;
+  togglePinnedEffectFolder: (folderPath: string) => void;
   importPrfpsetFile: () => Promise<void>;
 
   clearEffectsError: () => void;
@@ -648,6 +683,7 @@ interface AlbertStoreState {
   valetPrefillSlot: ValetButtonSlot | null;
   valetBusy: boolean;
   valetStatus: string | null;
+  valetWarning: string | null;
   valetError: string | null;
 
   traysScope: TrayScope;
@@ -675,16 +711,18 @@ interface AlbertStoreState {
   ) => ValetProfile | null;
   deleteValetProfile: (profileId: string) => void;
   setValetProfileColumns: (profileId: string, columns: number) => void;
-  upsertValetButton: (button: ValetButtonDef) => void;
+  upsertValetButton: (button: ValetButtonDef) => boolean;
   removeValetButton: (buttonId: string) => void;
   reorderValetButtons: (orderedIds: string[]) => void;
-  importValetProfileFromFile: (filePath?: string) => Promise<void>;
-  exportValetProfileToFile: (profileId: string, outPath: string) => void;
+  importValetProfileFromFile: (filePath?: string, rawJson?: string) => Promise<void>;
+  exportValetProfileToFile: (profileId: string, outPath?: string) => string | null;
+  clearValetFeedback: () => void;
   openValetSlotEditor: (opts?: {
     button?: ValetButtonDef | null;
     prefillSlot?: ValetButtonSlot | null;
   }) => void;
   closeValetSlotEditor: () => void;
+  captureSequenceFrameDataUrl: (stepFrames?: number) => Promise<SequenceFramePreviewResult>;
   runValetSlotAction: (action: ValetSlotAction, slotLabel?: string) => Promise<void>;
 
   refreshTrays: (opts?: { scope?: TrayScope; preserveActive?: boolean }) => Promise<void>;
@@ -693,6 +731,7 @@ interface AlbertStoreState {
   createTraysProfile: (name: string) => TrayProfile | null;
   deleteTraysProfile: (profileId: string) => void;
   captureTrayFromTimeline: (opts?: {
+    id?: string;
     name?: string;
     folder?: string;
     includeEffects?: boolean;
@@ -709,8 +748,8 @@ interface AlbertStoreState {
   updateTrayItem: (item: TrayItem) => void;
   duplicateTrayItem: (itemId: string) => void;
   deleteTrayItem: (itemId: string) => void;
-  importTraysProfileFromFile: (filePath?: string) => Promise<void>;
-  exportTraysProfileToFile: (profileId: string, outPath: string) => void;
+  importTraysProfileFromFile: (filePath?: string, rawJson?: string) => Promise<void>;
+  exportTraysProfileToFile: (profileId: string, outPath?: string) => string | null;
 
   updateUpdaterConfig: (patch: Partial<UpdaterConfig>) => void;
   checkForAlbertUpdates: () => Promise<void>;
@@ -958,8 +997,13 @@ async function deleteKeyframesBatch(
     }
 
     if (totalDeletedKeys > 0) {
+      const lang = get().config.language;
       set({
-        effectsStatusNote: `${totalDeletedKeys} keyframe(s) apagado(s).`,
+        effectsStatusNote: pickLocale(
+          lang,
+          `${totalDeletedKeys} keyframe(s) deleted.`,
+          `${totalDeletedKeys} keyframe(s) apagado(s).`,
+        ),
         ...(options?.statusReadout ? { curveStatusReadout: `removed / ${totalDeletedKeys} kf` } : {}),
       });
     }
@@ -1772,13 +1816,81 @@ function buildEffectStackPreset(
   components: EffectPresetComponentSnapshot[],
 ): EffectStackPreset {
   return {
-    id: `albert-fx-${Date.now()}`,
+    id: `albert-fx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     name,
     folderPath,
     source: 'albert',
     createdAt: new Date().toISOString(),
     components,
   };
+}
+
+function normalizeLocalFilePath(rawPath: string): string {
+  let out = rawPath.trim();
+  if (/^file:\/\//i.test(out)) {
+    let body = out.replace(/^file:\/\/(?:localhost)?/i, '');
+    try {
+      body = decodeURIComponent(body);
+    } catch {
+      try {
+        body = decodeURI(body);
+      } catch {
+        // keep original if decode fails
+      }
+    }
+    body = body.replace(/^\/([A-Za-z]:)/, '$1');
+    if (/^[A-Za-z]:\//.test(body)) {
+      body = body.replace(/\//g, '\\');
+    }
+    out = body;
+  }
+  return out;
+}
+
+function resolveProfileExportTarget(
+  outPath: string | undefined,
+  dialogTitle: string,
+  defaultDir: string,
+  defaultFileName: string,
+): { path: string | null; cancelled: boolean } {
+  if (outPath && outPath.trim()) {
+    return { path: normalizeLocalFilePath(outPath), cancelled: false };
+  }
+  const g = globalThis as unknown as {
+    cep?: {
+      fs?: {
+        showSaveDialogEx?: (
+          title: string,
+          initialPath: string,
+          fileTypes: string[],
+          defaultName: string,
+          friendlyFilePrefix?: string,
+        ) => { err: number; data?: string };
+      };
+    };
+  };
+  if (g.cep?.fs?.showSaveDialogEx) {
+    try {
+      const res = g.cep.fs.showSaveDialogEx(
+        dialogTitle,
+        defaultDir,
+        ['json'],
+        defaultFileName,
+        'JSON (*.json)',
+      );
+      if (res && res.err === 0) {
+        const picked = typeof res.data === 'string' ? normalizeLocalFilePath(res.data) : '';
+        return picked ? { path: picked, cancelled: false } : { path: null, cancelled: true };
+      }
+    } catch {
+      // Fall back to deterministic exports folder below
+    }
+  }
+  if (!isNodeAvailable()) {
+    return { path: null, cancelled: false };
+  }
+  const pathMod = getNodeModule('path');
+  return { path: pathMod.join(defaultDir, 'exports', defaultFileName), cancelled: false };
 }
 
 function getBackend(): { cfg: ConfigStore; prev: PreviewGenerator } | null {
@@ -1839,6 +1951,7 @@ function resolveTrayCacheDir(): string {
 async function prepareTrayInsertResources(
   tray: TrayItem,
   cacheDir: string,
+  language?: AlbertLanguage,
 ): Promise<{
   syntheticPathsByKey: Record<string, string>;
   packagedMogrtPathsByKey: Record<string, string>;
@@ -1855,7 +1968,8 @@ async function prepareTrayInsertResources(
     (c) =>
       c.kind === 'adjustment' ||
       c.kind === 'solid' ||
-      (c.kind === 'mogrt' && c.isAdjustmentLayer === true),
+      (c.kind === 'mogrt' && c.isAdjustmentLayer === true) ||
+      resolveClipAegraphicPath(c) !== '',
   );
   const aegraphicClips = tray.clips.filter((c) => resolveClipAegraphicPath(c) !== '');
 
@@ -1876,14 +1990,11 @@ async function prepareTrayInsertResources(
   for (const clip of syntheticClips) {
     if (!isSafeRecordKey(clip.id)) continue;
     const spec = clip.syntheticSpec;
+    const resolvedAePath = resolveClipAegraphicPath(clip);
     const kind: 'adjustment' | 'solid' =
-      clip.kind === 'adjustment' ||
-      clip.isAdjustmentLayer === true ||
-      spec?.kind === 'adjustment'
-        ? 'adjustment'
-        : 'solid';
-    const resolvedAePath = clip.isAdjustmentLayer === true ? resolveClipAegraphicPath(clip) : '';
-    const synthSpec = {
+      clip.kind === 'solid' || spec?.kind === 'solid' ? 'solid' : 'adjustment';
+    const trimmedClipName = typeof clip.clipName === 'string' ? clip.clipName.trim() : '';
+    const baseSpec: SyntheticMediaPrprojSpec = {
       kind,
       width: pickPositiveNumber(spec?.width, snap.width) ?? 1920,
       height: pickPositiveNumber(spec?.height, snap.height) ?? 1080,
@@ -1893,15 +2004,41 @@ async function prepareTrayInsertResources(
         den: pickPositiveNumber(snap.pixelAspectDen) ?? 1,
       },
       colorHex: spec?.colorHex || '#000000',
-      name: clip.clipName || (kind === 'adjustment' ? 'Camada de Ajuste' : 'Sólido'),
-      ...(resolvedAePath ? { aegraphicMediaPath: resolvedAePath } : {}),
+      name:
+        trimmedClipName ||
+        (kind === 'adjustment'
+          ? pickLocale(language, 'Adjustment Layer', 'Camada de Ajuste')
+          : pickLocale(language, 'Solid', 'Sólido')),
     };
+    const synthSpec: SyntheticMediaPrprojSpec = resolvedAePath
+      ? {
+          ...baseSpec,
+          aegraphicMediaPath: resolvedAePath,
+          isAdjustmentLayer: clip.isAdjustmentLayer === true,
+        }
+      : baseSpec;
     try {
       syntheticPathsByKey[clip.id] = ensureSyntheticMediaPrprojFile(cacheDir, synthSpec);
+      if (clip.isAdjustmentLayer === true && resolvedAePath !== '') {
+        const fallbackKey = `adjfallback:${clip.id}`;
+        if (isSafeRecordKey(fallbackKey)) {
+          syntheticPathsByKey[fallbackKey] = ensureSyntheticMediaPrprojFile(cacheDir, {
+            ...baseSpec,
+            kind: 'adjustment',
+            isAdjustmentLayer: true,
+          });
+        }
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg) {
-        warnings.push(`Falha ao preparar mídia sintética "${clip.clipName}": ${msg}`);
+        warnings.push(
+          pickLocale(
+            language,
+            `Failed to prepare synthetic media "${trimmedClipName || clip.id}": ${msg}`,
+            `Falha ao preparar mídia sintética "${trimmedClipName || clip.id}": ${msg}`,
+          ),
+        );
       }
     }
   }
@@ -1909,13 +2046,14 @@ async function prepareTrayInsertResources(
   for (const clip of aegraphicClips) {
     if (!isSafeRecordKey(clip.id)) continue;
     const aegraphicPath = resolveClipAegraphicPath(clip);
+    const trimmedClipName = typeof clip.clipName === 'string' ? clip.clipName.trim() : '';
     const rawDurationSec = Number(clip.durationTicks) / TICKS_PER_SECOND;
     const durationSeconds =
       Number.isFinite(rawDurationSec) && rawDurationSec > 0 ? rawDurationSec : undefined;
     try {
       const packagedPath = await ensurePackagedMogrtFromAegraphic(cacheDir, {
         aegraphicPath,
-        clipName: clip.clipName,
+        clipName: trimmedClipName || clip.clipName,
         width: pickPositiveNumber(snap.width, clip.syntheticSpec?.width),
         height: pickPositiveNumber(snap.height, clip.syntheticSpec?.height),
         frameRate: pickPositiveNumber(snap.frameRate),
@@ -1927,7 +2065,13 @@ async function prepareTrayInsertResources(
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg) {
-        warnings.push(`Falha ao empacotar "${clip.clipName}": ${msg}`);
+        warnings.push(
+          pickLocale(
+            language,
+            `Failed to package "${trimmedClipName || clip.id}": ${msg}`,
+            `Falha ao empacotar "${trimmedClipName || clip.id}": ${msg}`,
+          ),
+        );
       }
     }
   }
@@ -1940,6 +2084,7 @@ function summarizeTrayFeedback(
   action: 'insert' | 'apply',
   res: TrayInsertHostResult,
   prepWarnings: string[],
+  language?: AlbertLanguage,
 ): {
   traysStatus: string | null;
   traysError: string | null;
@@ -1964,12 +2109,28 @@ function summarizeTrayFeedback(
   if (count <= 0) {
     const details: string[] = [];
     if (warningsList.length > 0) details.push(warningsList.join(' | '));
-    if (skippedList.length > 0) details.push(`Ignorados: ${skippedList.join(', ')}`);
+    if (skippedList.length > 0) {
+      details.push(
+        pickLocale(
+          language,
+          `Skipped: ${skippedList.join(', ')}`,
+          `Ignorados: ${skippedList.join(', ')}`,
+        ),
+      );
+    }
     if (details.length === 0 && res.message) details.push(res.message);
     const base =
       action === 'apply'
-        ? `Nenhum efeito de "${trayName}" foi aplicado.`
-        : `Nenhum clipe de "${trayName}" foi inserido.`;
+        ? pickLocale(
+            language,
+            `No effects from "${trayName}" were applied.`,
+            `Nenhum efeito de "${trayName}" foi aplicado.`,
+          )
+        : pickLocale(
+            language,
+            `No clips from "${trayName}" were inserted.`,
+            `Nenhum clipe de "${trayName}" foi inserido.`,
+          );
     return {
       traysStatus: null,
       traysWarning: null,
@@ -1980,15 +2141,29 @@ function summarizeTrayFeedback(
 
   const statusText =
     action === 'apply'
-      ? `Efeitos de "${trayName}" aplicados (${count} clipe(s)).`
-      : `Tray "${trayName}" inserido (${count} clipe(s)).`;
+      ? pickLocale(
+          language,
+          `Effects from "${trayName}" applied (${count} clip(s)).`,
+          `Efeitos de "${trayName}" aplicados (${count} clipe(s)).`,
+        )
+      : pickLocale(
+          language,
+          `Tray "${trayName}" inserted (${count} clip(s)).`,
+          `Tray "${trayName}" inserido (${count} clipe(s)).`,
+        );
 
   const warningParts: string[] = [];
   if (warningsList.length > 0) {
     warningParts.push(warningsList.join(' | '));
   }
   if (skippedList.length > 0 && warningsList.length === 0) {
-    warningParts.push(`Ignorados: ${skippedList.join(', ')}`);
+    warningParts.push(
+      pickLocale(
+        language,
+        `Skipped: ${skippedList.join(', ')}`,
+        `Ignorados: ${skippedList.join(', ')}`,
+      ),
+    );
   }
 
   return {
@@ -1999,30 +2174,264 @@ function summarizeTrayFeedback(
   };
 }
 
+function trayHasAdjustmentLayerMogrt(tray: TrayItem): boolean {
+  return tray.clips.some(
+    (c) =>
+      isSafeRecordKey(c.id) &&
+      !c.isAudio &&
+      c.isAdjustmentLayer === true &&
+      (c.kind === 'mogrt' || resolveClipAegraphicPath(c) !== ''),
+  );
+}
+
+async function waitControlSurfaceFocusSettle(ms: number): Promise<void> {
+  if (!(ms > 0)) return;
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+function buildAdjustmentTargetLocator(item: TrayPendingAdjustmentClipInfo) {
+  return {
+    trackType: 'video' as const,
+    trackIndex: item.trackIndex,
+    startTicks: item.startTicks,
+    ...(item.nodeId ? { nodeId: item.nodeId } : {}),
+  };
+}
+
+function samePlacedLocator(a: TrayPlacedClipLocator, b: TrayPendingAdjustmentClipInfo): boolean {
+  if (a.nodeId && b.nodeId && a.nodeId === b.nodeId) return true;
+  return (
+    a.trackType === 'video' &&
+    a.trackIndex === b.trackIndex &&
+    String(a.startTicks) === String(b.startTicks)
+  );
+}
+
+async function finalizePendingAdjustmentClipsViaControlSurface(
+  res: TrayInsertHostResult,
+  language?: AlbertLanguage,
+): Promise<void> {
+  const pending: TrayPendingAdjustmentClipInfo[] = Array.isArray(res.pendingAdjustmentClips)
+    ? res.pendingAdjustmentClips
+    : [];
+  if (pending.length === 0) return;
+
+  const warnings = Array.isArray(res.warnings) ? [...res.warnings] : [];
+  const skippedClips = Array.isArray(res.skippedClips) ? [...res.skippedClips] : [];
+  let insertedCount = typeof res.insertedCount === 'number' ? res.insertedCount : 0;
+  let survivingLocators: TrayPlacedClipLocator[] = Array.isArray(res.placedClipLocators)
+    ? [...res.placedClipLocators]
+    : [];
+
+  for (let i = 0; i < pending.length; i += 1) {
+    const item = pending[i];
+    const isLast = i === pending.length - 1;
+    const baseLocator = buildAdjustmentTargetLocator(item);
+    const buildRestorePart = (excludeFailedCurrent: boolean): { restoreClipLocators?: TrayPlacedClipLocator[] } => {
+      if (!isLast) return {};
+      const locs = excludeFailedCurrent
+        ? survivingLocators.filter((loc) => !samePlacedLocator(loc, item))
+        : survivingLocators;
+      return locs.length > 0 ? { restoreClipLocators: locs } : {};
+    };
+
+    const selRes = await hostApi.selectTrayAdjustmentTarget({
+      ...baseLocator,
+      clipName: item.clipName,
+    });
+
+    if (!selRes.ok || !selRes.found) {
+      warnings.push(
+        selRes.message ||
+          pickLocale(
+            language,
+            `Clip "${item.clipName}" not found to apply Adjustment Layer.`,
+            `Clipe "${item.clipName}" não encontrado para aplicar Adjustment Layer.`,
+          ),
+      );
+      const restorePart = buildRestorePart(true);
+      if (restorePart.restoreClipLocators) {
+        await hostApi
+          .finalizeTrayAdjustmentTarget({
+            ...baseLocator,
+            commandOk: false,
+            removeOnFailure: false,
+            ...restorePart,
+          })
+          .catch(() => undefined);
+      }
+      continue;
+    }
+
+    if (selRes.alreadyAdjustment) {
+      const restorePart = buildRestorePart(false);
+      if (restorePart.restoreClipLocators) {
+        await hostApi
+          .finalizeTrayAdjustmentTarget({
+            ...baseLocator,
+            commandOk: true,
+            ...restorePart,
+          })
+          .catch(() => undefined);
+      }
+      continue;
+    }
+
+    let execRes = await execControlSurfaceCommand('cmd.clip.adjustmentlayer', {
+      timeoutMs: 3500,
+    });
+    let finRes = await hostApi.finalizeTrayAdjustmentTarget({
+      ...baseLocator,
+      clipName: item.clipName,
+      commandOk: execRes.ok,
+      ...(execRes.error ? { commandError: execRes.error } : {}),
+      removeOnFailure: false,
+      ...buildRestorePart(false),
+    });
+
+    const focusDelays = [80, 140];
+    for (
+      let attempt = 0;
+      !finRes.converted && !finRes.removed && attempt < focusDelays.length;
+      attempt += 1
+    ) {
+      const focusRes = await execControlSurfaceCommand('uif.window.Timelines', {
+        contextId: 'global',
+        timeoutMs: 2500,
+      }).catch(() => ({ ok: false, transportAvailable: true, error: 'uif.window.Timelines timeout' }));
+      await waitControlSurfaceFocusSettle(focusDelays[attempt]);
+      await hostApi
+        .selectTrayAdjustmentTarget({
+          ...baseLocator,
+          clipName: item.clipName,
+        })
+        .catch(() => undefined);
+      execRes = await execControlSurfaceCommand('cmd.clip.adjustmentlayer', {
+        contextId: 'global',
+        timeoutMs: 3500,
+      });
+      const isFinalAttempt = attempt === focusDelays.length - 1;
+      const errDiag =
+        execRes.error ||
+        (!focusRes.ok && focusRes.error ? `focus=${focusRes.error}` : undefined);
+      finRes = await hostApi.finalizeTrayAdjustmentTarget({
+        ...baseLocator,
+        clipName: item.clipName,
+        commandOk: execRes.ok,
+        ...(errDiag ? { commandError: errDiag } : {}),
+        removeOnFailure: isFinalAttempt,
+        ...buildRestorePart(isFinalAttempt),
+      });
+    }
+
+    if (!finRes.converted) {
+      if (finRes.removed) {
+        survivingLocators = survivingLocators.filter((loc) => !samePlacedLocator(loc, item));
+        insertedCount = Math.max(0, insertedCount - 1);
+        skippedClips.push(item.clipName || item.clipId);
+      }
+      warnings.push(
+        finRes.message ||
+          execRes.error ||
+          pickLocale(
+            language,
+            `Failed to convert "${item.clipName}" to Adjustment Layer via ControlSurface.`,
+            `Falha ao converter "${item.clipName}" para Adjustment Layer via ControlSurface.`,
+          ),
+      );
+    }
+  }
+
+  res.insertedCount = insertedCount;
+  res.skippedClips = skippedClips;
+  res.warnings = warnings;
+}
+
+async function inspectActiveSelectionKeyframesViaUxp(): Promise<UxpInspectedClipMeta[]> {
+  try {
+    if (!isRunningInCep() || !isNodeAvailable() || !isUxpBridgeConnected()) {
+      return [];
+    }
+    await ensureUxpBridgeServer().catch(() => undefined);
+    const res = await sendUxpBridgeCommand(
+      { type: 'inspectClipKeyframes', payload: {} },
+      { timeoutMs: 2500 },
+    );
+    if (!res.ok || !Array.isArray(res.clips)) return [];
+    return res.clips;
+  } catch {
+    return [];
+  }
+}
+
 async function executeTrayHostAction(
   set: (partial: Partial<AlbertStoreState>) => void,
   get: () => AlbertStoreState,
   opts: {
     tray: TrayItem;
     insertOpts: TrayInsertOptions;
-    invoke: (payload: {
-      tray: TrayItem;
-      options: TrayInsertOptions;
-      syntheticPathsByKey?: Record<string, string>;
-      packagedMogrtPathsByKey?: Record<string, string>;
-      exactCurve?: boolean;
-    }) => Promise<TrayInsertHostResult & { dropped?: boolean }>;
+    invoke: (
+      payload: TrayInsertHostPayload,
+    ) => Promise<TrayInsertHostResult & { dropped?: boolean }>;
     failFallback: string;
     isDrop?: boolean;
   },
 ): Promise<void> {
+  const lang = get().config.language;
   const cacheDir = resolveTrayCacheDir();
   set({ traysBusy: true, traysError: null, traysWarning: null });
   try {
+    const needsControlSurfaceAdj =
+      opts.insertOpts.action !== 'apply' && trayHasAdjustmentLayerMogrt(opts.tray);
+
+    if (needsControlSurfaceAdj) {
+      const ping = await pingControlSurface(600);
+      if (!ping.transportAvailable) {
+        const paths = getControlSurfaceInstallPaths();
+        if (isControlSurfacePluginInstalled(paths.installedAcsrfPath)) {
+          try {
+            ensureControlSurfaceSettingsXml();
+          } catch {
+            // Non-fatal: user will still be prompted to restart Premiere
+          }
+          const csStatus = readControlSurfaceStatus();
+          const detailSuffix = csStatus?.lastError ? ` (${csStatus.lastError})` : '';
+          throw new Error(
+            pickLocale(
+              lang,
+              `Albert_ControlSurface.acsrf plugin installed at "${paths.installedAcsrfPath}", but disconnected${detailSuffix}. Restart Premiere Pro once to activate the .aegraphic adjustment layer.`,
+              `Plugin Albert_ControlSurface.acsrf instalado em "${paths.installedAcsrfPath}", mas desconectado${detailSuffix}. Reinicie o Premiere Pro uma vez para ativar a camada de ajuste .aegraphic.`,
+            ),
+          );
+        }
+        throw new Error(
+          pickLocale(
+            lang,
+            `Tray with .aegraphic adjustment layer requires the native Albert_ControlSurface.acsrf plugin. Run "${paths.installerScriptPath}" as Administrator and restart Premiere Pro.`,
+            `Tray com camada de ajuste .aegraphic requer o plugin nativo Albert_ControlSurface.acsrf. Execute "${paths.installerScriptPath}" como Administrador e reinicie o Premiere Pro.`,
+          ),
+        );
+      }
+      if (!ping.ok) {
+        throw new Error(
+          ping.error ||
+            pickLocale(
+              lang,
+              'Albert.ControlSurface plugin connected to Premiere without access to HostCommandSuite.',
+              'Plugin Albert.ControlSurface conectado ao Premiere sem acesso à HostCommandSuite.',
+            ),
+        );
+      }
+    }
+
     const prep =
       opts.insertOpts.action === 'apply'
         ? { syntheticPathsByKey: {}, packagedMogrtPathsByKey: {}, warnings: [] }
-        : await prepareTrayInsertResources(opts.tray, cacheDir);
+        : await prepareTrayInsertResources(opts.tray, cacheDir, lang);
+    const mergedPrepWarnings = [...prep.warnings];
+
     const res = await opts.invoke({
       tray: opts.tray,
       options: opts.insertOpts,
@@ -2032,12 +2441,14 @@ async function executeTrayHostAction(
       ...(Object.keys(prep.packagedMogrtPathsByKey).length > 0
         ? { packagedMogrtPathsByKey: prep.packagedMogrtPathsByKey }
         : {}),
+      ...(opts.isDrop ? { isDropContext: true } : {}),
+      ...(needsControlSurfaceAdj ? { allowPendingAdjustmentLayer: true } : {}),
       exactCurve: get().config.conciergeExactCurve,
     });
     if (!res.ok) {
       const mergedWarnings = Array.from(
         new Set(
-          [...prep.warnings, ...(res.warnings ?? [])]
+          [...mergedPrepWarnings, ...(res.warnings ?? [])]
             .map((w) => String(w ?? '').trim())
             .filter(Boolean),
         ),
@@ -2045,7 +2456,13 @@ async function executeTrayHostAction(
       const extra = [
         ...mergedWarnings,
         ...((res.skippedClips?.length ?? 0) > 0
-          ? [`Ignorados: ${res.skippedClips!.join(', ')}`]
+          ? [
+              pickLocale(
+                lang,
+                `Skipped: ${res.skippedClips!.join(', ')}`,
+                `Ignorados: ${res.skippedClips!.join(', ')}`,
+              ),
+            ]
           : []),
       ]
         .filter(Boolean)
@@ -2055,8 +2472,17 @@ async function executeTrayHostAction(
     if (opts.isDrop && res.dropped === false) {
       return;
     }
+
+    if (
+      needsControlSurfaceAdj &&
+      Array.isArray(res.pendingAdjustmentClips) &&
+      res.pendingAdjustmentClips.length > 0
+    ) {
+      await finalizePendingAdjustmentClipsViaControlSurface(res, lang);
+    }
+
     const action = res.mode ?? opts.insertOpts.action;
-    const feedback = summarizeTrayFeedback(opts.tray.name, action, res, prep.warnings);
+    const feedback = summarizeTrayFeedback(opts.tray.name, action, res, mergedPrepWarnings, lang);
     set({
       traysStatus: feedback.traysStatus,
       traysError: feedback.traysError,
@@ -2218,6 +2644,7 @@ const DEFAULT_ETIQUETTE_PREFS: EtiquettePrefs = {
 };
 
 const DEFAULT_CONFIG: AlbertConfig = {
+  language: 'en',
   libraries: [],
   bricksEnabled: false,
   ffmpegPath: '',
@@ -2233,6 +2660,9 @@ const DEFAULT_CONFIG: AlbertConfig = {
   valetInsertPlacement: 'above-selection',
   valetTextMogrtPath: '',
   valetStaggerFrames: 3,
+  valetPinnedBottom: false,
+  valetPinnedHeight: 96,
+  pinnedEffectFolders: [],
   updater: {
     manifestUrl: DEFAULT_UPDATER_MANIFEST_URL,
     allowedHosts: [...DEFAULT_UPDATER_ALLOWED_HOSTS],
@@ -2243,7 +2673,7 @@ const DEFAULT_CONFIG: AlbertConfig = {
 export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   initialized: false,
   scanning: false,
-  statusMessage: null,
+  statusMessage: pickLocale(DEFAULT_CONFIG.language, 'Ready', 'Pronto'),
   errorMessage: null,
   hostInitError: null,
   hostVersion: null,
@@ -2285,6 +2715,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   valetPrefillSlot: null,
   valetBusy: false,
   valetStatus: null,
+  valetWarning: null,
   valetError: null,
 
   traysScope: 'general',
@@ -2365,6 +2796,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
 
     if (backend) {
       const config = backend.cfg.loadConfig();
+      setCepBridgeLanguage(config.language);
       const favorites = new Set(backend.cfg.getFavorites());
       const definitions = backend.cfg.getDefinitionsMap();
       const presets = backend.cfg.getAllPresets();
@@ -2473,10 +2905,26 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
           pendingResult: pendingUpdaterResult,
         },
         statusMessage:
-          cachedItems.length > 0 ? `${cachedItems.length} itens (atualizando...)` : 'Indexando pastas...',
+          cachedItems.length > 0
+            ? pickLocale(
+                config.language,
+                `${cachedItems.length} items (updating...)`,
+                `${cachedItems.length} itens (atualizando...)`,
+              )
+            : pickLocale(config.language, 'Indexing folders...', 'Indexando pastas...'),
       });
     } else {
-      set({ initialized: true, inPremiere, curvePresets: [], curveMetaByClip: {} });
+      const lang = get().config.language;
+      const curStatus = get().statusMessage;
+      set({
+        initialized: true,
+        inPremiere,
+        curvePresets: [],
+        curveMetaByClip: {},
+        ...(curStatus === null || curStatus === 'Ready' || curStatus === 'Pronto'
+          ? { statusMessage: pickLocale(lang, 'Ready', 'Pronto') }
+          : {}),
+      });
     }
 
     let hostReady = false;
@@ -2518,6 +2966,9 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     });
 
     // Run host queries concurrently when host script initialized; never block disk scans on host errors
+    if (hostReady && inPremiere && isNodeAvailable()) {
+      void ensureUxpBridgeServer().catch(() => undefined);
+    }
     if (hostReady) {
       void Promise.allSettled([
         get().refreshSelection(),
@@ -2542,13 +2993,22 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     if (!backend) return;
     const myToken = ++activeScanToken;
     const prevCount = get().items.length;
+    const initLang = get().config.language;
     set((s) => ({
       scanning: true,
-      statusMessage: prevCount > 0 ? `${prevCount} itens (atualizando pastas...)` : 'Indexando pastas...',
+      statusMessage:
+        prevCount > 0
+          ? pickLocale(
+              initLang,
+              `${prevCount} items (updating folders...)`,
+              `${prevCount} itens (atualizando pastas...)`,
+            )
+          : pickLocale(initLang, 'Indexing folders...', 'Indexando pastas...'),
       errorMessage: s.hostInitError ?? null,
     }));
     try {
       const config = backend.cfg.loadConfig();
+      setCepBridgeLanguage(config.language);
       const applyScanSnapshot = (
         snapshot: { tree: FolderNode[]; items: AssetItem[] },
         done: boolean,
@@ -2563,6 +3023,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
           }
         }
         const state = get();
+        const lang = state.config.language;
         const filteredItems = recomputeFiltered({
           items: snapshot.items,
           searchQuery: state.searchQuery,
@@ -2574,8 +3035,16 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         set({
           scanning: !done,
           statusMessage: done
-            ? `${snapshot.items.length} itens encontrados`
-            : `${snapshot.items.length} itens (${libName ?? 'indexando'}...)`,
+            ? pickLocale(
+                lang,
+                `${snapshot.items.length} items found`,
+                `${snapshot.items.length} itens encontrados`,
+              )
+            : pickLocale(
+                lang,
+                `${snapshot.items.length} items (${libName ?? 'indexing'}...)`,
+                `${snapshot.items.length} itens (${libName ?? 'indexando'}...)`,
+              ),
           config,
           tree: snapshot.tree,
           items: snapshot.items,
@@ -2606,9 +3075,14 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       applyScanSnapshot(res, true);
     } catch (err) {
       if (myToken !== activeScanToken) return;
+      const errMsg = err instanceof Error ? err.message : String(err);
       set({
         scanning: false,
-        errorMessage: `Erro ao indexar bibliotecas: ${err instanceof Error ? err.message : String(err)}`,
+        errorMessage: pickLocale(
+          get().config.language,
+          `Error indexing libraries: ${errMsg}`,
+          `Erro ao indexar bibliotecas: ${errMsg}`,
+        ),
       });
     }
   },
@@ -2677,13 +3151,18 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         ...(usePlayheadFallback ? { usePlayheadFallback: true } : {}),
       });
       get().recordConciergeUse(itemId);
-      return `"${effectName}" aplicado em ${res.appliedCount} clipe(s).`;
+      return pickLocale(
+        get().config.language,
+        `"${effectName}" applied to ${res.appliedCount} clip(s).`,
+        `"${effectName}" aplicado em ${res.appliedCount} clipe(s).`,
+      );
     });
   },
 
   applyConciergePreset: async (preset, itemId) => {
     const edge = get().transitionEdge;
     const cfg = get().config;
+    const lang = cfg.language;
     const usePlayheadFallback = cfg.conciergePlayheadFallback !== false;
     const exactCurve = cfg.conciergeExactCurve === true;
     await executeGuardedEffectsApply(set, get, async () => {
@@ -2695,15 +3174,27 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       });
       if (res.appliedComponents === 0 && res.skippedComponents.length > 0) {
         throw new Error(
-          `Preset "${preset.name}": nenhum efeito aplicado (${res.skippedComponents.join(', ')}).`,
+          pickLocale(
+            lang,
+            `Preset "${preset.name}": no effects applied (${res.skippedComponents.join(', ')}).`,
+            `Preset "${preset.name}": nenhum efeito aplicado (${res.skippedComponents.join(', ')}).`,
+          ),
         );
       }
       get().recordConciergeUse(itemId);
       const skipMsg =
         res.skippedComponents.length > 0
-          ? ` | Não aplicados: ${res.skippedComponents.join(', ')}`
+          ? pickLocale(
+              lang,
+              ` | Skipped: ${res.skippedComponents.join(', ')}`,
+              ` | Não aplicados: ${res.skippedComponents.join(', ')}`,
+            )
           : '';
-      return `Preset "${preset.name}": ${res.appliedComponents} efeito(s) aplicado(s), ${res.updatedParams} param(s)${skipMsg}.`;
+      return pickLocale(
+        lang,
+        `Preset "${preset.name}": ${res.appliedComponents} effect(s) applied, ${res.updatedParams} param(s)${skipMsg}.`,
+        `Preset "${preset.name}": ${res.appliedComponents} efeito(s) aplicado(s), ${res.updatedParams} param(s)${skipMsg}.`,
+      );
     });
   },
 
@@ -2801,7 +3292,13 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   applyBuiltinWorkspacePreset: (presetId) => {
     const next = createWorkspacePreset(presetId);
     get().setWorkspace(next);
-    set({ statusMessage: `Layout aplicado: ${presetId}` });
+    set({
+      statusMessage: pickLocale(
+        get().config.language,
+        `Layout applied: ${presetId}`,
+        `Layout aplicado: ${presetId}`,
+      ),
+    });
   },
 
   saveCustomWorkspacePreset: (name) => {
@@ -2815,7 +3312,14 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       updatedAt: new Date().toISOString(),
     };
     const next = [saved, ...prev.filter((p) => p.name.toLowerCase() !== trimmed.toLowerCase())];
-    set({ workspacePresets: next, statusMessage: `Layout salvo: ${trimmed}` });
+    set({
+      workspacePresets: next,
+      statusMessage: pickLocale(
+        get().config.language,
+        `Layout saved: ${trimmed}`,
+        `Layout salvo: ${trimmed}`,
+      ),
+    });
     writePersistedWorkspacePresets(next);
     return true;
   },
@@ -2824,7 +3328,13 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     const found = get().workspacePresets.find((p) => p.id === presetId);
     if (!found) return;
     get().setWorkspace(normalizeWorkspaceState(JSON.parse(JSON.stringify(found.layout)), 'browse'));
-    set({ statusMessage: `Layout carregado: ${found.name}` });
+    set({
+      statusMessage: pickLocale(
+        get().config.language,
+        `Layout loaded: ${found.name}`,
+        `Layout carregado: ${found.name}`,
+      ),
+    });
   },
 
   deleteCustomWorkspacePreset: (presetId) => {
@@ -3011,41 +3521,91 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   addFolderPath: async (folderPath) => {
     const trimmed = folderPath.trim().replace(/^["']|["']$/g, '');
     if (!trimmed) return false;
+    const lang = get().config.language;
     const backend = getBackend();
-    if (!backend) return false;
-    const fs = getNodeModule('fs');
-    if (!fs.existsSync(trimmed) || !fs.statSync(trimmed).isDirectory()) {
-      set({ errorMessage: `Pasta não encontrada: ${trimmed}` });
+    if (!backend) {
+      set({
+        errorMessage: pickLocale(
+          lang,
+          'Local storage unavailable to save folders outside CEP/Node.',
+          'Armazenamento local indisponível para salvar pastas fora do CEP/Node.',
+        ),
+      });
       return false;
     }
-    const config = backend.cfg.addLibraryFolder(trimmed);
-    set({ config, errorMessage: null });
-    await get().refreshLibraries();
-    return true;
+    try {
+      const fs = getNodeModule('fs');
+      if (!fs.existsSync(trimmed) || !fs.statSync(trimmed).isDirectory()) {
+        set({
+          errorMessage: pickLocale(
+            lang,
+            `Folder not found: ${trimmed}`,
+            `Pasta não encontrada: ${trimmed}`,
+          ),
+        });
+        return false;
+      }
+      const config = backend.cfg.addLibraryFolder(trimmed);
+      set({ config, errorMessage: null });
+      await get().refreshLibraries();
+      return true;
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+      return false;
+    }
   },
 
   removeFolder: async (id) => {
+    const lang = get().config.language;
     const backend = getBackend();
-    if (!backend) return;
-    const config = backend.cfg.removeLibraryFolder(id);
-    set({ config, selectedFolderPath: null });
-    await get().refreshLibraries();
+    if (!backend) {
+      set({
+        errorMessage: pickLocale(
+          lang,
+          'Local storage unavailable to remove folders outside CEP/Node.',
+          'Armazenamento local indisponível para remover pastas fora do CEP/Node.',
+        ),
+      });
+      return;
+    }
+    try {
+      const config = backend.cfg.removeLibraryFolder(id);
+      set({ config, selectedFolderPath: null, errorMessage: null });
+      await get().refreshLibraries();
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    }
   },
 
   updateConfig: (patch) => {
-    const backend = getBackend();
     const next = { ...get().config, ...patch };
-    if (backend) {
-      backend.cfg.saveConfig(next);
-      if (patch.ffmpegPath !== undefined || patch.ffprobePath !== undefined) {
-        previewGen = new PreviewGenerator({
-          cacheDir: backend.cfg.getCacheDir(),
-          ffmpegPath: next.ffmpegPath || undefined,
-          ffprobePath: next.ffprobePath || undefined,
-        });
+    try {
+      const backend = getBackend();
+      if (backend) {
+        backend.cfg.saveConfig(next);
+        if (patch.ffmpegPath !== undefined || patch.ffprobePath !== undefined) {
+          previewGen = new PreviewGenerator({
+            cacheDir: backend.cfg.getCacheDir(),
+            ffmpegPath: next.ffmpegPath || undefined,
+            ffprobePath: next.ffprobePath || undefined,
+          });
+        }
       }
+      setCepBridgeLanguage(next.language);
+      const curStatus = get().statusMessage;
+      const shouldRefreshIdleStatus =
+        patch.language !== undefined &&
+        (curStatus === null || curStatus === 'Ready' || curStatus === 'Pronto');
+      set({
+        config: next,
+        errorMessage: null,
+        ...(shouldRefreshIdleStatus
+          ? { statusMessage: pickLocale(next.language, 'Ready', 'Pronto') }
+          : {}),
+      });
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
     }
-    set({ config: next });
   },
 
   requestPreview: async (item) => {
@@ -3087,11 +3647,19 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       if (preview) {
         set((s) => ({
           previews: { ...s.previews, [item.id]: preview },
-          statusMessage: `Preview gerado: ${item.capsuleName || item.name}`,
+          statusMessage: pickLocale(
+            s.config.language,
+            `Preview generated: ${item.capsuleName || item.name}`,
+            `Preview gerado: ${item.capsuleName || item.name}`,
+          ),
         }));
       } else {
         set({
-          errorMessage: `Não foi possível gerar preview visível para "${item.capsuleName || item.name}". Confirme que há uma sequência aberta com track de vídeo visível.`,
+          errorMessage: pickLocale(
+            get().config.language,
+            `Could not generate a visible preview for "${item.capsuleName || item.name}". Confirm there is an open sequence with a visible video track.`,
+            `Não foi possível gerar preview visível para "${item.capsuleName || item.name}". Confirme que há uma sequência aberta com track de vídeo visível.`,
+          ),
         });
       }
     } catch (err) {
@@ -3293,7 +3861,11 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         }
       }
 
-      const propertyTree = buildEnrichedPropertyTree(raw, (clip) => resolveDefinitionForClip(clip, defs));
+      const propertyTree = buildEnrichedPropertyTree(
+        raw,
+        (clip) => resolveDefinitionForClip(clip, defs),
+        get().config.language,
+      );
       const firstClip = raw.editableClips[0];
       const matchedDef = firstClip ? resolveDefinitionForClip(firstClip, defs) : null;
       const activeTemplateKey = matchedDef?.key ?? firstClip?.clipName ?? null;
@@ -3364,15 +3936,27 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     walk(propertyTree);
 
     const record: PresetRecord = {
-      id: `preset-${Date.now()}`,
+      id: `preset-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       name: name.trim(),
       templateKey: activeTemplateKey,
       createdAt: new Date().toISOString(),
       valuesByParamName,
     };
-    const backend = getBackend();
-    const presets = backend ? backend.cfg.savePreset(record) : [...get().presets, record];
-    set({ presets });
+    try {
+      const backend = getBackend();
+      const presets = backend ? backend.cfg.savePreset(record) : [...get().presets, record];
+      set({
+        presets,
+        statusMessage: pickLocale(
+          get().config.language,
+          `Preset "${record.name}" saved.`,
+          `Preset "${record.name}" salvo.`,
+        ),
+        errorMessage: null,
+      });
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    }
   },
 
   applyPreset: async (preset) => {
@@ -3398,23 +3982,39 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   },
 
   deletePreset: (id) => {
-    const backend = getBackend();
-    const presets = backend
-      ? backend.cfg.deletePreset(id)
-      : get().presets.filter((p) => p.id !== id);
-    set({ presets });
+    try {
+      const backend = getBackend();
+      const presets = backend
+        ? backend.cfg.deletePreset(id)
+        : get().presets.filter((p) => p.id !== id);
+      set({ presets, errorMessage: null });
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    }
   },
 
   savePalette: (name, colors) => {
     if (!name.trim() || colors.length === 0) return;
     const record: PaletteRecord = {
-      id: `pal-${Date.now()}`,
+      id: `pal-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       name: name.trim(),
       colors,
     };
-    const backend = getBackend();
-    const palettes = backend ? backend.cfg.savePalette(record) : [...get().palettes, record];
-    set({ palettes });
+    try {
+      const backend = getBackend();
+      const palettes = backend ? backend.cfg.savePalette(record) : [...get().palettes, record];
+      set({
+        palettes,
+        statusMessage: pickLocale(
+          get().config.language,
+          `Palette "${record.name}" saved.`,
+          `Paleta "${record.name}" salva.`,
+        ),
+        errorMessage: null,
+      });
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    }
   },
 
   applyPalette: async (palette) => {
@@ -3427,11 +4027,15 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   },
 
   deletePalette: (id) => {
-    const backend = getBackend();
-    const palettes = backend
-      ? backend.cfg.deletePalette(id)
-      : get().palettes.filter((p) => p.id !== id);
-    set({ palettes });
+    try {
+      const backend = getBackend();
+      const palettes = backend
+        ? backend.cfg.deletePalette(id)
+        : get().palettes.filter((p) => p.id !== id);
+      set({ palettes, errorMessage: null });
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    }
   },
 
   undo: async () => {
@@ -3466,6 +4070,12 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     if (!isRunningInCep()) return;
     try {
       const animatedPropsState = await hostApi.getAnimatedProperties();
+      if (animatedPropsState.clipNodeId && animatedPropsState.properties.length > 0) {
+        const uxpClips = await inspectActiveSelectionKeyframesViaUxp();
+        if (uxpClips.length > 0) {
+          enrichAnimatedPropertiesWithUxpKeyframes(animatedPropsState, uxpClips);
+        }
+      }
       if (
         get().previewingCurveSegment &&
         previewOriginClipNodeId &&
@@ -3529,6 +4139,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
           rangeStartTicks,
           rangeEndTicks,
           samples: baked.map((b) => ({ ticks: String(b.ticks), value: b.value })),
+          keyInterps: sortedKeys.map((k) => ({ ticks: k.ticks, interp: k.interp })),
         });
 
         const backupKey = `${animatedPropsState.clipNodeId}:${tgt.componentIndex}:${tgt.paramIndex}`;
@@ -4274,21 +4885,30 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       curve: [curve[0], curve[1], curve[2], curve[3]],
       createdAt: new Date().toISOString(),
     };
-    const backend = getBackend();
-    const curvePresets = backend
-      ? backend.cfg.saveCurvePreset(record)
-      : [...get().curvePresets, record];
-    set({ curvePresets });
-    return true;
+    try {
+      const backend = getBackend();
+      const curvePresets = backend
+        ? backend.cfg.saveCurvePreset(record)
+        : [...get().curvePresets, record];
+      set({ curvePresets, errorMessage: null });
+      return true;
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+      return false;
+    }
   },
 
   deleteCustomCurvePreset: (presetId) => {
     if (!presetId) return;
-    const backend = getBackend();
-    const curvePresets = backend
-      ? backend.cfg.deleteCurvePreset(presetId)
-      : get().curvePresets.filter((p) => p.id !== presetId);
-    set({ curvePresets });
+    try {
+      const backend = getBackend();
+      const curvePresets = backend
+        ? backend.cfg.deleteCurvePreset(presetId)
+        : get().curvePresets.filter((p) => p.id !== presetId);
+      set({ curvePresets, errorMessage: null });
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    }
   },
 
   previewSegmentOnPremiere: async (opts) => {
@@ -4483,6 +5103,12 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
           const token = ++activeClipEffectsRefreshToken;
           try {
             const clipEffectsState = await hostApi.getClipEffectsState();
+            if (clipEffectsState.clipNodeId && buildTrayComponentsHaveKeyframes(clipEffectsState.components)) {
+              const uxpClips = await inspectActiveSelectionKeyframesViaUxp();
+              if (uxpClips.length > 0) {
+                enrichClipEffectsStateWithUxpKeyframes(clipEffectsState, uxpClips);
+              }
+            }
             if (token !== activeClipEffectsRefreshToken) continue;
             if (get().effectsInteractionDepth > 0 || hasActiveEffectsChannels()) {
               missedClipEffectsRefreshDuringInteraction = true;
@@ -4554,6 +5180,15 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   },
 
   moveClipEffectKeyframe: async (opts) => {
+    const cachedInterp =
+      opts.interp !== undefined
+        ? opts.interp
+        : lookupCachedKeyframeInterp(
+            get().clipEffectsState,
+            opts.componentIndex,
+            opts.paramIndex,
+            opts.oldTicks,
+          );
     const clampedRatio = Math.max(
       0,
       Math.min(1, Number.isFinite(opts.newOffsetRatio) ? opts.newOffsetRatio : 0),
@@ -4587,9 +5222,16 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
 
     if (!isRunningInCep()) return;
     try {
+      const resolvedInterp =
+        opts.interp !== undefined
+          ? opts.interp
+          : cachedInterp !== undefined && cachedInterp !== 0
+            ? cachedInterp
+            : undefined;
       await hostApi.moveClipEffectKeyframe({
         ...opts,
         newOffsetRatio: clampedRatio,
+        ...(resolvedInterp !== undefined ? { interp: resolvedInterp } : {}),
       });
       await get().refreshClipEffects();
       await get().refreshAnimatedProperties();
@@ -4622,7 +5264,11 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         effectKind,
         ...(isTrans && edge !== 'auto' ? { transitionEdge: edge } : {}),
       });
-      return `"${effectName}" aplicado em ${res.appliedCount} clipe(s).`;
+      return pickLocale(
+        get().config.language,
+        `"${effectName}" applied to ${res.appliedCount} clip(s).`,
+        `"${effectName}" aplicado em ${res.appliedCount} clipe(s).`,
+      );
     });
   },
 
@@ -4630,15 +5276,24 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     if (entries.length === 0) return;
     const edge = get().transitionEdge;
     await executeGuardedEffectsApply(set, get, async () => {
+      const lang = get().config.language;
       const res = await hostApi.applyMultipleInstalledEffects({
         effects: entries.map((e) => ({ effectName: e.name, effectKind: e.kind })),
         ...(edge !== 'auto' ? { transitionEdge: edge } : {}),
       });
       const skipMsg =
         res.skippedEffects.length > 0
-          ? ` | Ignorado(s): ${res.skippedEffects.join(', ')}`
+          ? pickLocale(
+              lang,
+              ` | Skipped: ${res.skippedEffects.join(', ')}`,
+              ` | Ignorado(s): ${res.skippedEffects.join(', ')}`,
+            )
           : '';
-      return `${res.appliedEffects} efeito(s) aplicado(s) (${res.appliedOperations} op.)${skipMsg}.`;
+      return pickLocale(
+        lang,
+        `${res.appliedEffects} effect(s) applied (${res.appliedOperations} op.)${skipMsg}.`,
+        `${res.appliedEffects} efeito(s) aplicado(s) (${res.appliedOperations} op.)${skipMsg}.`,
+      );
     });
   },
 
@@ -4675,20 +5330,33 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     if (mergedComponents.length === 0) return;
     const edge = get().transitionEdge;
     await executeGuardedEffectsApply(set, get, async () => {
+      const lang = get().config.language;
       const res = await hostApi.applyEffectStackPreset({
         components: mergedComponents,
         ...(edge !== 'auto' ? { transitionEdge: edge } : {}),
       });
       if (res.appliedComponents === 0 && res.skippedComponents.length > 0) {
         throw new Error(
-          `Nenhum efeito aplicado para ${presets.length} preset(s): ${res.skippedComponents.join(', ')}.`,
+          pickLocale(
+            lang,
+            `No effects applied for ${presets.length} preset(s): ${res.skippedComponents.join(', ')}.`,
+            `Nenhum efeito aplicado para ${presets.length} preset(s): ${res.skippedComponents.join(', ')}.`,
+          ),
         );
       }
       const skipMsg =
         res.skippedComponents.length > 0
-          ? ` | Não aplicados: ${res.skippedComponents.join(', ')}`
+          ? pickLocale(
+              lang,
+              ` | Skipped: ${res.skippedComponents.join(', ')}`,
+              ` | Não aplicados: ${res.skippedComponents.join(', ')}`,
+            )
           : '';
-      return `${presets.length} preset(s): ${res.appliedComponents} efeito(s) aplicado(s), ${res.updatedParams} param(s)${skipMsg}.`;
+      return pickLocale(
+        lang,
+        `${presets.length} preset(s): ${res.appliedComponents} effect(s) applied, ${res.updatedParams} param(s)${skipMsg}.`,
+        `${presets.length} preset(s): ${res.appliedComponents} efeito(s) aplicado(s), ${res.updatedParams} param(s)${skipMsg}.`,
+      );
     });
   },
 
@@ -4702,23 +5370,32 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     if (mergedComponents.length === 0) return false;
 
     const preset = buildEffectStackPreset(cleanName, folderPath, mergedComponents);
+    const lang = get().config.language;
+    const statusMsg = pickLocale(
+      lang,
+      `Plate "${cleanName}" saved combining ${presets.length} preset(s) (${mergedComponents.length} effect(s)).`,
+      `Plate "${cleanName}" salvo combinando ${presets.length} preset(s) (${mergedComponents.length} efeito(s)).`,
+    );
     try {
       const backend = getBackend();
       if (backend) {
         const albertEffectPresets = backend.cfg.saveEffectPreset(preset);
         set({
           albertEffectPresets,
-          effectsStatusNote: `Plate "${cleanName}" salvo combinando ${presets.length} preset(s) (${mergedComponents.length} efeito(s)).`,
+          effectsStatusNote: statusMsg,
+          effectsError: null,
         });
       } else {
         set((s) => ({
           albertEffectPresets: [...s.albertEffectPresets, preset],
-          effectsStatusNote: `Plate "${cleanName}" salvo combinando ${presets.length} preset(s) (${mergedComponents.length} efeito(s)).`,
+          effectsStatusNote: statusMsg,
+          effectsError: null,
         }));
       }
       return true;
     } catch (err) {
-      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ errorMessage: msg, effectsError: msg });
       return false;
     }
   },
@@ -4743,7 +5420,13 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
           });
         }
       }
-      set({ effectsStatusNote: `Efeito "${res.removedName}" removido do clipe.` });
+      set({
+        effectsStatusNote: pickLocale(
+          get().config.language,
+          `Effect "${res.removedName}" removed from clip.`,
+          `Efeito "${res.removedName}" removido do clipe.`,
+        ),
+      });
       await get().refreshClipEffects();
       await get().refreshAnimatedProperties();
     } catch (err) {
@@ -4753,13 +5436,34 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
 
   reorderClipEffects: async (orderedComponentIndices) => {
     if (orderedComponentIndices.length < 2) return;
-    const clipNodeId = get().clipEffectsState?.clipNodeId ?? undefined;
+    const fxState = get().clipEffectsState;
+    const clipNodeId = fxState?.clipNodeId ?? undefined;
+    const cachedInterps: Record<string, Array<{ ticks: string; interp: number }>> = {};
+    if (fxState) {
+      for (const comp of fxState.components) {
+        if (!orderedComponentIndices.includes(comp.componentIndex)) continue;
+        for (const prop of comp.properties) {
+          if (!Array.isArray(prop.keyframes) || prop.keyframes.length === 0) continue;
+          const entries = prop.keyframes
+            .filter((k) => typeof k.ticks === 'string' && typeof k.interp === 'number' && Number.isFinite(k.interp))
+            .map((k) => ({ ticks: k.ticks!, interp: k.interp }));
+          if (entries.length > 0) {
+            cachedInterps[`${comp.componentIndex}:${prop.paramIndex}`] = entries;
+          }
+        }
+      }
+    }
     await executeGuardedEffectsApply(set, get, async () => {
       const res = await hostApi.reorderClipEffects({
         clipNodeId,
         orderedComponentIndices,
+        ...(Object.keys(cachedInterps).length > 0 ? { cachedInterps } : {}),
       });
-      return `Ordem dos efeitos atualizada no Premiere (${res.reorderedCount} efeito(s)).`;
+      return pickLocale(
+        get().config.language,
+        `Effect order updated in Premiere (${res.reorderedCount} effect(s)).`,
+        `Ordem dos efeitos atualizada no Premiere (${res.reorderedCount} efeito(s)).`,
+      );
     });
   },
 
@@ -4795,9 +5499,20 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
           return get().effectsStatusNote ?? '';
         }
         await get().refreshSelection();
+        const lang = get().config.language;
         const skipMsg =
-          res.skipped.length > 0 ? ` | Ignorado(s): ${res.skipped.join(', ')}` : '';
-        return `"${opts.label}" aplicado via drag em "${res.clipName ?? 'clipe'}" (${res.appliedCount} item(s))${skipMsg}.`;
+          res.skipped.length > 0
+            ? pickLocale(
+                lang,
+                ` | Skipped: ${res.skipped.join(', ')}`,
+                ` | Ignorado(s): ${res.skipped.join(', ')}`,
+              )
+            : '';
+        return pickLocale(
+          lang,
+          `"${opts.label}" applied via drag to "${res.clipName ?? 'clip'}" (${res.appliedCount} item(s))${skipMsg}.`,
+          `"${opts.label}" aplicado via drag em "${res.clipName ?? 'clipe'}" (${res.appliedCount} item(s))${skipMsg}.`,
+        );
       });
     } finally {
       removeBricksTempFileSafe(opts.tempBricksPath);
@@ -4994,7 +5709,11 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
             };
           }),
         },
-        effectsStatusNote: `Parâmetro "${param.displayName}" restaurado.`,
+        effectsStatusNote: pickLocale(
+          s.config.language,
+          `Parameter "${param.displayName}" reset.`,
+          `Parâmetro "${param.displayName}" restaurado.`,
+        ),
       };
     });
 
@@ -5042,7 +5761,13 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     }
 
     if (paramsToReset.length === 0) {
-      set({ effectsStatusNote: `"${comp.displayName}" já está na posição original.` });
+      set({
+        effectsStatusNote: pickLocale(
+          get().config.language,
+          `"${comp.displayName}" is already at its original state.`,
+          `"${comp.displayName}" já está na posição original.`,
+        ),
+      });
       return;
     }
 
@@ -5073,7 +5798,11 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
             };
           }),
         },
-        effectsStatusNote: `"${comp.displayName}" restaurado para o original.`,
+        effectsStatusNote: pickLocale(
+          s.config.language,
+          `"${comp.displayName}" reset to original.`,
+          `"${comp.displayName}" restaurado para o original.`,
+        ),
       };
     });
 
@@ -5095,33 +5824,64 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   saveMultiEffectPreset: async (name, componentIndices, folderPath = PLATES_FOLDER_NAME) => {
     const cleanName = name.trim();
     if (!cleanName || componentIndices.length === 0) return false;
-    const { clipEffectsState } = get();
-    if (!clipEffectsState?.clipNodeId) return false;
+    const { clipEffectsState, config } = get();
+    const lang = config.language;
+    if (!clipEffectsState?.clipNodeId) {
+      const msg = pickLocale(
+        lang,
+        'Select a clip on the timeline to save effects as a Plate.',
+        'Selecione um clipe na timeline para salvar os efeitos como Plate.',
+      );
+      set({ errorMessage: msg, effectsError: msg });
+      return false;
+    }
 
     try {
       const captured = await hostApi.captureClipEffectsPreset({
         clipNodeId: clipEffectsState.clipNodeId,
         componentIndices,
       });
-      if (!captured.components || captured.components.length === 0) return false;
+      if (!captured.components || captured.components.length === 0) {
+        const msg = pickLocale(
+          lang,
+          'No valid effects were captured from the selected clip.',
+          'Nenhum efeito válido foi capturado do clipe selecionado.',
+        );
+        set({ errorMessage: msg, effectsError: msg });
+        return false;
+      }
+      if (buildTrayComponentsHaveKeyframes(captured.components)) {
+        const uxpClips = await inspectActiveSelectionKeyframesViaUxp();
+        if (uxpClips.length > 0) {
+          enrichPresetComponentsWithUxpKeyframes(captured.components, uxpClips);
+        }
+      }
 
       const preset = buildEffectStackPreset(cleanName, folderPath, captured.components);
+      const statusMsg = pickLocale(
+        lang,
+        `Preset "${cleanName}" saved (${preset.components.length} effect(s)).`,
+        `Preset "${cleanName}" salvo (${preset.components.length} efeito(s)).`,
+      );
       const backend = getBackend();
       if (backend) {
         const albertEffectPresets = backend.cfg.saveEffectPreset(preset);
         set({
           albertEffectPresets,
-          effectsStatusNote: `Preset "${cleanName}" salvo (${preset.components.length} efeito(s)).`,
+          effectsStatusNote: statusMsg,
+          effectsError: null,
         });
       } else {
         set((s) => ({
           albertEffectPresets: [...s.albertEffectPresets, preset],
-          effectsStatusNote: `Preset "${cleanName}" salvo (${preset.components.length} efeito(s)).`,
+          effectsStatusNote: statusMsg,
+          effectsError: null,
         }));
       }
       return true;
     } catch (err) {
-      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ errorMessage: msg, effectsError: msg });
       return false;
     }
   },
@@ -5139,23 +5899,32 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     }));
 
     const preset = buildEffectStackPreset(cleanName, folderPath, components);
+    const lang = get().config.language;
+    const statusMsg = pickLocale(
+      lang,
+      `Preset "${cleanName}" saved (${components.length} effect(s)).`,
+      `Preset "${cleanName}" salvo (${components.length} efeito(s)).`,
+    );
     try {
       const backend = getBackend();
       if (backend) {
         const albertEffectPresets = backend.cfg.saveEffectPreset(preset);
         set({
           albertEffectPresets,
-          effectsStatusNote: `Preset "${cleanName}" salvo (${components.length} efeito(s)).`,
+          effectsStatusNote: statusMsg,
+          effectsError: null,
         });
       } else {
         set((s) => ({
           albertEffectPresets: [...s.albertEffectPresets, preset],
-          effectsStatusNote: `Preset "${cleanName}" salvo (${components.length} efeito(s)).`,
+          effectsStatusNote: statusMsg,
+          effectsError: null,
         }));
       }
       return true;
     } catch (err) {
-      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ errorMessage: msg, effectsError: msg });
       return false;
     }
   },
@@ -5163,20 +5932,33 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   applyEffectStackPreset: async (preset) => {
     const edge = get().transitionEdge;
     await executeGuardedEffectsApply(set, get, async () => {
+      const lang = get().config.language;
       const res = await hostApi.applyEffectStackPreset({
         components: preset.components,
         ...(edge !== 'auto' ? { transitionEdge: edge } : {}),
       });
       if (res.appliedComponents === 0 && res.skippedComponents.length > 0) {
         throw new Error(
-          `Preset "${preset.name}": nenhum efeito aplicado (${res.skippedComponents.join(', ')}).`,
+          pickLocale(
+            lang,
+            `Preset "${preset.name}": no effects applied (${res.skippedComponents.join(', ')}).`,
+            `Preset "${preset.name}": nenhum efeito aplicado (${res.skippedComponents.join(', ')}).`,
+          ),
         );
       }
       const skipMsg =
         res.skippedComponents.length > 0
-          ? ` | Não aplicados: ${res.skippedComponents.join(', ')}`
+          ? pickLocale(
+              lang,
+              ` | Skipped: ${res.skippedComponents.join(', ')}`,
+              ` | Não aplicados: ${res.skippedComponents.join(', ')}`,
+            )
           : '';
-      return `Preset "${preset.name}": ${res.appliedComponents} efeito(s) aplicado(s), ${res.updatedParams} param(s)${skipMsg}.`;
+      return pickLocale(
+        lang,
+        `Preset "${preset.name}": ${res.appliedComponents} effect(s) applied, ${res.updatedParams} param(s)${skipMsg}.`,
+        `Preset "${preset.name}": ${res.appliedComponents} efeito(s) aplicado(s), ${res.updatedParams} param(s)${skipMsg}.`,
+      );
     });
   },
 
@@ -5207,20 +5989,90 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     }
   },
 
+  togglePinnedEffectFolder: (folderPath) => {
+    const trimmed = typeof folderPath === 'string' ? folderPath.trim() : '';
+    if (
+      !trimmed ||
+      trimmed === '__proto__' ||
+      trimmed === 'constructor' ||
+      trimmed === 'prototype'
+    ) {
+      return;
+    }
+    const current = Array.isArray(get().config.pinnedEffectFolders)
+      ? get().config.pinnedEffectFolders!
+      : [];
+    const next = current.includes(trimmed)
+      ? current.filter((item) => item !== trimmed)
+      : [...current, trimmed];
+    get().updateConfig({ pinnedEffectFolders: next });
+  },
+
   importPrfpsetFile: async () => {
-    const file = await pickPrfpsetFileDialog();
-    if (!file) return;
-    const backend = getBackend();
-    if (!backend) return;
-    const config = backend.cfg.addPrfpsetPath(file);
-    const cachedIndex = backend.cfg.getCachedLibraryIndex();
-    set({
-      config,
-      premiereEffectPresets: loadAllPremierePresets(
-        collectExtraPrfpsetPaths(config, cachedIndex),
-      ),
-      effectsStatusNote: `Arquivo importado: ${file}`,
-    });
+    const lang = get().config.language;
+    try {
+      const fileRaw = await pickPrfpsetFileDialog();
+      if (!fileRaw) return;
+      const file = normalizeLocalFilePath(fileRaw);
+      const backend = getBackend();
+      if (!backend) {
+        const msg = pickLocale(
+          lang,
+          'Local storage unavailable outside CEP/Node environment.',
+          'Armazenamento local indisponível fora do ambiente CEP/Node.',
+        );
+        set({ effectsError: msg, errorMessage: msg });
+        return;
+      }
+      const fs = getNodeModule('fs');
+      if (!fs.existsSync(file)) {
+        throw new Error(
+          pickLocale(
+            lang,
+            `.prfpset file not found: ${file}`,
+            `Arquivo .prfpset não encontrado: ${file}`,
+          ),
+        );
+      }
+      const xml = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
+      if (!xml.trim()) {
+        throw new Error(
+          pickLocale(
+            lang,
+            'The selected .prfpset file is empty.',
+            'O arquivo .prfpset selecionado está vazio.',
+          ),
+        );
+      }
+      const parsedPresets = parsePrfpsetXml(xml, file);
+      if (parsedPresets.length === 0) {
+        throw new Error(
+          pickLocale(
+            lang,
+            'No valid presets found in the selected .prfpset file.',
+            'Nenhum preset válido encontrado no arquivo .prfpset selecionado.',
+          ),
+        );
+      }
+      const config = backend.cfg.addPrfpsetPath(file);
+      const cachedIndex = backend.cfg.getCachedLibraryIndex();
+      set({
+        config,
+        premiereEffectPresets: loadAllPremierePresets(
+          collectExtraPrfpsetPaths(config, cachedIndex),
+        ),
+        effectsStatusNote: pickLocale(
+          lang,
+          `File imported: ${file} (${parsedPresets.length} preset(s)).`,
+          `Arquivo importado: ${file} (${parsedPresets.length} preset(s)).`,
+        ),
+        effectsError: null,
+        errorMessage: null,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ effectsError: msg, errorMessage: msg });
+    }
   },
 
   registerClipEffectsSync: () => {
@@ -5278,10 +6130,67 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
 
   runEtiquetteLeveling: async (trackIndices, advancedOpts) => {
     if (get().etiquetteRunning) return;
+    const lang = get().config.language;
     const prefs = get().etiquettePrefs;
-    const st = get().etiquetteState ?? (isRunningInCep() ? await hostApi.getEtiquetteState() : null);
+    if (!isNodeAvailable()) {
+      set({
+        etiquetteError: pickLocale(
+          lang,
+          'Audio leveling requires the Premiere Pro CEP Node runtime (unavailable in browser preview).',
+          'O nivelamento de áudio requer o runtime Node do CEP no Premiere Pro.',
+        ),
+      });
+      return;
+    }
+
+    let st = get().etiquetteState;
+    if (isRunningInCep()) {
+      try {
+        st = await hostApi.getEtiquetteState();
+        set({ etiquetteState: st, etiquetteError: null });
+      } catch (err) {
+        set({ etiquetteError: err instanceof Error ? err.message : String(err) });
+        return;
+      }
+    }
     if (!st || !st.hasSequence) {
-      set({ etiquetteError: 'Abra uma sequência ativa no Premiere Pro antes de usar o Etiquette.' });
+      set({
+        etiquetteError: pickLocale(
+          lang,
+          'Open an active sequence in Premiere Pro before using Etiquette.',
+          'Abra uma sequência ativa no Premiere Pro antes de usar o Etiquette.',
+        ),
+      });
+      return;
+    }
+    if (prefs.scope === 'selection' && (st.selectedAudioClips ?? 0) <= 0) {
+      set({
+        etiquetteError: pickLocale(
+          lang,
+          'Select one or more audio clips on the Premiere timeline before applying.',
+          'Selecione um ou mais clipes de áudio na timeline do Premiere antes de aplicar.',
+        ),
+      });
+      return;
+    }
+    if (prefs.scope === 'track' && (!trackIndices || trackIndices.length === 0)) {
+      set({
+        etiquetteError: pickLocale(
+          lang,
+          'Select at least one audio track to level.',
+          'Selecione pelo menos uma trilha de áudio para nivelar.',
+        ),
+      });
+      return;
+    }
+    if (prefs.mode === 'track' && (prefs.destIndex === null || prefs.destIndex === undefined)) {
+      set({
+        etiquetteError: pickLocale(
+          lang,
+          'Choose a target track before applying in Specific track mode.',
+          'Escolha uma trilha destino antes de aplicar no modo Trilha Específica.',
+        ),
+      });
       return;
     }
 
@@ -5290,7 +6199,11 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     set({
       etiquetteRunning: true,
       etiquetteError: null,
-      etiquetteProgress: { stage: 'planning', percent: 2, detail: 'Preparando Etiquette...' },
+      etiquetteProgress: {
+        stage: 'planning',
+        percent: 2,
+        detail: pickLocale(lang, 'Preparing Etiquette...', 'Preparando Etiquette...'),
+      },
     });
 
     try {
@@ -5312,6 +6225,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
           riseSec: prefs.riseSec,
           ...advancedOpts,
         },
+        language: lang,
         cancelToken,
         onProgress: (ev) => set({ etiquetteProgress: ev }),
         host: {
@@ -5325,7 +6239,11 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         etiquetteProgress: null,
         etiquetteSummary: summary,
         etiquetteError: null,
-        statusMessage: `Etiquette: ${summary.processedCount} trecho(s) nivelado(s) em ${summary.destTrackName}.`,
+        statusMessage: pickLocale(
+          lang,
+          `Etiquette: ${summary.processedCount} segment(s) leveled on ${summary.destTrackName}.`,
+          `Etiquette: ${summary.processedCount} trecho(s) nivelado(s) em ${summary.destTrackName}.`,
+        ),
       });
       await get().refreshEtiquetteState();
     } catch (err) {
@@ -5437,11 +6355,12 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     }
   },
 
-  createFolioNote: (title = 'Sem título') => {
+  createFolioNote: (title) => {
     const dir = get().folioNotebookDir;
     if (!dir || !isNodeAvailable()) return null;
     try {
-      const created = createFolioNoteFile(dir, title);
+      const resolvedTitle = title ?? pickLocale(get().config.language, 'Untitled', 'Sem título');
+      const created = createFolioNoteFile(dir, resolvedTitle);
       const notes = listFolioNotes(dir);
       set({ folioNotes: notes, folioActiveNote: created, folioError: null });
       return created;
@@ -5463,7 +6382,13 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         folioActiveNote: res.note,
         folioError: null,
         ...(res.conflictBackupFile
-          ? { folioStatus: `Conflito salvo em: ${res.conflictBackupFile}` }
+          ? {
+              folioStatus: pickLocale(
+                get().config.language,
+                `Conflict saved to: ${res.conflictBackupFile}`,
+                `Conflito salvo em: ${res.conflictBackupFile}`,
+              ),
+            }
           : {}),
       });
       return { conflictBackupFile: res.conflictBackupFile };
@@ -5552,16 +6477,46 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
 
   importFolioNotesFromDialog: async () => {
     const dir = get().folioNotebookDir;
-    if (!dir || !isNodeAvailable()) return;
-    const files = pickLocalFilesDialog('Importar notas Markdown (.md)', ['md'], true);
-    if (files.length === 0) return;
+    const lang = get().config.language;
+    if (!dir) {
+      set({
+        folioError: pickLocale(
+          lang,
+          'Folio directory unavailable.',
+          'Diretório do Folio não disponível.',
+        ),
+      });
+      return;
+    }
+    if (!isNodeAvailable()) {
+      set({
+        folioError: pickLocale(
+          lang,
+          'Local import unavailable outside CEP/Node environment.',
+          'Importação local indisponível fora do ambiente CEP/Node.',
+        ),
+      });
+      return;
+    }
     try {
+      const picked = await pickLocalFilesDialogAsync({
+        title: pickLocale(lang, 'Import Markdown notes (.md)', 'Importar notas Markdown (.md)'),
+        fileTypes: ['md'],
+        allowMultiple: true,
+      });
+      const files = picked.map(normalizeLocalFilePath).filter(Boolean);
+      if (files.length === 0) return;
       const imported = importFolioMarkdownFiles(dir, files);
       const notes = listFolioNotes(dir);
       set({
         folioNotes: notes,
         ...(imported[0] ? { folioActiveNote: imported[0] } : {}),
-        folioStatus: `${imported.length} nota(s) importada(s).`,
+        folioStatus: pickLocale(
+          lang,
+          `${imported.length} note(s) imported.`,
+          `${imported.length} nota(s) importada(s).`,
+        ),
+        folioError: null,
       });
     } catch (err) {
       set({ folioError: err instanceof Error ? err.message : String(err) });
@@ -5570,14 +6525,40 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
 
   importFolioImageFromDialog: async () => {
     const dir = get().folioNotebookDir;
-    if (!dir || !isNodeAvailable()) return null;
-    const files = pickLocalFilesDialog(
-      'Inserir imagem no Folio',
-      ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'],
-      false,
-    );
-    if (files.length === 0) return null;
-    return get().importFolioImageFromUrlOrFile(files[0]);
+    const lang = get().config.language;
+    if (!dir) {
+      set({
+        folioError: pickLocale(
+          lang,
+          'Folio directory unavailable.',
+          'Diretório do Folio não disponível.',
+        ),
+      });
+      return null;
+    }
+    if (!isNodeAvailable()) {
+      set({
+        folioError: pickLocale(
+          lang,
+          'Image import unavailable outside CEP/Node environment.',
+          'Importação de imagem indisponível fora do ambiente CEP/Node.',
+        ),
+      });
+      return null;
+    }
+    try {
+      const picked = await pickLocalFilesDialogAsync({
+        title: pickLocale(lang, 'Insert image into Folio', 'Inserir imagem no Folio'),
+        fileTypes: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'],
+        allowMultiple: false,
+      });
+      const files = picked.map(normalizeLocalFilePath).filter(Boolean);
+      if (files.length === 0) return null;
+      return get().importFolioImageFromUrlOrFile(files[0]);
+    } catch (err) {
+      set({ folioError: err instanceof Error ? err.message : String(err) });
+      return null;
+    }
   },
 
   importFolioImageFromUrlOrFile: async (src, slug) => {
@@ -5623,7 +6604,13 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     try {
       const res = await hostApi.goToFolioLocation(chip);
       if (res.relinked) {
-        set({ folioStatus: `Chip religado automaticamente à sequência "${res.name}".` });
+        set({
+          folioStatus: pickLocale(
+            get().config.language,
+            `Chip automatically relinked to sequence "${res.name}".`,
+            `Chip religado automaticamente à sequência "${res.name}".`,
+          ),
+        });
       }
       return true;
     } catch (err) {
@@ -5639,147 +6626,396 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   loadValetProfiles: () => {
     const store = getValetStore();
     if (!store) return;
-    const profiles = store.loadProfiles();
-    const cfgActive = get().config.activeValetProfileId;
-    const currentActive = get().activeValetProfileId;
-    const activeId =
-      profiles.find((p) => p.id === currentActive)?.id ??
-      profiles.find((p) => p.id === cfgActive)?.id ??
-      profiles[0]?.id ??
-      'default';
-    set({ valetProfiles: profiles, activeValetProfileId: activeId, valetError: null });
+    try {
+      const profiles = store.loadProfiles();
+      const cfgActive = get().config.activeValetProfileId;
+      const currentActive = get().activeValetProfileId;
+      const activeId =
+        profiles.find((p) => p.id === currentActive)?.id ??
+        profiles.find((p) => p.id === cfgActive)?.id ??
+        profiles[0]?.id ??
+        'default';
+      set({ valetProfiles: profiles, activeValetProfileId: activeId, valetError: null, valetWarning: null });
+    } catch (err) {
+      set({ valetError: err instanceof Error ? err.message : String(err), valetWarning: null });
+    }
   },
+
+  clearValetFeedback: () => set({ valetError: null, valetWarning: null, valetStatus: null }),
 
   setActiveValetProfile: (profileId) => {
     const found = get().valetProfiles.find((p) => p.id === profileId);
     if (!found) return;
-    set({ activeValetProfileId: found.id, valetError: null });
+    set({ activeValetProfileId: found.id, valetError: null, valetWarning: null });
     get().updateConfig({ activeValetProfileId: found.id });
   },
 
   createValetProfile: (name, opts) => {
     const store = getValetStore();
-    if (!store) return null;
+    const lang = get().config.language;
+    if (!store) {
+      set({
+        valetError: pickLocale(
+          lang,
+          'Valet local storage unavailable in this environment.',
+          'Armazenamento local do Valet indisponível neste ambiente.',
+        ),
+        valetStatus: null,
+        valetWarning: null,
+      });
+      return null;
+    }
     try {
       const created = store.createProfile(name, opts);
       const profiles = store.loadProfiles();
       set({
         valetProfiles: profiles,
         activeValetProfileId: created.id,
-        valetStatus: `Perfil Valet "${created.name}" criado.`,
+        valetStatus: pickLocale(
+          lang,
+          `Valet profile "${created.name}" created.`,
+          `Perfil Valet "${created.name}" criado.`,
+        ),
         valetError: null,
+        valetWarning: null,
       });
       get().updateConfig({ activeValetProfileId: created.id });
       return created;
     } catch (err) {
-      set({ valetError: err instanceof Error ? err.message : String(err) });
+      set({
+        valetError: err instanceof Error ? err.message : String(err),
+        valetStatus: null,
+        valetWarning: null,
+      });
       return null;
     }
   },
 
   deleteValetProfile: (profileId) => {
     const store = getValetStore();
-    if (!store) return;
+    const lang = get().config.language;
+    if (!store) {
+      set({
+        valetError: pickLocale(
+          lang,
+          'Valet local storage unavailable in this environment.',
+          'Armazenamento local do Valet indisponível neste ambiente.',
+        ),
+        valetStatus: null,
+        valetWarning: null,
+      });
+      return;
+    }
     try {
       const profiles = store.deleteProfile(profileId);
       const nextActive =
         profiles.find((p) => p.id === get().activeValetProfileId)?.id ?? profiles[0]?.id ?? 'default';
-      set({ valetProfiles: profiles, activeValetProfileId: nextActive, valetError: null });
+      set({
+        valetProfiles: profiles,
+        activeValetProfileId: nextActive,
+        valetStatus: pickLocale(lang, 'Valet profile deleted.', 'Perfil Valet excluído.'),
+        valetError: null,
+        valetWarning: null,
+      });
       get().updateConfig({ activeValetProfileId: nextActive });
     } catch (err) {
-      set({ valetError: err instanceof Error ? err.message : String(err) });
+      set({
+        valetError: err instanceof Error ? err.message : String(err),
+        valetStatus: null,
+        valetWarning: null,
+      });
     }
   },
 
   setValetProfileColumns: (profileId, columns) => {
     const store = getValetStore();
-    if (!store) return;
+    const lang = get().config.language;
+    if (!store) {
+      set({
+        valetError: pickLocale(
+          lang,
+          'Valet local storage unavailable in this environment.',
+          'Armazenamento local do Valet indisponível neste ambiente.',
+        ),
+        valetStatus: null,
+        valetWarning: null,
+      });
+      return;
+    }
     const existing = get().valetProfiles.find((p) => p.id === profileId);
-    if (!existing) return;
+    if (!existing) {
+      set({
+        valetError: pickLocale(
+          lang,
+          `Valet profile not found: ${profileId}`,
+          `Perfil do Valet não encontrado: ${profileId}`,
+        ),
+        valetWarning: null,
+      });
+      return;
+    }
     try {
       store.upsertProfile({ ...existing, columns });
-      set({ valetProfiles: store.loadProfiles(), valetError: null });
+      set({ valetProfiles: store.loadProfiles(), valetError: null, valetWarning: null });
     } catch (err) {
-      set({ valetError: err instanceof Error ? err.message : String(err) });
+      set({ valetError: err instanceof Error ? err.message : String(err), valetWarning: null });
     }
   },
 
   upsertValetButton: (button) => {
     const store = getValetStore();
-    if (!store) return;
+    const lang = get().config.language;
+    if (!store) {
+      set({
+        valetError: pickLocale(
+          lang,
+          'Valet local storage unavailable in this environment.',
+          'Armazenamento local do Valet indisponível neste ambiente.',
+        ),
+        valetStatus: null,
+        valetWarning: null,
+      });
+      return false;
+    }
     try {
       const profileId = get().activeValetProfileId || get().valetProfiles[0]?.id || 'default';
       store.upsertButton(profileId, button);
       set({
         valetProfiles: store.loadProfiles(),
-        valetStatus: `Botão "${button.normal.label || button.normal.iconValue}" salvo.`,
+        valetStatus: pickLocale(
+          lang,
+          `Button "${button.normal.label || button.normal.iconValue}" saved.`,
+          `Botão "${button.normal.label || button.normal.iconValue}" salvo.`,
+        ),
         valetError: null,
+        valetWarning: null,
       });
+      return true;
     } catch (err) {
-      set({ valetError: err instanceof Error ? err.message : String(err) });
+      set({
+        valetError: err instanceof Error ? err.message : String(err),
+        valetStatus: null,
+        valetWarning: null,
+      });
+      return false;
     }
   },
 
   removeValetButton: (buttonId) => {
     const store = getValetStore();
-    if (!store) return;
+    const lang = get().config.language;
+    if (!store) {
+      set({
+        valetError: pickLocale(
+          lang,
+          'Valet local storage unavailable in this environment.',
+          'Armazenamento local do Valet indisponível neste ambiente.',
+        ),
+        valetStatus: null,
+        valetWarning: null,
+      });
+      return;
+    }
     try {
-      const profileId = get().activeValetProfileId;
-      if (!profileId) return;
+      const profileId = get().activeValetProfileId || get().valetProfiles[0]?.id;
+      if (!profileId) {
+        set({
+          valetError: pickLocale(
+            lang,
+            'No active Valet profile selected.',
+            'Nenhum perfil do Valet ativo selecionado.',
+          ),
+          valetWarning: null,
+        });
+        return;
+      }
       store.removeButton(profileId, buttonId);
-      set({ valetProfiles: store.loadProfiles(), valetError: null });
+      set({
+        valetProfiles: store.loadProfiles(),
+        valetStatus: pickLocale(
+          lang,
+          'Button removed from Valet profile.',
+          'Botão removido do perfil Valet.',
+        ),
+        valetError: null,
+        valetWarning: null,
+      });
     } catch (err) {
-      set({ valetError: err instanceof Error ? err.message : String(err) });
+      set({ valetError: err instanceof Error ? err.message : String(err), valetWarning: null });
     }
   },
 
   reorderValetButtons: (orderedIds) => {
     const store = getValetStore();
-    if (!store) return;
+    const lang = get().config.language;
+    if (!store) {
+      set({
+        valetError: pickLocale(
+          lang,
+          'Valet local storage unavailable in this environment.',
+          'Armazenamento local do Valet indisponível neste ambiente.',
+        ),
+        valetWarning: null,
+      });
+      return;
+    }
     try {
-      const profileId = get().activeValetProfileId;
-      if (!profileId) return;
+      const profileId = get().activeValetProfileId || get().valetProfiles[0]?.id;
+      if (!profileId) {
+        set({
+          valetError: pickLocale(
+            lang,
+            'No active Valet profile selected.',
+            'Nenhum perfil do Valet ativo selecionado.',
+          ),
+          valetWarning: null,
+        });
+        return;
+      }
       store.reorderButtons(profileId, orderedIds);
-      set({ valetProfiles: store.loadProfiles(), valetError: null });
+      set({ valetProfiles: store.loadProfiles(), valetError: null, valetWarning: null });
     } catch (err) {
-      set({ valetError: err instanceof Error ? err.message : String(err) });
+      set({ valetError: err instanceof Error ? err.message : String(err), valetWarning: null });
     }
   },
 
-  importValetProfileFromFile: async (filePath) => {
-    const store = getValetStore();
-    if (!store) return;
+  importValetProfileFromFile: async (filePath, rawJsonOverride) => {
+    const lang = get().config.language;
     try {
-      let chosen = filePath;
-      if (!chosen) {
-        const picked = pickLocalFilesDialog('Importar Perfil Valet (.json)', ['json'], false);
-        chosen = picked[0];
+      let rawJson = '';
+      if (typeof rawJsonOverride === 'string') {
+        rawJson = rawJsonOverride.replace(/^\uFEFF/, '');
+        if (!rawJson.trim()) {
+          throw new Error(
+            pickLocale(lang, 'Valet profile JSON is empty.', 'JSON do perfil Valet vazio.'),
+          );
+        }
+        try {
+          JSON.parse(rawJson);
+        } catch {
+          throw new Error(
+            pickLocale(
+              lang,
+              'Valet profile JSON is malformed.',
+              'JSON do perfil Valet malformado.',
+            ),
+          );
+        }
       }
-      if (!chosen) return;
-      const fs = getNodeModule('fs');
-      const rawJson = fs.readFileSync(chosen, 'utf8');
+
+      const store = getValetStore();
+      if (!store) {
+        throw new Error(
+          pickLocale(
+            lang,
+            'Valet local storage unavailable in this environment.',
+            'Armazenamento local do Valet indisponível neste ambiente.',
+          ),
+        );
+      }
+
+      if (typeof rawJsonOverride !== 'string') {
+        let chosen = filePath ? normalizeLocalFilePath(filePath) : '';
+        if (!chosen) {
+          const picked = await pickLocalFilesDialogAsync({
+            title: pickLocale(lang, 'Import Valet Profile (.json)', 'Importar Perfil Valet (.json)'),
+            fileTypes: ['json'],
+            allowMultiple: false,
+          });
+          chosen = picked[0] ? normalizeLocalFilePath(picked[0]) : '';
+        }
+        if (!chosen) return;
+        const fs = getNodeModule('fs');
+        rawJson = fs.readFileSync(chosen, 'utf8').replace(/^\uFEFF/, '');
+        if (!rawJson.trim()) {
+          throw new Error(
+            pickLocale(lang, 'Valet profile JSON is empty.', 'JSON do perfil Valet vazio.'),
+          );
+        }
+        try {
+          JSON.parse(rawJson);
+        } catch {
+          throw new Error(
+            pickLocale(
+              lang,
+              'Valet profile JSON is malformed.',
+              'JSON do perfil Valet malformado.',
+            ),
+          );
+        }
+      }
+
       const imported = store.importProfileJson(rawJson);
       set({
         valetProfiles: store.loadProfiles(),
         activeValetProfileId: imported.id,
-        valetStatus: `Perfil "${imported.name}" importado.`,
+        valetStatus: pickLocale(
+          lang,
+          `Profile "${imported.name}" imported.`,
+          `Perfil "${imported.name}" importado.`,
+        ),
         valetError: null,
+        valetWarning: null,
       });
+      get().updateConfig({ activeValetProfileId: imported.id });
     } catch (err) {
-      set({ valetError: err instanceof Error ? err.message : String(err) });
+      set({
+        valetError: err instanceof Error ? err.message : String(err),
+        valetStatus: null,
+        valetWarning: null,
+      });
     }
   },
 
   exportValetProfileToFile: (profileId, outPath) => {
     const store = getValetStore();
-    if (!store) return;
+    const lang = get().config.language;
+    if (!store) {
+      set({
+        valetError: pickLocale(
+          lang,
+          'Valet local storage unavailable in this environment.',
+          'Armazenamento local do Valet indisponível neste ambiente.',
+        ),
+        valetStatus: null,
+        valetWarning: null,
+      });
+      return null;
+    }
     try {
-      const fs = getNodeModule('fs');
       const json = store.exportProfileJson(profileId);
-      fs.writeFileSync(outPath, json, 'utf8');
-      set({ valetStatus: `Perfil exportado em ${outPath}`, valetError: null });
+      const fs = getNodeModule('fs');
+      const pathMod = getNodeModule('path');
+      const safeStem = profileId.replace(/[^a-zA-Z0-9._-]+/g, '-') || 'valet-profile';
+      const resolved = resolveProfileExportTarget(
+        outPath,
+        pickLocale(lang, 'Export Valet Profile (.json)', 'Exportar Perfil Valet (.json)'),
+        store.dataDir,
+        `${safeStem}.valet.json`,
+      );
+      if (resolved.cancelled || !resolved.path) {
+        set({ valetError: null, valetWarning: null });
+        return null;
+      }
+      fs.mkdirSync(pathMod.dirname(resolved.path), { recursive: true });
+      writeAtomicUtf8(resolved.path, json);
+      set({
+        valetStatus: pickLocale(
+          lang,
+          `Profile exported to ${resolved.path}`,
+          `Perfil exportado em ${resolved.path}`,
+        ),
+        valetError: null,
+        valetWarning: null,
+      });
+      return resolved.path;
     } catch (err) {
-      set({ valetError: err instanceof Error ? err.message : String(err) });
+      set({
+        valetError: err instanceof Error ? err.message : String(err),
+        valetStatus: null,
+        valetWarning: null,
+      });
+      return null;
     }
   },
 
@@ -5797,7 +7033,22 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       valetPrefillSlot: null,
     }),
 
+  captureSequenceFrameDataUrl: async (stepFrames) => {
+    try {
+      return await hostApi.captureSequenceFramePreview(
+        typeof stepFrames === 'number' ? { stepFrames } : undefined,
+      );
+    } catch (err) {
+      return {
+        ok: false,
+        errorCode: 'CAPTURE_ERROR',
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+  },
+
   runValetSlotAction: async (action, slotLabel) => {
+    const lang = get().config.language;
     const placement = get().config.valetInsertPlacement ?? 'above-selection';
     const dataDir = getBackend()?.cfg.dataDir || getDefaultDataDir();
     const cacheDir = getBackend()?.cfg.getCacheDir() || `${dataDir}/cache`;
@@ -5807,7 +7058,13 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         if (action.toolId === 'adj-layer' || action.toolId === 'solid') {
           const snap = await hostApi.getSequenceSnapshotInfo();
           if (!snap.hasSequence) {
-            throw new Error('Abra uma sequência ativa no Premiere Pro.');
+            throw new Error(
+              pickLocale(
+                lang,
+                'Open an active sequence in Premiere Pro.',
+                'Abra uma sequência ativa no Premiere Pro.',
+              ),
+            );
           }
           const syntheticPrprojPath = ensureSyntheticMediaPrprojFile(cacheDir, {
             kind: action.toolId === 'adj-layer' ? 'adjustment' : 'solid',
@@ -5819,7 +7076,11 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
               den: snap.pixelAspectDen || 1,
             },
             colorHex: action.colorHex || '#000000',
-            name: slotLabel || (action.toolId === 'adj-layer' ? 'Camada de Ajuste' : 'Sólido'),
+            name:
+              slotLabel ||
+              (action.toolId === 'adj-layer'
+                ? pickLocale(lang, 'Adjustment Layer', 'Camada de Ajuste')
+                : pickLocale(lang, 'Solid', 'Sólido')),
           });
           const res = await hostApi.executeValetTool({
             toolId: action.toolId,
@@ -5829,11 +7090,26 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
             colorHex: action.colorHex,
             itemName: slotLabel,
           });
-          if (!res.ok) throw new Error(res.message || 'Falha ao inserir mídia sintética.');
+          if (!res.ok) {
+            throw new Error(
+              res.message ||
+                pickLocale(
+                  lang,
+                  'Failed to insert synthetic media.',
+                  'Falha ao inserir mídia sintética.',
+                ),
+            );
+          }
         } else if (action.toolId === 'freeze-frame') {
           const snap = await hostApi.getSequenceSnapshotInfo();
           if (!snap.hasSequence) {
-            throw new Error('Abra uma sequência ativa no Premiere Pro.');
+            throw new Error(
+              pickLocale(
+                lang,
+                'Open an active sequence in Premiere Pro.',
+                'Abra uma sequência ativa no Premiere Pro.',
+              ),
+            );
           }
           const outputPath = resolvePortableFreezePngPath(snap.projectPath || '', cacheDir);
           const res = await hostApi.executeValetTool({
@@ -5842,44 +7118,96 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
             placement,
             outputPath,
           });
-          if (!res.ok) throw new Error(res.message || 'Falha ao congelar frame.');
+          if (!res.ok) {
+            throw new Error(
+              res.message || pickLocale(lang, 'Failed to freeze frame.', 'Falha ao congelar frame.'),
+            );
+          }
           if (action.variant === 'shift' && res.data?.pngPath) {
             const clipCopy = await copyPngToClipboard(String(res.data.pngPath));
             if (!clipCopy.ok) {
-              throw new Error(clipCopy.error || 'Falha ao copiar frame congelado.');
+              throw new Error(
+                clipCopy.error ||
+                  pickLocale(
+                    lang,
+                    'Failed to copy frozen frame.',
+                    'Falha ao copiar frame congelado.',
+                  ),
+              );
             }
-            set({ valetStatus: 'Frame copiado para a área de transferência.' });
+            set({
+              valetStatus: pickLocale(
+                lang,
+                'Frame copied to clipboard.',
+                'Frame copiado para a área de transferência.',
+              ),
+            });
           }
         } else if (action.toolId === 'paste-image') {
           const snap = await hostApi.getSequenceSnapshotInfo();
           if (!snap.hasSequence) {
-            throw new Error('Abra uma sequência ativa no Premiere Pro.');
+            throw new Error(
+              pickLocale(
+                lang,
+                'Open an active sequence in Premiere Pro.',
+                'Abra uma sequência ativa no Premiere Pro.',
+              ),
+            );
           }
           const clipRead = await readClipboardImageToPng(snap.projectPath || '', cacheDir);
           if (!clipRead.ok || !clipRead.pngPath) {
-            throw new Error(clipRead.error || 'Nenhuma imagem encontrada na área de transferência.');
+            throw new Error(
+              clipRead.error ||
+                pickLocale(
+                  lang,
+                  'No image found in clipboard.',
+                  'Nenhuma imagem encontrada na área de transferência.',
+                ),
+            );
           }
           const res = await hostApi.executeValetTool({
             toolId: 'paste-image',
             placement,
             pngPath: clipRead.pngPath,
           });
-          if (!res.ok) throw new Error(res.message || 'Falha ao colar imagem.');
+          if (!res.ok) {
+            throw new Error(
+              res.message || pickLocale(lang, 'Failed to paste image.', 'Falha ao colar imagem.'),
+            );
+          }
         } else if (action.toolId === 'text-mogrt') {
+          const configuredMogrtPath = get().config.valetTextMogrtPath || '';
+          const mogrtPath = isNodeAvailable()
+            ? resolveDefaultTextMogrtPath(configuredMogrtPath) || ''
+            : configuredMogrtPath;
           const res = await hostApi.executeValetTool({
             toolId: 'text-mogrt',
             variant: action.variant,
             placement,
-            mogrtPath: get().config.valetTextMogrtPath || '',
+            mogrtPath,
           });
-          if (!res.ok) throw new Error(res.message || 'Configure o MOGRT de texto em Configurações.');
+          if (!res.ok) {
+            throw new Error(
+              res.message ||
+                pickLocale(
+                  lang,
+                  'Configure the text MOGRT in Settings.',
+                  'Configure o MOGRT de texto em Configurações.',
+                ),
+            );
+          }
         } else if (action.toolId === 'stagger-clips') {
           const res = await hostApi.executeValetTool({
             toolId: 'stagger-clips',
             variant: action.variant,
             frames: action.frames ?? get().config.valetStaggerFrames ?? 3,
           });
-          if (!res.ok) throw new Error(res.message || 'Falha ao escalonar clipes.');
+          if (!res.ok) {
+            throw new Error(
+              res.message ||
+                pickLocale(lang, 'Failed to stagger clips.', 'Falha ao escalonar clipes.'),
+            );
+          }
         } else if (action.toolId === 'marker') {
           const res = await hostApi.executeValetTool({
             toolId: 'marker',
@@ -5887,7 +7215,12 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
             colorIndex: 0,
             markerName: slotLabel || undefined,
           });
-          if (!res.ok) throw new Error(res.message || 'Falha ao criar marcador.');
+          if (!res.ok) {
+            throw new Error(
+              res.message ||
+                pickLocale(lang, 'Failed to create marker.', 'Falha ao criar marcador.'),
+            );
+          }
         } else {
           const res = await hostApi.executeValetTool({
             toolId: action.toolId,
@@ -5896,7 +7229,12 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
             frames: action.frames,
             colorHex: action.colorHex,
           });
-          if (!res.ok) throw new Error(res.message || `Falha em ${action.toolId}.`);
+          if (!res.ok) {
+            throw new Error(
+              res.message ||
+                pickLocale(lang, `Failed in ${action.toolId}.`, `Falha em ${action.toolId}.`),
+            );
+          }
         }
         void get().refreshClipEffects();
         void get().refreshAnimatedProperties();
@@ -5914,7 +7252,13 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
             p.name.toLowerCase() === action.presetName.toLowerCase(),
         );
         if (!found) {
-          throw new Error(`Preset .prfpset não encontrado: ${action.presetName}`);
+          throw new Error(
+            pickLocale(
+              lang,
+              `.prfpset preset not found: ${action.presetName}`,
+              `Preset .prfpset não encontrado: ${action.presetName}`,
+            ),
+          );
         }
         const edge = get().transitionEdge;
         await hostApi.applyEffectStackPreset({
@@ -5926,7 +7270,9 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       } else if (action.kind === 'plate') {
         const found = get().albertEffectPresets.find((p) => p.id === action.plateId);
         if (!found) {
-          throw new Error(`Plate não encontrado: ${action.plateId}`);
+          throw new Error(
+            pickLocale(lang, `Plate not found: ${action.plateId}`, `Plate não encontrado: ${action.plateId}`),
+          );
         }
         await get().applyEffectStackPreset(found);
       } else if (action.kind === 'mogrt') {
@@ -5968,7 +7314,9 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
           }
         }
         if (!trayItem) {
-          throw new Error(`Tray não encontrado: ${action.trayId}`);
+          throw new Error(
+            pickLocale(lang, `Tray not found: ${action.trayId}`, `Tray não encontrado: ${action.trayId}`),
+          );
         }
         await get().insertTrayItem(trayItem, action.mode ? { action: action.mode } : undefined);
         const trayErr = get().traysError;
@@ -5978,7 +7326,11 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       }
 
       if (slotLabel) {
-        set((s) => ({ valetStatus: s.valetStatus || `${slotLabel} executado.` }));
+        set((s) => ({
+          valetStatus:
+            s.valetStatus ||
+            pickLocale(s.config.language, `${slotLabel} executed.`, `${slotLabel} executado.`),
+        }));
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -5999,13 +7351,16 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       if (isRunningInCep()) {
         try {
           const snap = await hostApi.getSequenceSnapshotInfo();
-          if (snap.projectPath) {
+          if (snap?.projectPath) {
             projectPath = snap.projectPath;
             const pathMod = getNodeModule('path');
             projectName = pathMod.basename(snap.projectPath, pathMod.extname(snap.projectPath));
+          } else if (snap && (snap.hasProject === false || snap.projectPath === null || snap.projectPath === '')) {
+            projectPath = null;
+            projectName = null;
           }
         } catch {
-          // keep last known project path
+          // keep last known project path if host query fails
         }
       }
       const profiles = store.listProfiles(scope, projectPath, projectName);
@@ -6045,7 +7400,19 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
 
   createTraysProfile: (name) => {
     const store = getTrayStore();
-    if (!store) return null;
+    const lang = get().config.language;
+    if (!store) {
+      set({
+        traysError: pickLocale(
+          lang,
+          'Trays local storage unavailable in this environment.',
+          'Armazenamento local de Trays indisponível neste ambiente.',
+        ),
+        traysStatus: null,
+        traysWarning: null,
+      });
+      return null;
+    }
     try {
       const { traysScope, traysProjectPath, traysProjectName } = get();
       const created = store.createProfile(traysScope, traysProjectPath, traysProjectName, name);
@@ -6054,20 +7421,40 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         traysProfiles: profiles,
         activeTraysProfileId: created.id,
         traysItems: created.items,
-        traysStatus: `Perfil de Trays "${created.name}" criado.`,
+        traysStatus: pickLocale(
+          lang,
+          `Trays profile "${created.name}" created.`,
+          `Perfil de Trays "${created.name}" criado.`,
+        ),
         traysError: null,
         traysWarning: null,
       });
       return created;
     } catch (err) {
-      set({ traysError: err instanceof Error ? err.message : String(err), traysWarning: null });
+      set({
+        traysError: err instanceof Error ? err.message : String(err),
+        traysStatus: null,
+        traysWarning: null,
+      });
       return null;
     }
   },
 
   deleteTraysProfile: (profileId) => {
     const store = getTrayStore();
-    if (!store) return;
+    const lang = get().config.language;
+    if (!store) {
+      set({
+        traysError: pickLocale(
+          lang,
+          'Trays local storage unavailable in this environment.',
+          'Armazenamento local de Trays indisponível neste ambiente.',
+        ),
+        traysStatus: null,
+        traysWarning: null,
+      });
+      return;
+    }
     try {
       const { traysScope, traysProjectPath, traysProjectName } = get();
       const profiles = store.deleteProfile(traysScope, traysProjectPath, traysProjectName, profileId);
@@ -6077,29 +7464,71 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         traysProfiles: profiles,
         activeTraysProfileId: activeProfile?.id ?? '',
         traysItems: activeProfile?.items ?? [],
+        traysStatus: pickLocale(lang, 'Trays profile deleted.', 'Perfil de Trays excluído.'),
         traysError: null,
         traysWarning: null,
       });
     } catch (err) {
-      set({ traysError: err instanceof Error ? err.message : String(err), traysWarning: null });
+      set({
+        traysError: err instanceof Error ? err.message : String(err),
+        traysStatus: null,
+        traysWarning: null,
+      });
     }
   },
 
   captureTrayFromTimeline: async (opts) => {
     const store = getTrayStore();
-    if (!store) return null;
+    const lang = get().config.language;
+    if (!store) {
+      set({
+        traysError: pickLocale(
+          lang,
+          'Trays local storage unavailable in this environment.',
+          'Armazenamento local de Trays indisponível neste ambiente.',
+        ),
+        traysStatus: null,
+        traysWarning: null,
+      });
+      return null;
+    }
+    const generatedId =
+      opts?.id?.trim() ||
+      `tray-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
     set({ traysBusy: true, traysError: null, traysWarning: null });
     try {
-      const res = await hostApi.captureTraySelection(opts);
+      const capturePayload = {
+        ...(opts ?? {}),
+        id: generatedId,
+      };
+      const res = await hostApi.captureTraySelection(
+        capturePayload as NonNullable<Parameters<typeof hostApi.captureTraySelection>[0]>,
+      );
       if (!res.ok || !res.capture) {
-        throw new Error(res.message || 'Falha ao capturar seleção para Tray.');
+        throw new Error(
+          res.message ||
+            pickLocale(
+              lang,
+              'Failed to capture selection to Tray.',
+              'Falha ao capturar seleção para Tray.',
+            ),
+        );
       }
       const nowIso = new Date().toISOString();
+      const resolvedId =
+        res.capture.id && res.capture.id !== 'tray-capture' ? res.capture.id : generatedId;
       const item: TrayItem = {
         ...res.capture,
+        id: resolvedId,
         createdAt: res.capture.createdAt || nowIso,
         updatedAt: res.capture.updatedAt || nowIso,
       };
+      if (item.clips.some((c) => buildTrayComponentsHaveKeyframes(c.effects))) {
+        const uxpClips = await inspectActiveSelectionKeyframesViaUxp();
+        if (uxpClips.length > 0) {
+          enrichTrayItemWithUxpKeyframes(item, uxpClips);
+        }
+      }
       const { traysScope, traysProjectPath, traysProjectName } = get();
       const profilesBefore =
         get().traysProfiles.length > 0
@@ -6109,7 +7538,13 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         profilesBefore.find((p) => p.id === get().activeTraysProfileId)?.id ??
         profilesBefore[0]?.id;
       if (!profileId) {
-        throw new Error('Nenhum perfil de Tray disponível para salvar.');
+        throw new Error(
+          pickLocale(
+            lang,
+            'No Tray profile available to save.',
+            'Nenhum perfil de Tray disponível para salvar.',
+          ),
+        );
       }
       const updatedProfile = store.upsertTrayItem(
         traysScope,
@@ -6124,14 +7559,18 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         traysProfiles: profiles,
         activeTraysProfileId: updatedProfile.id,
         traysItems: updatedProfile.items,
-        traysStatus: `Tray "${savedItem.name}" salvo (${savedItem.clips.length} clipe(s)).`,
+        traysStatus: pickLocale(
+          lang,
+          `Tray "${savedItem.name}" saved (${savedItem.clips.length} clip(s)).`,
+          `Tray "${savedItem.name}" salvo (${savedItem.clips.length} clipe(s)).`,
+        ),
         traysError: null,
         traysWarning: null,
       });
       return savedItem;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      set({ traysError: msg, traysWarning: null });
+      set({ traysError: msg, traysStatus: null, traysWarning: null });
       return null;
     } finally {
       set({ traysBusy: false });
@@ -6149,7 +7588,11 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       tray,
       insertOpts: mergedOpts,
       invoke: (payload) => hostApi.insertTraySelection(payload),
-      failFallback: `Falha ao aplicar Tray "${tray.name}".`,
+      failFallback: pickLocale(
+        get().config.language,
+        `Failed to apply Tray "${tray.name}".`,
+        `Falha ao aplicar Tray "${tray.name}".`,
+      ),
     });
   },
 
@@ -6180,8 +7623,15 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       await executeTrayHostAction(set, get, {
         tray,
         insertOpts: mergedOpts,
-        invoke: (payload) => hostApi.dropBricksTray(payload),
-        failFallback: `Falha ao soltar Tray "${tray.name}" na timeline.`,
+        invoke: (payload) =>
+          payload.isDropContext && typeof payload.forcedAnchorTicks === 'number'
+            ? hostApi.insertTraySelection(payload)
+            : hostApi.dropBricksTray(payload),
+        failFallback: pickLocale(
+          get().config.language,
+          `Failed to drop Tray "${tray.name}" onto timeline.`,
+          `Falha ao soltar Tray "${tray.name}" na timeline.`,
+        ),
         isDrop: true,
       });
     } finally {
@@ -6191,7 +7641,19 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
 
   updateTrayItem: (item) => {
     const store = getTrayStore();
-    if (!store) return;
+    const lang = get().config.language;
+    if (!store) {
+      set({
+        traysError: pickLocale(
+          lang,
+          'Trays local storage unavailable in this environment.',
+          'Armazenamento local de Trays indisponível neste ambiente.',
+        ),
+        traysStatus: null,
+        traysWarning: null,
+      });
+      return;
+    }
     try {
       const { traysScope, traysProjectPath, traysProjectName, activeTraysProfileId } = get();
       const updated = store.upsertTrayItem(
@@ -6205,17 +7667,34 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       set({
         traysProfiles: profiles,
         traysItems: updated.items,
+        traysStatus: pickLocale(
+          lang,
+          `Tray "${item.name}" updated.`,
+          `Tray "${item.name}" atualizado.`,
+        ),
         traysError: null,
         traysWarning: null,
       });
     } catch (err) {
-      set({ traysError: err instanceof Error ? err.message : String(err) });
+      set({ traysError: err instanceof Error ? err.message : String(err), traysStatus: null });
     }
   },
 
   duplicateTrayItem: (itemId) => {
     const store = getTrayStore();
-    if (!store) return;
+    const lang = get().config.language;
+    if (!store) {
+      set({
+        traysError: pickLocale(
+          lang,
+          'Trays local storage unavailable in this environment.',
+          'Armazenamento local de Trays indisponível neste ambiente.',
+        ),
+        traysStatus: null,
+        traysWarning: null,
+      });
+      return;
+    }
     try {
       const { traysScope, traysProjectPath, traysProjectName, activeTraysProfileId } = get();
       const updated = store.duplicateTrayItem(
@@ -6229,17 +7708,30 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       set({
         traysProfiles: profiles,
         traysItems: updated.items,
+        traysStatus: pickLocale(lang, 'Tray duplicated.', 'Tray duplicado.'),
         traysError: null,
         traysWarning: null,
       });
     } catch (err) {
-      set({ traysError: err instanceof Error ? err.message : String(err) });
+      set({ traysError: err instanceof Error ? err.message : String(err), traysStatus: null });
     }
   },
 
   deleteTrayItem: (itemId) => {
     const store = getTrayStore();
-    if (!store) return;
+    const lang = get().config.language;
+    if (!store) {
+      set({
+        traysError: pickLocale(
+          lang,
+          'Trays local storage unavailable in this environment.',
+          'Armazenamento local de Trays indisponível neste ambiente.',
+        ),
+        traysStatus: null,
+        traysWarning: null,
+      });
+      return;
+    }
     try {
       const { traysScope, traysProjectPath, traysProjectName, activeTraysProfileId } = get();
       const updated = store.removeTrayItem(
@@ -6253,26 +7745,85 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       set({
         traysProfiles: profiles,
         traysItems: updated.items,
+        traysStatus: pickLocale(lang, 'Tray deleted.', 'Tray excluído.'),
         traysError: null,
         traysWarning: null,
       });
     } catch (err) {
-      set({ traysError: err instanceof Error ? err.message : String(err) });
+      set({ traysError: err instanceof Error ? err.message : String(err), traysStatus: null });
     }
   },
 
-  importTraysProfileFromFile: async (filePath) => {
-    const store = getTrayStore();
-    if (!store) return;
+  importTraysProfileFromFile: async (filePath, rawJsonOverride) => {
+    const lang = get().config.language;
     try {
-      let chosen = filePath;
-      if (!chosen) {
-        const picked = pickLocalFilesDialog('Importar Perfil de Trays (.json)', ['json'], false);
-        chosen = picked[0];
+      let rawJson = '';
+      if (typeof rawJsonOverride === 'string') {
+        rawJson = rawJsonOverride.replace(/^\uFEFF/, '');
+        if (!rawJson.trim()) {
+          throw new Error(
+            pickLocale(lang, 'Trays profile JSON is empty.', 'JSON do perfil de Trays vazio.'),
+          );
+        }
+        try {
+          JSON.parse(rawJson);
+        } catch {
+          throw new Error(
+            pickLocale(
+              lang,
+              'Trays profile JSON is malformed.',
+              'JSON do perfil de Trays malformado.',
+            ),
+          );
+        }
       }
-      if (!chosen) return;
-      const fs = getNodeModule('fs');
-      const rawJson = fs.readFileSync(chosen, 'utf8');
+
+      const store = getTrayStore();
+      if (!store) {
+        throw new Error(
+          pickLocale(
+            lang,
+            'Trays local storage unavailable in this environment.',
+            'Armazenamento local de Trays indisponível neste ambiente.',
+          ),
+        );
+      }
+
+      if (typeof rawJsonOverride !== 'string') {
+        let chosen = filePath ? normalizeLocalFilePath(filePath) : '';
+        if (!chosen) {
+          const picked = await pickLocalFilesDialogAsync({
+            title: pickLocale(
+              lang,
+              'Import Trays Profile (.json)',
+              'Importar Perfil de Trays (.json)',
+            ),
+            fileTypes: ['json'],
+            allowMultiple: false,
+          });
+          chosen = picked[0] ? normalizeLocalFilePath(picked[0]) : '';
+        }
+        if (!chosen) return;
+        const fs = getNodeModule('fs');
+        rawJson = fs.readFileSync(chosen, 'utf8').replace(/^\uFEFF/, '');
+        if (!rawJson.trim()) {
+          throw new Error(
+            pickLocale(lang, 'Trays profile JSON is empty.', 'JSON do perfil de Trays vazio.'),
+          );
+        }
+        try {
+          JSON.parse(rawJson);
+        } catch {
+          throw new Error(
+            pickLocale(
+              lang,
+              'Trays profile JSON is malformed.',
+              'JSON do perfil de Trays malformado.',
+            ),
+          );
+        }
+      }
+
       const { traysScope, traysProjectPath, traysProjectName } = get();
       const imported = store.importTrayProfileJson(
         traysScope,
@@ -6285,20 +7836,39 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         traysProfiles: profiles,
         activeTraysProfileId: imported.id,
         traysItems: imported.items,
-        traysStatus: `Perfil "${imported.name}" importado.`,
+        traysStatus: pickLocale(
+          lang,
+          `Profile "${imported.name}" imported.`,
+          `Perfil "${imported.name}" importado.`,
+        ),
         traysError: null,
         traysWarning: null,
       });
     } catch (err) {
-      set({ traysError: err instanceof Error ? err.message : String(err) });
+      set({
+        traysError: err instanceof Error ? err.message : String(err),
+        traysStatus: null,
+        traysWarning: null,
+      });
     }
   },
 
   exportTraysProfileToFile: (profileId, outPath) => {
     const store = getTrayStore();
-    if (!store) return;
+    const lang = get().config.language;
+    if (!store) {
+      set({
+        traysError: pickLocale(
+          lang,
+          'Trays local storage unavailable in this environment.',
+          'Armazenamento local de Trays indisponível neste ambiente.',
+        ),
+        traysStatus: null,
+        traysWarning: null,
+      });
+      return null;
+    }
     try {
-      const fs = getNodeModule('fs');
       const { traysScope, traysProjectPath, traysProjectName } = get();
       const json = store.exportTrayProfileJson(
         traysScope,
@@ -6306,14 +7876,39 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         traysProjectName,
         profileId,
       );
-      fs.writeFileSync(outPath, json, 'utf8');
+      const fs = getNodeModule('fs');
+      const pathMod = getNodeModule('path');
+      const baseDir = store.generalDataDir?.trim() || getDefaultDataDir();
+      const safeStem = profileId.replace(/[^a-zA-Z0-9._-]+/g, '-') || 'trays-profile';
+      const resolved = resolveProfileExportTarget(
+        outPath,
+        pickLocale(lang, 'Export Trays Profile (.json)', 'Exportar Perfil de Trays (.json)'),
+        baseDir,
+        `${safeStem}.trays.json`,
+      );
+      if (resolved.cancelled || !resolved.path) {
+        set({ traysError: null, traysWarning: null });
+        return null;
+      }
+      fs.mkdirSync(pathMod.dirname(resolved.path), { recursive: true });
+      writeAtomicUtf8(resolved.path, json);
       set({
-        traysStatus: `Perfil de Trays exportado em ${outPath}`,
+        traysStatus: pickLocale(
+          lang,
+          `Trays profile exported to ${resolved.path}`,
+          `Perfil de Trays exportado em ${resolved.path}`,
+        ),
         traysError: null,
         traysWarning: null,
       });
+      return resolved.path;
     } catch (err) {
-      set({ traysError: err instanceof Error ? err.message : String(err) });
+      set({
+        traysError: err instanceof Error ? err.message : String(err),
+        traysStatus: null,
+        traysWarning: null,
+      });
+      return null;
     }
   },
 
@@ -6354,8 +7949,16 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
           lastError: null,
         },
         statusMessage: res.hasUpdate
-          ? `Nova versão disponível: v${res.manifest.version}`
-          : `Albert está atualizado (v${res.currentVersion}).`,
+          ? pickLocale(
+              get().config.language,
+              `New version available: v${res.manifest.version}`,
+              `Nova versão disponível: v${res.manifest.version}`,
+            )
+          : pickLocale(
+              get().config.language,
+              `Albert is up to date (v${res.currentVersion}).`,
+              `Albert está atualizado (v${res.currentVersion}).`,
+            ),
       }));
     } catch (err) {
       set((s) => ({
@@ -6388,7 +7991,11 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         updaterStagedDir: staged.stagedDir,
         updaterStagedVersion: staged.version,
         updaterState: { ...s.updaterState, downloading: false, lastError: null },
-        statusMessage: `Atualização v${staged.version} pronta para instalação.`,
+        statusMessage: pickLocale(
+          get().config.language,
+          `Update v${staged.version} ready to install.`,
+          `Atualização v${staged.version} pronta para instalação.`,
+        ),
       }));
     } catch (err) {
       set((s) => ({
@@ -6410,7 +8017,11 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       set((s) => ({
         updaterState: {
           ...s.updaterState,
-          lastError: 'Diretório da extensão CEP não identificado para troca automática.',
+          lastError: pickLocale(
+            s.config.language,
+            'CEP extension directory not identified for automatic swap.',
+            'Diretório da extensão CEP não identificado para troca automática.',
+          ),
         },
       }));
       return;
@@ -6429,7 +8040,11 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
           pendingResult: { status: 'pending', version },
           lastError: null,
         },
-        statusMessage: `Atualização v${version} armada: será instalada ao fechar o Premiere Pro.`,
+        statusMessage: pickLocale(
+          get().config.language,
+          `Update v${version} armed: will be installed when Premiere Pro closes.`,
+          `Atualização v${version} armada: será instalada ao fechar o Premiere Pro.`,
+        ),
       }));
     } catch (err) {
       set((s) => ({
@@ -6442,21 +8057,38 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   },
 
   installLocalUpdatePackage: async (zipPath) => {
-    if (!isNodeAvailable()) return;
-    let chosen = zipPath;
-    if (!chosen) {
-      const picked = pickLocalFilesDialog(
-        'Selecionar pacote do Albert (.zip / .zxp)',
-        ['zip', 'zxp'],
-        false,
-      );
-      chosen = picked[0];
+    const lang = get().config.language;
+    if (!isNodeAvailable()) {
+      set((s) => ({
+        updaterState: {
+          ...s.updaterState,
+          lastError: pickLocale(
+            lang,
+            'Local package installation unavailable outside CEP/Node environment.',
+            'Instalação local de pacotes indisponível fora do ambiente CEP/Node.',
+          ),
+        },
+      }));
+      return;
     }
-    if (!chosen) return;
-    set((s) => ({
-      updaterState: { ...s.updaterState, downloading: true, lastError: null },
-    }));
     try {
+      let chosen = zipPath ? normalizeLocalFilePath(zipPath) : '';
+      if (!chosen) {
+        const picked = await pickLocalFilesDialogAsync({
+          title: pickLocale(
+            lang,
+            'Select Albert package (.zip / .zxp)',
+            'Selecionar pacote do Albert (.zip / .zxp)',
+          ),
+          fileTypes: ['zip', 'zxp'],
+          allowMultiple: false,
+        });
+        chosen = picked[0] ? normalizeLocalFilePath(picked[0]) : '';
+      }
+      if (!chosen) return;
+      set((s) => ({
+        updaterState: { ...s.updaterState, downloading: true, lastError: null },
+      }));
       const dataDir = getBackend()?.cfg.dataDir || getDefaultDataDir();
       const staged = await stageUpdateFromPackage(chosen, { dataDir });
       const extRoot = resolveExtensionRootDir();
@@ -6479,8 +8111,16 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
           lastError: null,
         },
         statusMessage: extRoot
-          ? `Pacote v${staged.version} validado e armado para instalação ao fechar o Premiere.`
-          : `Pacote v${staged.version} validado em ${staged.stagedDir}.`,
+          ? pickLocale(
+              s.config.language,
+              `Package v${staged.version} validated and armed to install when Premiere closes.`,
+              `Pacote v${staged.version} validado e armado para instalação ao fechar o Premiere.`,
+            )
+          : pickLocale(
+              s.config.language,
+              `Package v${staged.version} validated at ${staged.stagedDir}.`,
+              `Pacote v${staged.version} validado em ${staged.stagedDir}.`,
+            ),
       }));
     } catch (err) {
       set((s) => ({
@@ -6515,3 +8155,9 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     }));
   },
 }));
+
+useAlbertStore.subscribe((state, prevState) => {
+  if (state.config.language !== prevState.config.language) {
+    setCepBridgeLanguage(state.config.language);
+  }
+});

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../src/client/state/useAlbertStore', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/client/state/useAlbertStore')>();
@@ -18,6 +18,8 @@ vi.mock('../src/client/state/useAlbertStore', async (importOriginal) => {
 });
 
 import { App } from '../src/client/App';
+import { EffectsPanel } from '../src/client/components/EffectsPanel';
+import { ValetSlotEditorModal } from '../src/client/components/ValetSlotEditorModal';
 import { useAlbertStore } from '../src/client/state/useAlbertStore';
 import {
   createSinglePaneWorkspace,
@@ -40,6 +42,22 @@ import {
 import { hostApi } from '../src/client/cepBridge';
 
 describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
+  let prevLanguageConfig: ReturnType<typeof useAlbertStore.getState>['config'] | null = null;
+
+  beforeEach(() => {
+    prevLanguageConfig = useAlbertStore.getState().config;
+    useAlbertStore.setState({
+      config: { ...prevLanguageConfig, language: 'pt-BR' },
+    });
+  });
+
+  afterEach(() => {
+    if (prevLanguageConfig) {
+      useAlbertStore.setState({ config: prevLanguageConfig });
+      prevLanguageConfig = null;
+    }
+  });
+
   it('renders Effects + Curves simultaneously side-by-side with splitters, tab chrome, and zero draggable="true"', () => {
     const prevWs = useAlbertStore.getState().workspace;
     const prevTab = useAlbertStore.getState().activeTab;
@@ -352,18 +370,25 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
     }
   });
 
-  it('renders dockable ValetPanel (Botões + Trays) and ValetSlotEditorModal cleanly via SSR', () => {
+  it('renders dockable ValetPanel (Botões + Trays), Trays banners/badges, ValetSlotEditorModal validation, and responsive CEP 11 CSS cleanly', () => {
     const prevWs = useAlbertStore.getState().workspace;
     const prevSub = useAlbertStore.getState().valetSubView;
     const prevEd = useAlbertStore.getState().valetEditorOpen;
+    const prevPrefill = useAlbertStore.getState().valetPrefillSlot;
     const prevProfiles = useAlbertStore.getState().valetProfiles;
     const prevActive = useAlbertStore.getState().activeValetProfileId;
+    const prevTraysItems = useAlbertStore.getState().traysItems;
+    const prevTraysErr = useAlbertStore.getState().traysError;
+    const prevValetErr = useAlbertStore.getState().valetError;
 
     try {
       useAlbertStore.setState({
         workspace: createSinglePaneWorkspace('valet'),
         valetSubView: 'buttons',
         valetEditorOpen: false,
+        valetPrefillSlot: null,
+        valetError: null,
+        traysError: null,
         valetProfiles: [
           {
             id: 'default',
@@ -386,27 +411,75 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
           },
         ],
         activeValetProfileId: 'default',
+        traysItems: [
+          {
+            id: 'tray-ssr-cut',
+            name: 'Simple Shapes Cut',
+            folder: 'Transitions',
+            host: 'PPRO',
+            createdAt: '2026-12-06T00:00:00Z',
+            updatedAt: '2026-12-06T00:00:00Z',
+            totalDurationTicks: '254016000000',
+            videoClipCount: 1,
+            audioClipCount: 0,
+            savedStartTicks: '0',
+            defaultInsertOptions: {
+              action: 'insert',
+              alignAt: 'transition-cut',
+              durationMode: 'saved',
+              trackPlacement: 'relative',
+              collisionMode: 'stack-up',
+            },
+            clips: [],
+          },
+        ],
       });
       const buttonsHtml = renderToStaticMarkup(React.createElement(App));
       expect(buttonsHtml).toContain('valet-panel');
       expect(buttonsHtml).toContain('Ajuste');
       expect(buttonsHtml).not.toContain('draggable="true"');
 
-      useAlbertStore.setState({ valetSubView: 'trays', valetEditorOpen: true });
+      // Trays subview renders feedback close button, Corte badge, and ValetSlotEditorModal validates empty badge sigla
+      useAlbertStore.setState({
+        valetSubView: 'trays',
+        valetEditorOpen: true,
+        valetError: 'Erro ao fixar Tray',
+        traysError: 'Erro ao inserir Tray',
+        valetPrefillSlot: {
+          label: 'FX',
+          iconType: 'badge',
+          iconValue: '',
+          action: { kind: 'tool', toolId: 'adj-layer' },
+        },
+      });
       const traysAndModalHtml = renderToStaticMarkup(React.createElement(App));
       expect(traysAndModalHtml).toContain('trays-subview');
       expect(traysAndModalHtml).toContain('Capturar Seleção da Timeline');
+      expect(traysAndModalHtml).toContain('tray-kind-badge is-transition-cut');
+      expect(traysAndModalHtml).toContain('Corte');
+      expect(traysAndModalHtml).toContain('valet-feedback error');
+      expect(traysAndModalHtml).toContain('Erro ao fixar Tray');
+      expect(traysAndModalHtml).toContain('Erro ao inserir Tray');
+      expect(traysAndModalHtml).toContain('valet-feedback-close');
       expect(traysAndModalHtml).toContain('valet-editor-modal');
+      expect(traysAndModalHtml).toContain('Digite uma sigla (1 a 5 caracteres) para a página Normal.');
 
-      // BrowsePanel includes PointerEvents splitter without max-height 118px CSS lock
-      useAlbertStore.setState({ workspace: createSinglePaneWorkspace('browse') });
-      const browseHtml = renderToStaticMarkup(React.createElement(App));
-      expect(browseHtml).toContain('browse-splitter');
-      expect(browseHtml).toContain('aria-label="Redimensionar painel de pastas do Browse"');
+      // Valet/Trays CSS uses ResizeObserver class fallbacks (.is-compact/.ws-pane-compact) rather than @container and fills 100% pane without horizontal overflow
       const css = fs.readFileSync(
         path.resolve(__dirname, '../src/client/styles/theme.css'),
         'utf8',
       );
+      expect(css).not.toMatch(/@container[^}]*\.(valet-|tray-|trays-)/s);
+      expect(css).toContain('.valet-panel.is-compact .trays-profile-row .valet-select');
+      expect(css).toContain('.ws-group.ws-pane-compact .trays-profile-row .valet-select');
+      expect(css).toContain('.valet-panel .icon-btn');
+      expect(css).toContain('.trays-subview');
+
+      // BrowsePanel includes PointerEvents splitter without max-height 118px CSS lock
+      useAlbertStore.setState({ workspace: createSinglePaneWorkspace('browse'), valetEditorOpen: false });
+      const browseHtml = renderToStaticMarkup(React.createElement(App));
+      expect(browseHtml).toContain('browse-splitter');
+      expect(browseHtml).toContain('aria-label="Redimensionar painel de pastas do Browse"');
       expect(css).not.toContain('max-height: 118px');
       expect(css).toContain('.browse-splitter.is-stacked');
     } finally {
@@ -414,8 +487,12 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
         workspace: prevWs,
         valetSubView: prevSub,
         valetEditorOpen: prevEd,
+        valetPrefillSlot: prevPrefill,
         valetProfiles: prevProfiles,
         activeValetProfileId: prevActive,
+        traysItems: prevTraysItems,
+        traysError: prevTraysErr,
+        valetError: prevValetErr,
       });
     }
   });
@@ -438,5 +515,421 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
       'utf8',
     );
     expect(faviconSvg).toContain('M 80 26 C 46 38, 22 64, 20 82');
+  });
+
+  it('renders pinned bottom Valet dock without pane header when valetPinnedBottom is true, and EffectsPanel Trays (N) sub-tab', () => {
+    const prevWs = useAlbertStore.getState().workspace;
+    const prevCfg = useAlbertStore.getState().config;
+    const prevTraysItems = useAlbertStore.getState().traysItems;
+
+    try {
+      useAlbertStore.setState({
+        workspace: createSinglePaneWorkspace('effects'),
+        traysItems: [
+          {
+            id: 'tray-fx-1',
+            name: 'Punch In',
+            folder: 'General',
+            host: 'PPRO',
+            createdAt: '2026-12-06T00:00:00Z',
+            updatedAt: '2026-12-06T00:00:00Z',
+            totalDurationTicks: '254016000000',
+            videoClipCount: 1,
+            audioClipCount: 0,
+            savedStartTicks: '0',
+            defaultInsertOptions: {
+              action: 'insert',
+              alignAt: 'playhead',
+              durationMode: 'saved',
+              trackPlacement: 'relative',
+              collisionMode: 'stack-up',
+            },
+            clips: [],
+          },
+        ],
+        config: {
+          ...prevCfg,
+          language: 'pt-BR',
+          valetPinnedBottom: false,
+          valetPinnedHeight: 132,
+        },
+      });
+
+      const unpinnedHtml = renderToStaticMarkup(React.createElement(App));
+      expect(unpinnedHtml).not.toContain('albert-bottom-valet-dock');
+      // EffectsPanel inside workspace shows Presets, Efeitos, and Trays (1) sub-tabs
+      expect(unpinnedHtml).toContain('Presets (');
+      expect(unpinnedHtml).toContain('Efeitos (');
+      expect(unpinnedHtml).toContain('Trays (1)');
+
+      useAlbertStore.setState({
+        config: {
+          ...prevCfg,
+          language: 'pt-BR',
+          valetPinnedBottom: true,
+          valetPinnedHeight: 132,
+        },
+      });
+
+      const pinnedHtml = renderToStaticMarkup(React.createElement(App));
+      expect(pinnedHtml).toContain('class="albert-bottom-valet-dock"');
+      const dockStart = pinnedHtml.indexOf('class="albert-bottom-valet-dock"');
+      const statusStart = pinnedHtml.indexOf('<footer class="status-bar">');
+      expect(dockStart).toBeGreaterThan(-1);
+      expect(statusStart).toBeGreaterThan(dockStart);
+      const dockHtml = pinnedHtml.slice(dockStart, statusStart);
+      expect(dockHtml).toContain('height:132px');
+      expect(dockHtml).toContain('class="albert-bottom-valet-resizer"');
+      expect(dockHtml).toContain('valet-panel');
+      expect(dockHtml).not.toContain('ws-pane-tabs');
+      expect(dockHtml).not.toContain('>Valet<');
+
+      // Direct EffectsPanel render with initialSubView="trays" mounts TraysSubView cleanly
+      const effectsTraysHtml = renderToStaticMarkup(
+        React.createElement(EffectsPanel, { initialSubView: 'trays' }),
+      );
+      expect(effectsTraysHtml).toContain('Trays (1)');
+      expect(effectsTraysHtml).toContain('trays-subview');
+      expect(effectsTraysHtml).toContain('Punch In');
+
+      const css = fs.readFileSync(
+        path.resolve(__dirname, '../src/client/styles/theme.css'),
+        'utf8',
+      );
+      expect(css).toContain('.albert-bottom-valet-dock');
+      expect(css).toContain('.albert-bottom-valet-resizer');
+      expect(css).toContain('grid-template-columns: repeat(3, minmax(0, 1fr));');
+      expect(css).not.toMatch(/\.effects-subtabs\s*\{[^}]*repeat\(2,/s);
+    } finally {
+      useAlbertStore.setState({
+        workspace: prevWs,
+        config: prevCfg,
+        traysItems: prevTraysItems,
+      });
+    }
+  });
+
+  it('renders Premiere-style minimalist EffectsPanel unified tree (Favorites, Presets, Trays, Catalog), slim topbar, and footer bar', () => {
+    const prevCatalog = useAlbertStore.getState().effectsCatalog;
+    const prevPresets = useAlbertStore.getState().albertEffectPresets;
+    const prevFavs = useAlbertStore.getState().favoriteEffects;
+    const prevExpanded = useAlbertStore.getState().expandedEffectFolders;
+    const prevTrays = useAlbertStore.getState().traysItems;
+    const prevClipFx = useAlbertStore.getState().clipEffectsState;
+
+    try {
+      useAlbertStore.setState({
+        effectsCatalog: {
+          videoEffects: ['Lumetri Color', 'Gaussian Blur'],
+          audioEffects: ['Parametric Equalizer'],
+          videoTransitions: ['Cross Dissolve'],
+          audioTransitions: ['Constant Power'],
+        },
+        favoriteEffects: new Set(['videoEffect:Lumetri Color']),
+        albertEffectPresets: [
+          {
+            id: 'plate-ssr-1',
+            name: 'Warm Cine Look',
+            source: 'albert',
+            folderPath: 'Plates',
+            createdAt: '2026-12-06T00:00:00Z',
+            components: [
+              {
+                matchName: 'AE.ADBE Lumetri',
+                displayName: 'Lumetri Color',
+                mediaType: 'video',
+                params: [],
+              },
+            ],
+          },
+        ],
+        traysItems: [
+          {
+            id: 'tray-tree-1',
+            name: 'Zoom Punch',
+            folder: 'General',
+            host: 'PPRO',
+            createdAt: '2026-12-06T00:00:00Z',
+            updatedAt: '2026-12-06T00:00:00Z',
+            totalDurationTicks: '254016000000',
+            videoClipCount: 1,
+            audioClipCount: 0,
+            savedStartTicks: '0',
+            defaultInsertOptions: {
+              action: 'insert',
+              alignAt: 'playhead',
+              durationMode: 'saved',
+              trackPlacement: 'relative',
+              collisionMode: 'stack-up',
+            },
+            clips: [],
+          },
+        ],
+        expandedEffectFolders: {
+          '__virtual__/favorites': true,
+          '__virtual__/presets': true,
+          '__virtual__/trays': true,
+        },
+        clipEffectsState: {
+          hasSequence: true,
+          clipNodeId: 'clip-fx-1',
+          clipName: 'A001_C004.mov',
+          trackLabel: 'V1',
+          mediaType: 'video',
+          durationSeconds: 3,
+          fps: 24,
+          playheadRatio: 0,
+          sequenceWidth: 1920,
+          sequenceHeight: 1080,
+          components: [],
+        },
+      });
+
+      const html = renderToStaticMarkup(React.createElement(EffectsPanel));
+      expect(html).toContain('class="effects-topbar"');
+      expect(html).toContain('class="effects-subtabs"');
+      expect(html).toContain('Efeitos (5)');
+      expect(html).toContain('Plates (1)');
+      expect(html).toContain('Presets (1)');
+      expect(html).toContain('Trays (1)');
+      // Filter drawer hidden by default
+      expect(html).not.toContain('class="effects-filter-drawer"');
+      expect(html).not.toContain('class="effects-catalog-hint"');
+      // Unified Premiere tree folders + expanded leaf rows
+      expect(html).toContain('Favoritos');
+      expect(html).toContain('Lumetri Color');
+      expect(html).toContain('Warm Cine Look');
+      expect(html).toContain('Zoom Punch');
+      expect(html).toContain('Audio Effects');
+      expect(html).toContain('Video Effects');
+      // Minimalist footer bar with clip shortcut
+      expect(html).toContain('class="effects-footer-bar"');
+      expect(html).toContain('A001_C004.mov');
+
+      // Direct Plates sub-view shows only Albert Plates and excludes Premiere .prfpset files
+      const prevPrfPresets = useAlbertStore.getState().premiereEffectPresets;
+      try {
+        useAlbertStore.setState({
+          premiereEffectPresets: [
+            {
+              id: 'prf-1',
+              name: 'Prfpset Transition Only',
+              source: 'prfpset',
+              folderPath: 'Transitions',
+              createdAt: '2026-12-06T00:00:00Z',
+              components: [],
+            },
+          ],
+        });
+        const platesHtml = renderToStaticMarkup(
+          React.createElement(EffectsPanel, { initialSubView: 'plates' }),
+        );
+        expect(platesHtml).toContain('Plates (1)');
+        expect(platesHtml).toContain('Presets (2)');
+        expect(platesHtml).toContain('Warm Cine Look');
+        expect(platesHtml).not.toContain('Prfpset Transition Only');
+      } finally {
+        useAlbertStore.setState({ premiereEffectPresets: prevPrfPresets });
+      }
+
+      const css = fs.readFileSync(
+        path.resolve(__dirname, '../src/client/styles/theme.css'),
+        'utf8',
+      );
+      expect(css).toContain('.effects-topbar');
+      expect(css).toContain('.effects-filter-drawer');
+      expect(css).toContain('.effects-footer-bar');
+      expect(css).toContain('.effects-row-actions');
+      expect(css).toContain('repeat(4, minmax(0, 1fr))');
+    } finally {
+      useAlbertStore.setState({
+        effectsCatalog: prevCatalog,
+        albertEffectPresets: prevPresets,
+        favoriteEffects: prevFavs,
+        expandedEffectFolders: prevExpanded,
+        traysItems: prevTrays,
+        clipEffectsState: prevClipFx,
+      });
+    }
+  });
+
+  it('promotes pinned effect and preset folders to the top of EffectsPanel and sorts pinned subfolders first', () => {
+    const prevState = useAlbertStore.getState();
+    const prevConfig = prevState.config;
+    const prevCatalog = prevState.effectsCatalog;
+    const prevPresets = prevState.albertEffectPresets;
+    const prevPrfPresets = prevState.premiereEffectPresets;
+    const prevExpanded = prevState.expandedEffectFolders;
+
+    try {
+      useAlbertStore.setState({
+        config: {
+          ...prevConfig,
+          language: 'en',
+          pinnedEffectFolders: [],
+        },
+        effectsCatalog: {
+          videoEffects: ['Gaussian Blur', 'Warp Stabilizer'],
+          audioEffects: ['Parametric Equalizer'],
+          videoTransitions: [],
+          audioTransitions: [],
+        },
+        albertEffectPresets: [
+          {
+            id: 'preset-alpha',
+            name: 'Alpha Stack',
+            source: 'albert',
+            folderPath: 'Alpha Pack',
+            createdAt: '2026-12-07T00:00:00Z',
+            components: [
+              {
+                matchName: 'AE.ADBE Gaussian Blur 2',
+                displayName: 'Gaussian Blur',
+                mediaType: 'video',
+                params: [],
+              },
+            ],
+          },
+          {
+            id: 'preset-zeta',
+            name: 'Zeta Stack',
+            source: 'albert',
+            folderPath: 'Zeta Pack',
+            createdAt: '2026-12-07T00:00:00Z',
+            components: [
+              {
+                matchName: 'AE.ADBE Motion',
+                displayName: 'Transform',
+                mediaType: 'video',
+                params: [],
+              },
+            ],
+          },
+        ],
+        premiereEffectPresets: [],
+        expandedEffectFolders: {
+          'Video Effects': true,
+          '__virtual__/presets': true,
+        },
+      });
+
+      const unpinnedHtml = renderToStaticMarkup(React.createElement(EffectsPanel));
+      expect(unpinnedHtml).not.toContain('effects-pinned-top-group');
+      expect(unpinnedHtml.indexOf('Blur &amp; Sharpen')).toBeLessThan(
+        unpinnedHtml.indexOf('Distort'),
+      );
+
+      // Pin nested catalog folder 'Video Effects/Distort' and preset folder 'Zeta Pack'
+      useAlbertStore.getState().togglePinnedEffectFolder('Video Effects/Distort');
+      useAlbertStore.getState().togglePinnedEffectFolder('__virtual__/presets/Zeta Pack');
+      expect(useAlbertStore.getState().config.pinnedEffectFolders).toEqual([
+        'Video Effects/Distort',
+        '__virtual__/presets/Zeta Pack',
+      ]);
+
+      const pinnedHtml = renderToStaticMarkup(React.createElement(EffectsPanel));
+      expect(pinnedHtml).toContain('effects-pinned-top-group');
+      expect(pinnedHtml).toContain('effects-folder-pin-btn active is-pinned-visible');
+      expect(pinnedHtml).toContain('effects-folder-parent-tag');
+
+      // Promoted pinned group appears BEFORE Favorites, Presets, and Audio Effects
+      const pinnedDistortIdx = pinnedHtml.indexOf('Distort');
+      const pinnedZetaIdx = pinnedHtml.indexOf('Zeta Pack');
+      const favoritesIdx = pinnedHtml.indexOf('Favorites');
+      expect(pinnedDistortIdx).toBeGreaterThan(-1);
+      expect(pinnedZetaIdx).toBeGreaterThan(pinnedDistortIdx);
+      expect(pinnedZetaIdx).toBeLessThan(favoritesIdx);
+
+      // Inside Video Effects below, pinned child 'Distort' is sorted before 'Blur & Sharpen'
+      const videoEffectsIdx = pinnedHtml.indexOf('Video Effects', favoritesIdx);
+      const childDistortIdx = pinnedHtml.indexOf('Distort', videoEffectsIdx);
+      const childBlurIdx = pinnedHtml.indexOf('Blur &amp; Sharpen', videoEffectsIdx);
+      expect(childDistortIdx).toBeGreaterThan(videoEffectsIdx);
+      expect(childDistortIdx).toBeLessThan(childBlurIdx);
+
+      // Inside Presets virtual folder below Favorites, pinned 'Zeta Pack' is sorted before 'Alpha Pack'
+      const presetsFolderIdx = pinnedHtml.indexOf('Presets', favoritesIdx);
+      expect(presetsFolderIdx).toBeGreaterThan(favoritesIdx);
+      expect(pinnedHtml.indexOf('Zeta Pack', presetsFolderIdx)).toBeLessThan(
+        pinnedHtml.indexOf('Alpha Pack', presetsFolderIdx),
+      );
+
+      // Unpinning 'Video Effects/Distort' leaves only 'Zeta Pack' in pinned top group
+      useAlbertStore.getState().togglePinnedEffectFolder('Video Effects/Distort');
+      expect(useAlbertStore.getState().config.pinnedEffectFolders).toEqual([
+        '__virtual__/presets/Zeta Pack',
+      ]);
+      const partialUnpinHtml = renderToStaticMarkup(React.createElement(EffectsPanel));
+      const partialFavIdx = partialUnpinHtml.indexOf('Favorites');
+      expect(partialUnpinHtml.indexOf('Zeta Pack')).toBeLessThan(partialFavIdx);
+      expect(partialUnpinHtml.indexOf('Distort')).toBeGreaterThan(partialFavIdx);
+
+      const css = fs.readFileSync(
+        path.resolve(__dirname, '../src/client/styles/theme.css'),
+        'utf8',
+      );
+      expect(css).toContain('.effects-pinned-top-group');
+      expect(css).toContain('.effects-folder-pin-btn');
+      expect(css).toContain('.effects-folder-parent-tag');
+    } finally {
+      useAlbertStore.setState({
+        config: prevConfig,
+        effectsCatalog: prevCatalog,
+        albertEffectPresets: prevPresets,
+        premiereEffectPresets: prevPrfPresets,
+        expandedEffectFolders: prevExpanded,
+      });
+    }
+  });
+
+  it('renders custom in-DOM solid color picker in ValetSlotEditorModal instead of native input[type=color]', () => {
+    const prevState = useAlbertStore.getState();
+    const prevOpen = prevState.valetEditorOpen;
+    const prevEditing = prevState.valetEditingButton;
+    const prevPrefill = prevState.valetPrefillSlot;
+    const prevConfig = prevState.config;
+
+    try {
+      useAlbertStore.setState({
+        config: {
+          ...prevConfig,
+          language: 'pt-BR',
+        },
+        valetEditorOpen: true,
+        valetEditingButton: null,
+        valetPrefillSlot: {
+          label: 'Fundo Git',
+          iconType: 'badge',
+          iconValue: 'GIT',
+          action: { kind: 'tool', toolId: 'solid', colorHex: '#245b84' },
+        },
+      });
+
+      const html = renderToStaticMarkup(React.createElement(ValetSlotEditorModal));
+      expect(html).toContain('Cor do Sólido');
+      expect(html).toContain('albert-color-bar');
+      expect(html).toContain('albert-color-hex-input');
+      expect(html).toContain('albert-color-pipette-btn');
+      expect(html).toContain('#245B84');
+      expect(html).not.toContain('type="color"');
+
+      const css = fs.readFileSync(
+        path.resolve(__dirname, '../src/client/styles/theme.css'),
+        'utf8',
+      );
+      expect(css).toContain('.albert-color-bar');
+      expect(css).toContain('.albert-color-sv');
+      expect(css).toContain('.albert-color-hue');
+      expect(css).toContain('.albert-color-pipette-btn');
+      expect(css).toContain('.albert-color-frame-canvas');
+      expect(css).toContain('.albert-color-loupe');
+    } finally {
+      useAlbertStore.setState({
+        config: prevConfig,
+        valetEditorOpen: prevOpen,
+        valetEditingButton: prevEditing,
+        valetPrefillSlot: prevPrefill,
+      });
+    }
   });
 });

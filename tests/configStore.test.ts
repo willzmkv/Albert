@@ -553,4 +553,107 @@ describe('ConfigStore', () => {
     });
     expect(store.loadConfig().valetInsertPlacement).toBe('top');
   });
+
+  it('strips UTF-8 BOM on config/readJson and backs up corrupt config.json before resetting defaults', () => {
+    const dataDir = path.join(tmpDir, 'data-bom-backup');
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dataDir, 'config.json'),
+      '\uFEFF' + JSON.stringify({ bricksEnabled: true }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(dataDir, 'curve-presets.json'),
+      '\uFEFF' +
+        JSON.stringify([
+          {
+            id: 'c1',
+            name: 'Ease',
+            curve: [0.25, 0.1, 0.25, 1],
+            createdAt: '2026-12-05T00:00:00.000Z',
+          },
+        ]),
+      'utf8',
+    );
+
+    const store = new ConfigStore({ dataDir, defaultLibraryCandidates: [] });
+    expect(store.loadConfig().bricksEnabled).toBe(true);
+    expect(store.getCurvePresets()).toHaveLength(1);
+
+    // Malformed config.json gets backed up as config.json.corrupt.*
+    fs.writeFileSync(path.join(dataDir, 'config.json'), '{broken-json', 'utf8');
+    const resetCfg = store.loadConfig();
+    expect(resetCfg.bricksEnabled).toBe(false);
+    const files = fs.readdirSync(dataDir);
+    expect(files.some((f) => f.startsWith('config.json.corrupt.'))).toBe(true);
+  });
+
+  it('defaults language to en, persists pt-BR, and falls back invalid language values to en', () => {
+    const dataDir = path.join(tmpDir, 'data-language');
+    const store = new ConfigStore({
+      dataDir,
+      defaultLibraryCandidates: [],
+    });
+
+    const defaultCfg = store.loadConfig();
+    expect(defaultCfg.language).toBe('en');
+
+    store.saveConfig({
+      ...defaultCfg,
+      language: 'pt-BR',
+    });
+    const reloadedPt = new ConfigStore({
+      dataDir,
+      defaultLibraryCandidates: [],
+    }).loadConfig();
+    expect(reloadedPt.language).toBe('pt-BR');
+
+    fs.writeFileSync(
+      path.join(dataDir, 'config.json'),
+      JSON.stringify({
+        libraries: [],
+        language: 'fr-FR',
+      }),
+      'utf8',
+    );
+    const fallbackCfg = new ConfigStore({
+      dataDir,
+      defaultLibraryCandidates: [],
+    }).loadConfig();
+    expect(fallbackCfg.language).toBe('en');
+  });
+
+  it('defaults pinnedEffectFolders to empty array and sanitizes/deduplicates pinned folder paths', () => {
+    const dataDir = path.join(tmpDir, 'data-pinned-effect-folders');
+    const store = new ConfigStore({
+      dataDir,
+      defaultLibraryCandidates: [],
+    });
+
+    const defaultCfg = store.loadConfig();
+    expect(defaultCfg.pinnedEffectFolders).toEqual([]);
+
+    store.saveConfig({
+      ...defaultCfg,
+      pinnedEffectFolders: [
+        '  Video Effects/Distort  ',
+        '',
+        '__proto__',
+        'constructor',
+        'prototype',
+        'Video Effects/Distort',
+        'Video Effects/Sapphire',
+        123 as unknown as string,
+      ],
+    });
+
+    const reloaded = new ConfigStore({
+      dataDir,
+      defaultLibraryCandidates: [],
+    }).loadConfig();
+    expect(reloaded.pinnedEffectFolders).toEqual([
+      'Video Effects/Distort',
+      'Video Effects/Sapphire',
+    ]);
+  });
 });

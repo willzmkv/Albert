@@ -1,4 +1,5 @@
 import type {
+  AlbertLanguage,
   EtiquetteDestMode,
   EtiquetteDspOptions,
   EtiquetteMergeMode,
@@ -8,6 +9,7 @@ import type {
   EtiquetteRunSummary,
   EtiquetteScope,
 } from '../shared/types';
+import { pickLocale } from '../shared/i18n';
 import {
   EtiquetteAnalyzer,
   EtiquetteApplier,
@@ -154,7 +156,8 @@ export function processEtiquetteWavFile(
   const info = readWavInfo(rawBytes);
 
   const estimatedOutDataBytes = info.totalFrames * info.channels * 3;
-  if (36 + estimatedOutDataBytes > WAV_MAX_RIFF_BYTES) {
+  const estimatedPadByte = estimatedOutDataBytes & 1;
+  if (36 + estimatedOutDataBytes + estimatedPadByte > WAV_MAX_RIFF_BYTES) {
     throw new Error('Áudio resultante excede o limite de 4 GB de arquivos WAV.');
   }
 
@@ -200,6 +203,9 @@ export function processEtiquetteWavFile(
         'applying',
         info.totalFrames > 0 ? Math.min(1, (start + count) / info.totalFrames) : 1,
       );
+    }
+    if (estimatedPadByte === 1) {
+      fs.writeSync(fd, NodeBuf.from([0]));
     }
     fs.closeSync(fd);
     if (fs.existsSync(outputWavPath)) {
@@ -263,6 +269,7 @@ export interface RunEtiquettePipelineParams {
   destIndex?: number | null;
   dspOptions: EtiquetteDspOptions;
   host: EtiquetteHostAdapter;
+  language?: AlbertLanguage;
   presetPathOverride?: string | null;
   fallbackRootDir?: string;
   cancelToken?: EtiquetteCancelToken;
@@ -275,15 +282,24 @@ export async function runEtiquettePipeline(
   const fs = getNodeModule('fs');
   const os = getNodeModule('os');
   const path = getNodeModule('path');
+  const lang = params.language;
 
   const presetPath = params.presetPathOverride || resolvePremiereWavPresetPath();
   if (!presetPath || !fs.existsSync(presetPath)) {
     throw new Error(
-      'Preset WAV nativo do Premiere (3F3F3F3F_57415645) não foi encontrado no sistema.',
+      pickLocale(
+        lang,
+        'Premiere native WAV preset (3F3F3F3F_57415645) was not found on this system.',
+        'Preset WAV nativo do Premiere (3F3F3F3F_57415645) não foi encontrado no sistema.',
+      ),
     );
   }
 
-  params.onProgress?.({ stage: 'planning', percent: 5, detail: 'Analisando trilhas e clipes...' });
+  params.onProgress?.({
+    stage: 'planning',
+    percent: 5,
+    detail: pickLocale(lang, 'Analyzing tracks and clips...', 'Analisando trilhas e clipes...'),
+  });
   if (params.cancelToken?.cancelled) throw new EtiquetteCancelledError();
 
   const planRes = await params.host.planTargets({
@@ -292,7 +308,13 @@ export async function runEtiquettePipeline(
   });
   const targets = planRes.targets || [];
   if (targets.length === 0) {
-    throw new Error('Nenhum trecho de áudio válido selecionado ou ativo nas trilhas escolhidas.');
+    throw new Error(
+      pickLocale(
+        lang,
+        'No valid audio clips or active tracks found for leveling.',
+        'Nenhum trecho de áudio válido selecionado ou ativo nas trilhas escolhidas.',
+      ),
+    );
   }
 
   const outputDir = resolveEtiquetteOutputDir(
@@ -312,7 +334,11 @@ export async function runEtiquettePipeline(
     params.onProgress?.({
       stage: 'rendering',
       percent: 15,
-      detail: `Renderizando ${targetsWithTemp.length} trecho(s) do Premiere...`,
+      detail: pickLocale(
+        lang,
+        `Exporting ${targetsWithTemp.length} segment(s) from Premiere...`,
+        `Renderizando ${targetsWithTemp.length} trecho(s) do Premiere...`,
+      ),
     });
     if (params.cancelToken?.cancelled) throw new EtiquetteCancelledError();
 
@@ -344,7 +370,11 @@ export async function runEtiquettePipeline(
           params.onProgress?.({
             stage: phase,
             percent: Math.round(itemBasePct + offset * itemSpanPct),
-            detail: `${target.label} (${phase === 'analyzing' ? 'Analisando' : 'Nivelando'})`,
+            detail: `${target.label} (${
+              phase === 'analyzing'
+                ? pickLocale(lang, 'Analyzing', 'Analisando')
+                : pickLocale(lang, 'Leveling', 'Nivelando')
+            })`,
           });
         },
       });
@@ -362,7 +392,11 @@ export async function runEtiquettePipeline(
     params.onProgress?.({
       stage: 'placing',
       percent: 90,
-      detail: 'Posicionando áudio nivelado na timeline...',
+      detail: pickLocale(
+        lang,
+        'Placing leveled audio on timeline...',
+        'Posicionando áudio nivelado na timeline...',
+      ),
     });
 
     const placeRes = await params.host.placeLeveled({
@@ -373,7 +407,11 @@ export async function runEtiquettePipeline(
       binName: 'Etiquette',
     });
 
-    params.onProgress?.({ stage: 'placing', percent: 100, detail: 'Concluído' });
+    params.onProgress?.({
+      stage: 'placing',
+      percent: 100,
+      detail: pickLocale(lang, 'Done', 'Concluído'),
+    });
 
     return {
       outputDir,

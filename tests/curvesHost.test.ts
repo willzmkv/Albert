@@ -461,4 +461,134 @@ describe('curvesHost ExtendScript API', () => {
     expect(setValUpdateFlags).toEqual([false, true]);
     expect(setInterpUpdateFlags).toEqual([false, true]);
   });
+
+  it('preserves Hold (4) keyframe interpolation via keyInterps when getInterpolationTypeAtKey is absent in Premiere 27', () => {
+    const TPF = 8475667200;
+    const keys: Array<{ ticks: number; value: number; interp: number }> = [
+      { ticks: 0, value: 120, interp: 4 },
+      { ticks: 2 * TPF, value: 130, interp: 4 },
+    ];
+    const interpCalls: Array<{ ticks: number; mode: number; updateUI: boolean }> = [];
+
+    const prop = {
+      displayName: 'Scale Height',
+      isTimeVarying: () => true,
+      setTimeVarying: () => true,
+      getKeys: () => keys.map((k) => ({ ticks: k.ticks })),
+      addKey: (t: { ticks: string }) => {
+        const tick = Number(t.ticks);
+        if (!keys.some((k) => k.ticks === tick)) keys.push({ ticks: tick, value: 0, interp: 0 });
+      },
+      setValueAtKey: (t: { ticks: string }, v: number) => {
+        const k = keys.find((x) => x.ticks === Number(t.ticks));
+        if (k) k.value = v;
+      },
+      getValueAtKey: (t: { ticks: string }) => keys.find((x) => x.ticks === Number(t.ticks))?.value ?? 0,
+      setInterpolationTypeAtKey: (t: { ticks: string }, mode: number, updateUI: boolean) => {
+        const k = keys.find((x) => x.ticks === Number(t.ticks));
+        if (k) k.interp = mode;
+        interpCalls.push({ ticks: Number(t.ticks), mode, updateUI });
+      },
+      removeKeyRange: (t0: { ticks: string }, t1: { ticks: string }) => {
+        const s = Number(t0.ticks);
+        const e = Number(t1.ticks);
+        for (let i = keys.length - 1; i >= 0; i--) {
+          if (keys[i].ticks >= s && keys[i].ticks <= e) keys.splice(i, 1);
+        }
+      },
+      removeKey: (t: { ticks: string }) => {
+        const idx = keys.findIndex((x) => x.ticks === Number(t.ticks));
+        if (idx >= 0) keys.splice(idx, 1);
+      },
+    };
+
+    const sandbox: Record<string, unknown> = {
+      $: {},
+      ExternalObject: function () {},
+      CSXSEvent: function () {},
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+      Time: function (this: { ticks: string; seconds: number }) {
+        this.ticks = '0';
+        this.seconds = 0;
+      },
+      app: {
+        enableQE: () => {},
+        addEventListener: () => {},
+        project: {
+          activeSequence: {
+            sequenceID: 'seq-hold',
+            name: 'Seq Hold',
+            timebase: String(TPF),
+            videoDisplayFormat: 104,
+            getSettings: () => ({ videoFrameRate: { ticks: String(TPF), seconds: TPF / 254016000000 } }),
+            getSelection: () => [],
+            videoTracks: {
+              numTracks: 1,
+              0: {
+                clips: {
+                  numItems: 1,
+                  0: {
+                    nodeId: 'clip-hold-curve',
+                    name: 'Adj',
+                    inPoint: { ticks: '0' },
+                    outPoint: { ticks: String(10 * TPF) },
+                    start: { ticks: '0' },
+                    end: { ticks: String(10 * TPF) },
+                    isSelected: () => true,
+                    components: {
+                      numItems: 1,
+                      0: { displayName: 'Transform', matchName: 'AE.ADBE Geometry2', properties: { numItems: 1, 0: prop } },
+                    },
+                  },
+                },
+              },
+            },
+            audioTracks: { numTracks: 0 },
+          },
+        },
+      },
+      qe: { project: { undo: () => {}, redo: () => {} } },
+    };
+    const jsxCode = fs.readFileSync(path.resolve('dist/jsx/albert-ppro.jsx'), 'utf8');
+    vm.runInNewContext(jsxCode, sandbox);
+    const albert = (sandbox.$ as { albert: Record<string, (arg?: string) => string> }).albert;
+
+    const applyRes = JSON.parse(
+      albert.applyBakedCurve(
+        JSON.stringify({
+          clipNodeId: 'clip-hold-curve',
+          componentIndex: 0,
+          paramIndex: 0,
+          rangeStartTicks: '0',
+          rangeEndTicks: String(2 * TPF),
+          samples: [{ ticks: String(TPF), value: 125 }],
+          keyInterps: [
+            { ticks: '0', interp: 4 },
+            { ticks: String(2 * TPF), interp: 4 },
+          ],
+        }),
+      ),
+    ).result;
+    expect(applyRes.ok).toBe(true);
+    expect(applyRes.originalKeys.map((k: { interp: number }) => k.interp)).toEqual([4, 4]);
+
+    interpCalls.length = 0;
+    const resetRes = JSON.parse(
+      albert.resetCurveSegment(
+        JSON.stringify({
+          clipNodeId: 'clip-hold-curve',
+          componentIndex: 0,
+          paramIndex: 0,
+          rangeStartTicks: '0',
+          rangeEndTicks: String(2 * TPF),
+          originalKeys: applyRes.originalKeys,
+        }),
+      ),
+    ).result;
+    expect(resetRes.ok).toBe(true);
+    expect(interpCalls).toEqual([
+      { ticks: 0, mode: 4, updateUI: false },
+      { ticks: 2 * TPF, mode: 4, updateUI: true },
+    ]);
+  });
 });

@@ -152,4 +152,17 @@ describe('etiquetteWav', () => {
   it('guards against >4 GB RIFF header size overflow', () => {
     expect(() => buildWavHeader24(2, 48000, WAV_MAX_RIFF_BYTES)).toThrow(/4 GB/);
   });
+
+  it('word-aligns odd 24-bit mono data chunks with trailing zero pad byte in RIFF size', () => {
+    const monoOdd = new Float32Array([0.1, -0.2, 0.3]); // 3 frames * 3 bytes = 9 bytes (odd)
+    const wav = encodeWav24([monoOdd], 48000);
+    expect(wav.length).toBe(44 + 9 + 1);
+    const dv = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
+    expect(dv.getUint32(4, true)).toBe(36 + 9 + 1);
+    expect(dv.getUint32(40, true)).toBe(9);
+    expect(wav[wav.length - 1]).toBe(0);
+    const info = readWavInfo(wav);
+    expect(info.dataSize).toBe(9);
+    expect(info.totalFrames).toBe(3);
+  });
 });

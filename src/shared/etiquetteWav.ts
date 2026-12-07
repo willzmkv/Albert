@@ -231,7 +231,8 @@ export function buildWavHeader24(
   sampleRate: number,
   dataBytes: number,
 ): Uint8Array {
-  const totalBytesWithoutRiff = 36 + dataBytes;
+  const padByte = dataBytes & 1;
+  const totalBytesWithoutRiff = 36 + dataBytes + padByte;
   if (totalBytesWithoutRiff > WAV_MAX_RIFF_BYTES) {
     throw new Error('WAV output exceeds 4 GB RIFF limit.');
   }
@@ -281,9 +282,10 @@ export function encodeWav24(channels: Float32Array[], sampleRate: number): Uint8
   const chCount = channels.length;
   const frames = chCount > 0 ? channels[0].length : 0;
   const dataBytes = frames * chCount * 3;
+  const padByte = dataBytes & 1;
   const header = buildWavHeader24(chCount, sampleRate, dataBytes);
   const pcm = encodePcm24Block(channels, frames);
-  const wav = new Uint8Array(header.length + pcm.length);
+  const wav = new Uint8Array(header.length + pcm.length + padByte);
   wav.set(header, 0);
   wav.set(pcm, header.length);
   return wav;

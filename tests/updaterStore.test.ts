@@ -520,5 +520,83 @@ describe('updaterStore', () => {
       fs.writeFileSync(resultPath, '{broken json', 'utf8');
       expect(readPendingUpdaterResult(dataDir)).toBeNull();
     });
+
+    it('strips UTF-8 BOM in manifest JSON and unwraps single enclosing root folder in zip packages', async () => {
+      const manifestPayload =
+        '\uFEFF' +
+        JSON.stringify({
+          version: '2.0.0',
+          releasedAt: '2026-12-05T00:00:00.000Z',
+          notes: ['Bug fixes'],
+          packageUrl: 'https://github.com/org/albert/releases/download/v2.0.0/Albert-2.0.0.zip',
+          sha256: 'a'.repeat(64),
+        });
+      const manifestCheck = await checkRemoteManifest(
+        {
+          manifestUrl: 'https://github.com/org/albert/releases/latest/download/manifest.json',
+          allowedHosts: ['github.com'],
+          autoCheckOnStartup: true,
+        },
+        '1.0.0',
+        {
+          httpsGet: ((_url: unknown, cb: (res: unknown) => void) => {
+            const handlers: Record<string, Array<(...args: unknown[]) => void>> = {};
+            const res = {
+              statusCode: 200,
+              headers: {},
+              on: (ev: string, fn: (...args: unknown[]) => void) => {
+                (handlers[ev] ||= []).push(fn);
+                if (ev === 'end') {
+                  queueMicrotask(() => {
+                    for (const f of handlers.data || []) f(Buffer.from(manifestPayload, 'utf8'));
+                    for (const f of handlers.end || []) f();
+                  });
+                }
+                return res;
+              },
+              resume: () => {},
+              destroy: () => {},
+            };
+            cb(res);
+            return { setTimeout: () => {}, on: () => {}, destroy: () => {} };
+          }) as unknown as Parameters<typeof checkRemoteManifest>[2] extends { httpsGet?: infer F } ? F : never,
+        },
+      );
+      expect(manifestCheck.hasUpdate).toBe(true);
+      expect(manifestCheck.manifest.version).toBe('2.0.0');
+
+      const zip = new JSZip();
+      zip.file(
+        'Albert-2.0.0/CSXS/manifest.xml',
+        '<ExtensionManifest ExtensionBundleId="com.albert.premiere" ExtensionBundleVersion="2.0.0"/>',
+      );
+      zip.file('Albert-2.0.0/client/index.html', '<html><body>OK</body></html>');
+      zip.file('Albert-2.0.0/jsx/albert-ppro.jsx', '$.albert = {};');
+
+      const pkgPath = path.join(tmpDir, 'wrapped.zip');
+      fs.writeFileSync(pkgPath, await zip.generateAsync({ type: 'nodebuffer' }));
+      const dataDir = path.join(tmpDir, 'data-wrapped');
+
+      const staged = await stageUpdateFromPackage(pkgPath, { dataDir });
+      expect(staged.version).toBe('2.0.0');
+      expect(fs.existsSync(path.join(staged.stagedDir, 'CSXS', 'manifest.xml'))).toBe(true);
+      expect(fs.existsSync(path.join(staged.stagedDir, 'client', 'index.html'))).toBe(true);
+      expect(fs.existsSync(path.join(staged.stagedDir, 'jsx', 'albert-ppro.jsx'))).toBe(true);
+
+      // Traversal guard still blocks ../ entries inside a single-wrapper-dir archive
+      const evilWrappedZip = new JSZip();
+      evilWrappedZip.file(
+        'Albert-2.0.0/CSXS/manifest.xml',
+        '<ExtensionManifest ExtensionBundleId="com.albert.premiere" ExtensionBundleVersion="2.0.0"/>',
+      );
+      evilWrappedZip.file('Albert-2.0.0/client/index.html', '<html><body>OK</body></html>');
+      evilWrappedZip.file('Albert-2.0.0/jsx/albert-ppro.jsx', '$.albert = {};');
+      evilWrappedZip.file('Albert-2.0.0/../evil.txt', 'pwned');
+      const evilWrappedPath = path.join(tmpDir, 'wrapped-traversal.zip');
+      fs.writeFileSync(evilWrappedPath, await evilWrappedZip.generateAsync({ type: 'nodebuffer' }));
+      await expect(
+        stageUpdateFromPackage(evilWrappedPath, { dataDir: path.join(tmpDir, 'data-wrapped-evil') }),
+      ).rejects.toThrow(/traversal|zip-slip/i);
+    });
   });
 });

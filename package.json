@@ -1,6 +1,6 @@
 {
   "name": "albert-premiere",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "Albert — Personal Premiere Pro CEP Extension for MOGRTs & Assets",
   "type": "module",
@@ -12,6 +12,7 @@
     "build:jsx": "node scripts/build-jsx.mjs",
     "build": "npm run typecheck && npm run build:client && npm run build:jsx",
     "pack": "node scripts/pack-zxp.mjs",
+    "pack:installer": "node scripts/build-installer.mjs",
     "deploy": "npm run build && node scripts/deploy-cep.mjs"
   },
   "dependencies": {

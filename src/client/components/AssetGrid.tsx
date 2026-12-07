@@ -1,20 +1,22 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, Film, Image as ImageIcon, Layers, Music, Pin, Plus, Replace, Search, Star } from 'lucide-react';
+import { Camera, Film, Image as ImageIcon, Layers, Music, Pin, Plus, Replace, Search, Star, X } from 'lucide-react';
 import type { AssetItem, MediaKind } from '../../shared/types';
 import { filePathToUrl } from '../cepBridge';
 import { useAlbertStore } from '../state/useAlbertStore';
+import { useI18n } from '../useI18n';
 
 const PAGE_SIZE = 80;
 
-const KIND_FILTERS: Array<{ id: MediaKind | 'all'; label: string }> = [
-  { id: 'all', label: 'Todos' },
-  { id: 'mogrt', label: 'MOGRTs' },
-  { id: 'video', label: 'Vídeos' },
-  { id: 'audio', label: 'Áudio' },
-  { id: 'image', label: 'Imagens' },
+const KIND_FILTERS: Array<{ id: MediaKind | 'all'; labelEn: string; labelPt: string }> = [
+  { id: 'all', labelEn: 'All', labelPt: 'Todos' },
+  { id: 'mogrt', labelEn: 'MOGRTs', labelPt: 'MOGRTs' },
+  { id: 'video', labelEn: 'Videos', labelPt: 'Vídeos' },
+  { id: 'audio', labelEn: 'Audio', labelPt: 'Áudio' },
+  { id: 'image', labelEn: 'Images', labelPt: 'Imagens' },
 ];
 
 const AssetCard: React.FC<{ item: AssetItem }> = React.memo(({ item }) => {
+  const { tx } = useI18n();
   const preview = useAlbertStore((s) => s.previews[item.id]);
   const isFav = useAlbertStore((s) => s.favorites.has(item.id));
   const toggleFavorite = useAlbertStore((s) => s.toggleFavorite);
@@ -108,7 +110,8 @@ const AssetCard: React.FC<{ item: AssetItem }> = React.memo(({ item }) => {
         <button
           type="button"
           className={`fav-btn ${isFav ? 'is-fav' : ''}`}
-          title="Favoritar"
+          title={tx('Favorite', 'Favoritar')}
+          aria-label={tx('Favorite', 'Favoritar')}
           onClick={(e) => {
             e.stopPropagation();
             toggleFavorite(item.id);
@@ -119,7 +122,7 @@ const AssetCard: React.FC<{ item: AssetItem }> = React.memo(({ item }) => {
 
         {item.kind === 'audio' ? (
           <>
-            <div className="waveform-box" title="Passe o mouse para ouvir">
+            <div className="waveform-box" title={tx('Hover to preview audio', 'Passe o mouse para ouvir')}>
               {(preview?.waveformPeaks ?? Array(24).fill(0.35)).slice(0, 32).map((p, idx) => (
                 <div
                   key={idx}
@@ -141,20 +144,24 @@ const AssetCard: React.FC<{ item: AssetItem }> = React.memo(({ item }) => {
         ) : item.kind === 'mogrt' ? (
           <div className="mogrt-empty-preview">
             <Layers size={22} color="#8b8b96" />
-            <span>Sem preview</span>
+            <span>{tx('No preview', 'Sem preview')}</span>
             {inPremiere && (
               <button
                 type="button"
                 className="mogrt-capture-btn"
                 disabled={isCapturingPreview}
-                title="Gerar preview real via Premiere Pro"
+                title={tx('Generate real preview via Premiere Pro', 'Gerar preview real via Premiere Pro')}
                 onClick={(e) => {
                   e.stopPropagation();
                   void captureMogrtCardPreview(item);
                 }}
               >
                 <Camera size={10} />
-                <span>{isCapturingPreview ? 'Gerando...' : 'Gerar preview'}</span>
+                <span>
+                  {isCapturingPreview
+                    ? tx('Generating...', 'Gerando...')
+                    : tx('Generate preview', 'Gerar preview')}
+                </span>
               </button>
             )}
           </div>
@@ -179,13 +186,17 @@ const AssetCard: React.FC<{ item: AssetItem }> = React.memo(({ item }) => {
             }}
           >
             <Plus size={11} style={{ verticalAlign: 'middle', marginRight: 3 }} />
-            Inserir
+            {tx('Insert', 'Inserir')}
           </button>
           {item.kind === 'mogrt' && hasSelectedMogrt && (
             <button
               type="button"
               className="btn-secondary"
-              title="Substituir MOGRT selecionado mantendo textos/cores"
+              title={tx(
+                'Replace selected MOGRT keeping text/colors',
+                'Substituir MOGRT selecionado mantendo textos/cores',
+              )}
+              aria-label={tx('Replace selected MOGRT', 'Substituir MOGRT selecionado')}
               onClick={(e) => {
                 e.stopPropagation();
                 insertAsset(item, true);
@@ -198,8 +209,11 @@ const AssetCard: React.FC<{ item: AssetItem }> = React.memo(({ item }) => {
             <button
               type="button"
               className="icon-btn"
-              title="Fixar MOGRT no Valet"
-              aria-label={`Fixar ${item.capsuleName || item.name} no Valet`}
+              title={tx('Pin MOGRT to Valet', 'Fixar MOGRT no Valet')}
+              aria-label={tx(
+                `Pin ${item.capsuleName || item.name} to Valet`,
+                `Fixar ${item.capsuleName || item.name} no Valet`,
+              )}
               onClick={(e) => {
                 e.stopPropagation();
                 openValetSlotEditor({
@@ -244,47 +258,80 @@ export const AssetGrid: React.FC<AssetGridProps> = ({
   inlineFavoritesOnly,
   onToggleInlineFavorites,
 }) => {
+  const { isPt, tx } = useI18n();
   const storeFilteredItems = useAlbertStore((s) => s.filteredItems);
   const storeKindFilter = useAlbertStore((s) => s.kindFilter);
   const storeSetKindFilter = useAlbertStore((s) => s.setKindFilter);
+  const storeSearchQuery = useAlbertStore((s) => s.searchQuery);
+  const storeSetSearchQuery = useAlbertStore((s) => s.setSearchQuery);
+  const storeFavoritesOnly = useAlbertStore((s) => s.favoritesOnly);
+  const storeSetFavoritesOnly = useAlbertStore((s) => s.setFavoritesOnly);
   const config = useAlbertStore((s) => s.config);
   const updateConfig = useAlbertStore((s) => s.updateConfig);
 
   const filteredItems = filteredItemsOverride ?? storeFilteredItems;
   const kindFilter = kindFilterOverride ?? storeKindFilter;
   const setKindFilter = onChangeKindFilterOverride ?? storeSetKindFilter;
+  const activeSearchQuery = onChangeInlineSearch ? (inlineSearchQuery ?? '') : storeSearchQuery;
+  const handleSearchChange = onChangeInlineSearch ?? storeSetSearchQuery;
+  const activeFavOnly = onToggleInlineFavorites ? Boolean(inlineFavoritesOnly) : storeFavoritesOnly;
+  const handleToggleFavs =
+    onToggleInlineFavorites ?? (() => storeSetFavoritesOnly(!storeFavoritesOnly));
 
   const [limit, setLimit] = useState(PAGE_SIZE);
   useEffect(() => {
     setLimit(PAGE_SIZE);
-  }, [filteredItems.length, kindFilter]);
+  }, [filteredItems.length, kindFilter, activeSearchQuery]);
 
   const visible = filteredItems.slice(0, limit);
 
   return (
     <div className="content-pane">
       <div className="filter-bar">
-        {onChangeInlineSearch && (
-          <div className="browse-inline-search">
-            <Search size={11} color="#9b9ba5" />
-            <input
-              type="text"
-              value={inlineSearchQuery ?? ''}
-              onChange={(e) => onChangeInlineSearch(e.target.value)}
-              placeholder="Filtrar neste Browse..."
-            />
-            {onToggleInlineFavorites && (
-              <button
-                type="button"
-                className={`icon-btn browse-inline-fav ${inlineFavoritesOnly ? 'active' : ''}`}
-                title="Favoritos neste painel"
-                onClick={onToggleInlineFavorites}
-              >
-                <Star size={11} fill={inlineFavoritesOnly ? 'currentColor' : 'none'} />
-              </button>
-            )}
-          </div>
-        )}
+        <div className="browse-inline-search">
+          <Search size={12} color="#9b9ba5" />
+          <input
+            type="text"
+            value={activeSearchQuery}
+            onChange={(e) => handleSearchChange(e.target.value)}
+            placeholder={
+              onChangeInlineSearch
+                ? tx('Filter in this Browse...', 'Filtrar neste Browse...')
+                : tx(
+                    'Search MOGRTs, transitions, SFX, videos...',
+                    'Buscar MOGRTs, transições, SFX, vídeos...',
+                  )
+            }
+          />
+          {activeSearchQuery && (
+            <button
+              type="button"
+              className="search-clear-btn"
+              title={tx('Clear search', 'Limpar busca')}
+              aria-label={tx('Clear search', 'Limpar busca')}
+              onClick={() => handleSearchChange('')}
+            >
+              <X size={11} />
+            </button>
+          )}
+          <button
+            type="button"
+            className={`icon-btn browse-inline-fav ${activeFavOnly ? 'active' : ''}`}
+            title={
+              onToggleInlineFavorites
+                ? tx('Favorites in this pane', 'Favoritos neste painel')
+                : tx('Show favorites only', 'Mostrar apenas favoritos')
+            }
+            aria-label={
+              onToggleInlineFavorites
+                ? tx('Favorites in this pane', 'Favoritos neste painel')
+                : tx('Show favorites only', 'Mostrar apenas favoritos')
+            }
+            onClick={handleToggleFavs}
+          >
+            <Star size={11} fill={activeFavOnly ? 'currentColor' : 'none'} />
+          </button>
+        </div>
         <div className="chip-group">
           {KIND_FILTERS.map((f) => (
             <button
@@ -293,19 +340,25 @@ export const AssetGrid: React.FC<AssetGridProps> = ({
               className={`chip-btn ${kindFilter === f.id ? 'active' : ''}`}
               onClick={() => setKindFilter(f.id)}
             >
-              {f.label}
+              {isPt ? f.labelPt : f.labelEn}
             </button>
           ))}
         </div>
 
         <div className="chip-group">
-          <label className="toggle-label" title="Centralizar transições no playhead / corte">
+          <label
+            className="toggle-label"
+            title={tx(
+              'Center transitions on playhead / cut',
+              'Centralizar transições no playhead / corte',
+            )}
+          >
             <input
               type="checkbox"
               checked={config.transitionCutMode}
               onChange={(e) => updateConfig({ transitionCutMode: e.target.checked })}
             />
-            <span>Modo Transição</span>
+            <span>{tx('Transition Mode', 'Modo Transição')}</span>
           </label>
           <label className="toggle-label">
             <input
@@ -313,7 +366,7 @@ export const AssetGrid: React.FC<AssetGridProps> = ({
               checked={config.includeAudioOnInsert}
               onChange={(e) => updateConfig({ includeAudioOnInsert: e.target.checked })}
             />
-            <span>Com Áudio</span>
+            <span>{tx('With Audio', 'Com Áudio')}</span>
           </label>
         </div>
       </div>
@@ -322,7 +375,12 @@ export const AssetGrid: React.FC<AssetGridProps> = ({
         {visible.length === 0 ? (
           <div className="empty-state">
             <Music size={28} color="#6e6e78" />
-            <div>Nenhum asset encontrado com os filtros atuais.</div>
+            <div>
+              {tx(
+                'No assets found with the current filters.',
+                'Nenhum asset encontrado com os filtros atuais.',
+              )}
+            </div>
           </div>
         ) : (
           <>
@@ -338,7 +396,10 @@ export const AssetGrid: React.FC<AssetGridProps> = ({
                   className="btn-secondary"
                   onClick={() => setLimit((prev) => prev + PAGE_SIZE)}
                 >
-                  Mostrar mais ({filteredItems.length - limit} restantes)
+                  {tx(
+                    `Show more (${filteredItems.length - limit} remaining)`,
+                    `Mostrar mais (${filteredItems.length - limit} restantes)`,
+                  )}
                 </button>
               </div>
             )}

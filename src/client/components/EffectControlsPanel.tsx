@@ -47,6 +47,7 @@ import {
   pruneValidEffectKeyframeIds,
   toggleEffectKeyframeSelection,
 } from './effectControlsHelpers';
+import { useI18n } from '../useI18n';
 
 export interface EffectControlsPanelProps {
   /** Override visibility detection when hosted inside WorkspaceGroupPane (split/tabs). */
@@ -102,6 +103,7 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
   onOpenCurves,
   onOpenEffects,
 }) => {
+  const { tx } = useI18n();
   const activeTab = useAlbertStore((s) => s.activeTab);
   const clipEffectsState = useAlbertStore((s) => s.clipEffectsState);
   const effectsStatusNote = useAlbertStore((s) => s.effectsStatusNote);
@@ -408,7 +410,7 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
     e.preventDefault();
     dragEnterDepthRef.current += 1;
     setEffectDropActive(true);
-    setEffectDropLabel(getActiveInternalEffectDrag()?.payload.label ?? 'Efeito');
+    setEffectDropLabel(getActiveInternalEffectDrag()?.payload.label ?? tx('Effect', 'Efeito'));
   };
 
   const handlePanelDragOver = (e: React.DragEvent<HTMLDivElement>) => {
@@ -417,7 +419,7 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
     e.dataTransfer.dropEffect = 'copy';
     if (!effectDropActive) {
       setEffectDropActive(true);
-      setEffectDropLabel(getActiveInternalEffectDrag()?.payload.label ?? 'Efeito');
+      setEffectDropLabel(getActiveInternalEffectDrag()?.payload.label ?? tx('Effect', 'Efeito'));
     }
   };
 
@@ -440,7 +442,10 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
     if (!payload) return;
     if (!clipEffectsState?.clipNodeId) {
       useAlbertStore.setState({
-        effectsStatusNote: 'Selecione um clipe na timeline antes de soltar um efeito no Effect Controls.',
+        effectsStatusNote: tx(
+          'Select a clip in the timeline before dropping an effect into Effect Controls.',
+          'Selecione um clipe na timeline antes de soltar um efeito no Effect Controls.',
+        ),
       });
       return;
     }
@@ -494,8 +499,14 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
             <Wand2 size={14} />
             <span>
               {clipEffectsState?.clipNodeId
-                ? `Solte para aplicar "${effectDropLabel}" em ${clipEffectsState.clipName ?? 'clipe'}`
-                : `Selecione um clipe na timeline para aplicar "${effectDropLabel}"`}
+                ? tx(
+                    `Drop to apply "${effectDropLabel}" to ${clipEffectsState.clipName ?? 'clip'}`,
+                    `Solte para aplicar "${effectDropLabel}" em ${clipEffectsState.clipName ?? 'clipe'}`,
+                  )
+                : tx(
+                    `Select a clip on the timeline to apply "${effectDropLabel}"`,
+                    `Selecione um clipe na timeline para aplicar "${effectDropLabel}"`,
+                  )}
             </span>
           </div>
         </div>
@@ -514,18 +525,21 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
             <button
               type="button"
               className="icon-btn ec-delete-kf-btn"
-              title={`Apagar ${selectedKfIds.length} keyframe(s) selecionado(s) (Delete)`}
-              aria-label="Apagar keyframes selecionados"
+              title={tx(
+                `Delete ${selectedKfIds.length} selected keyframe(s) (Delete)`,
+                `Apagar ${selectedKfIds.length} keyframe(s) selecionado(s) (Delete)`,
+              )}
+              aria-label={tx('Delete selected keyframes', 'Apagar keyframes selecionados')}
               onClick={() => void handleDeleteSelectedKeyframes()}
             >
               <Trash2 size={11} />
-              <span>Apagar ({selectedKfIds.length} kf)</span>
+              <span>{tx(`Delete (${selectedKfIds.length} kf)`, `Apagar (${selectedKfIds.length} kf)`)}</span>
             </button>
           )}
           <button
             type="button"
             className="icon-btn"
-            title="Abrir painel Effects (Presets & Plug-ins) ao lado"
+            title={tx('Open Effects (Presets & Plug-ins) alongside', 'Abrir painel Effects (Presets & Plug-ins) ao lado')}
             onClick={openEffectsPanel}
           >
             <Wand2 size={12} />
@@ -534,7 +548,7 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
           <button
             type="button"
             className="icon-btn"
-            title="Abrir painel Curves ao lado"
+            title={tx('Open Curves panel alongside', 'Abrir painel Curves ao lado')}
             onClick={openCurvesPanel}
           >
             <Activity size={12} />
@@ -543,7 +557,11 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
           <button
             type="button"
             className="icon-btn"
-            title="Recarregar controles do clipe selecionado no Premiere"
+            title={tx(
+              'Reload controls for the selected clip in Premiere',
+              'Recarregar controles do clipe selecionado no Premiere',
+            )}
+            aria-label={tx('Reload clip controls', 'Recarregar controles do clipe')}
             onClick={() => void refreshClipEffects()}
           >
             <RefreshCw size={12} />
@@ -558,7 +576,7 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
             type="button"
             className="effects-error-close"
             onClick={clearEffectsError}
-            aria-label="Fechar erro"
+            aria-label={tx('Close error', 'Fechar erro')}
           >
             <X size={12} />
           </button>
@@ -570,10 +588,14 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
         {!clipEffectsState?.clipNodeId ? (
           <div className="empty-state" style={{ flex: 1 }}>
             <SlidersHorizontal size={28} color="#6e6e78" />
-            <div style={{ fontWeight: 600 }}>Nenhum clipe selecionado na Timeline</div>
+            <div style={{ fontWeight: 600 }}>
+              {tx('No clip selected on Timeline', 'Nenhum clipe selecionado na Timeline')}
+            </div>
             <div style={{ fontSize: 11, maxWidth: 280 }}>
-              Selecione um clipe de vídeo ou áudio na sequência ativa para ajustar sliders,
-              keyframes, curvas e remover ou salvar efeitos como preset.
+              {tx(
+                'Select a video or audio clip in the active sequence to adjust sliders, keyframes, curves, and remove or save effects as a preset.',
+                'Selecione um clipe de vídeo ou áudio na sequência ativa para ajustar sliders, keyframes, curvas e remover ou salvar efeitos como preset.',
+              )}
             </div>
           </div>
         ) : (
@@ -581,9 +603,14 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
             <form className="effects-stack-box" onSubmit={handleSaveStack}>
               <div className="curves-section-head">
                 <span style={{ fontWeight: 600, fontSize: 11 }}>
-                  Salvar efeitos aplicados em 1 Plate ({selectedStackIndices.length} marcado(s))
+                  {tx(
+                    `Save applied effects as 1 Plate (${selectedStackIndices.length} checked)`,
+                    `Salvar efeitos aplicados em 1 Plate (${selectedStackIndices.length} marcado(s))`,
+                  )}
                 </span>
-                <span className="curves-badge">Marque "Preset" nos fx abaixo</span>
+                <span className="curves-badge">
+                  {tx('Check "Preset" on fx below', 'Marque "Preset" nos fx abaixo')}
+                </span>
               </div>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                 <input
@@ -591,7 +618,10 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
                   className="prop-input"
                   style={{ flex: 1, minWidth: 120 }}
                   value={stackPresetName}
-                  placeholder="Nome do preset combo (ex.: Look Glow + Blur)"
+                  placeholder={tx(
+                    'Combo preset name (e.g. Look Glow + Blur)',
+                    'Nome do preset combo (ex.: Look Glow + Blur)',
+                  )}
                   onChange={(e) => setStackPresetName(e.target.value)}
                   {...blockHtml5DragProps}
                 />
@@ -602,18 +632,18 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
                   disabled={!stackPresetName.trim() || selectedStackIndices.length === 0}
                 >
                   <BookmarkPlus size={12} />
-                  <span>Salvar ({selectedStackIndices.length})</span>
+                  <span>{tx(`Save (${selectedStackIndices.length})`, `Salvar (${selectedStackIndices.length})`)}</span>
                 </button>
                 {selectedStackIndices.length > 0 ? (
                   <button
                     type="button"
                     className="btn-secondary"
                     style={{ flex: '0 0 auto', padding: '0 8px' }}
-                    title="Desmarcar todos os efeitos marcados para preset"
+                    title={tx('Uncheck all effects marked for preset', 'Desmarcar todos os efeitos marcados para preset')}
                     onClick={() => setSelectedForStack({})}
                   >
                     <X size={11} />
-                    <span>Desmarcar</span>
+                    <span>{tx('Uncheck', 'Desmarcar')}</span>
                   </button>
                 ) : (
                   components.some((c) => !c.isIntrinsic) && (
@@ -621,7 +651,7 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
                       type="button"
                       className="btn-secondary"
                       style={{ flex: '0 0 auto', padding: '0 8px' }}
-                      title="Marcar todos os efeitos inseridos"
+                      title={tx('Check all added effects', 'Marcar todos os efeitos inseridos')}
                       onClick={() => {
                         const allAdded: Record<number, boolean> = {};
                         for (const c of components) {
@@ -631,7 +661,7 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
                       }}
                     >
                       <Check size={11} />
-                      <span>Marcar</span>
+                      <span>{tx('Check all', 'Marcar')}</span>
                     </button>
                   )
                 )}
@@ -650,7 +680,10 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
                 <span>0.0s</span>
                 <div
                   className="ec-ruler-bar"
-                  title="Clique ou arraste para mover o playhead no clipe"
+                  title={tx(
+                    'Click or drag to scrub playhead on clip',
+                    'Clique ou arraste para mover o playhead no clipe',
+                  )}
                   onPointerDown={startPlayheadScrub}
                   {...blockHtml5DragProps}
                 >
@@ -845,6 +878,7 @@ const EffectKeyframeCurveSvg: React.FC<{
   onEndInteraction,
   onOpenCurves,
 }) => {
+  const { lang, tx } = useI18n();
   const plotRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const cleanupSvgDragRef = useRef<(() => void) | null>(null);
@@ -878,8 +912,9 @@ const EffectKeyframeCurveSvg: React.FC<{
         paramKind,
         width: plotWidth,
         height: DEFAULT_CURVE_HEIGHT,
+        language: lang,
       }),
-    [keyframes, paramKind, plotWidth],
+    [keyframes, paramKind, plotWidth, lang],
   );
 
   if (geom.mode === 'unsupported' || geom.channels.length === 0) {
@@ -1101,7 +1136,7 @@ const EffectKeyframeCurveSvg: React.FC<{
                   : '#141418';
               const keyId = `${ch.id}-${pt.ticks || idx}`;
               const valLabel = formatCurveValue(pt.value, ch.span);
-              const trimTag = pt.outOfTrim ? ' (fora do corte)' : '';
+              const trimTag = pt.outOfTrim ? tx(' (out of trim)', ' (fora do corte)') : '';
               return (
                 <rect
                   key={keyId}
@@ -1117,7 +1152,10 @@ const EffectKeyframeCurveSvg: React.FC<{
                   onPointerDown={(e) => handlePointPointerDown(e, ch.min, ch.max, pt)}
                 >
                   <title>
-                    {`${ch.label}: ${valLabel} | t=${pt.relSeconds.toFixed(2)}s${trimTag} — clique para selecionar, arraste para editar ou pressione Delete`}
+                    {tx(
+                      `${ch.label}: ${valLabel} | t=${pt.relSeconds.toFixed(2)}s${trimTag} — click to select, drag to edit or press Delete`,
+                      `${ch.label}: ${valLabel} | t=${pt.relSeconds.toFixed(2)}s${trimTag} — clique para selecionar, arraste para editar ou pressione Delete`,
+                    )}
                   </title>
                 </rect>
               );
@@ -1267,6 +1305,7 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
   onEndInteraction,
   onOpenCurves,
 }) => {
+  const { tx } = useI18n();
   const canReorder = !component.isIntrinsic && (canMoveUp || canMoveDown);
   return (
     <div
@@ -1297,7 +1336,10 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
           {canReorder && (
             <span
               className="ec-drag-grip"
-              title="Arraste para reordenar este efeito no Premiere"
+              title={tx(
+                'Drag to reorder this effect in Premiere',
+                'Arraste para reordenar este efeito no Premiere',
+              )}
               draggable={!reorderingDisabled}
               onClick={(e) => e.stopPropagation()}
               onDragStart={(e) => {
@@ -1321,7 +1363,7 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
             {component.displayName}
           </span>
           {instanceLabel && <span className="curves-pill">{instanceLabel}</span>}
-          {component.isIntrinsic && <span className="curves-pill">Nativo</span>}
+          {component.isIntrinsic && <span className="curves-pill">{tx('Intrinsic', 'Nativo')}</span>}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
           {canReorder && (
@@ -1330,7 +1372,7 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
                 type="button"
                 className="icon-btn ec-reorder-btn"
                 disabled={reorderingDisabled || !canMoveUp}
-                title="Mover efeito para cima na pilha do Premiere"
+                title={tx('Move effect up in Premiere stack', 'Mover efeito para cima na pilha do Premiere')}
                 onClick={onMoveUp}
               >
                 <ArrowUp size={11} />
@@ -1339,7 +1381,7 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
                 type="button"
                 className="icon-btn ec-reorder-btn"
                 disabled={reorderingDisabled || !canMoveDown}
-                title="Mover efeito para baixo na pilha do Premiere"
+                title={tx('Move effect down in Premiere stack', 'Mover efeito para baixo na pilha do Premiere')}
                 onClick={onMoveDown}
               >
                 <ArrowDown size={11} />
@@ -1348,7 +1390,10 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
           )}
           <label
             className={`effects-stack-pill ${checkedForStack ? 'active' : ''}`}
-            title="Marcar para incluir ao salvar múltiplos efeitos como 1 Plate"
+            title={tx(
+              'Check to include when saving multiple effects as 1 Plate',
+              'Marcar para incluir ao salvar múltiplos efeitos como 1 Plate',
+            )}
             onClick={(e) => e.stopPropagation()}
           >
             <input type="checkbox" checked={checkedForStack} onChange={onToggleChecked} {...blockHtml5DragProps} />
@@ -1359,8 +1404,14 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
             type="button"
             className="icon-btn ec-comp-reset-btn"
             style={{ height: 20, padding: '0 5px' }}
-            title={`Restaurar "${component.displayName}" para valores originais e remover keyframes`}
-            aria-label={`Restaurar efeito ${component.displayName}`}
+            title={tx(
+              `Reset "${component.displayName}" to original values and clear keyframes`,
+              `Restaurar "${component.displayName}" para valores originais e remover keyframes`,
+            )}
+            aria-label={tx(
+              `Reset ${component.displayName} effect`,
+              `Restaurar efeito ${component.displayName}`,
+            )}
             onClick={(e) => {
               e.stopPropagation();
               onSelectCard();
@@ -1375,8 +1426,11 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
                 type="button"
                 className="icon-btn"
                 style={{ height: 20, padding: '0 5px' }}
-                title="Fixar este efeito no Valet"
-                aria-label={`Fixar ${component.displayName} no Valet`}
+                title={tx('Pin this effect to Valet', 'Fixar este efeito no Valet')}
+                aria-label={tx(
+                  `Pin ${component.displayName} to Valet`,
+                  `Fixar ${component.displayName} no Valet`,
+                )}
                 onClick={(e) => {
                   e.stopPropagation();
                   onPinToValet();
@@ -1388,7 +1442,8 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
                 type="button"
                 className="icon-btn ec-remove-btn"
                 style={{ height: 20, padding: '0 5px' }}
-                title="Remover este efeito do clipe (Delete)"
+                title={tx('Remove this effect from clip (Delete)', 'Remover este efeito do clipe (Delete)')}
+                aria-label={tx(`Remove ${component.displayName}`, `Remover ${component.displayName}`)}
                 onClick={(e) => {
                   e.stopPropagation();
                   onRemoveComponent();
@@ -1405,7 +1460,10 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
         <div className="prop-group-body" style={{ padding: '4px 6px' }} {...blockHtml5DragProps}>
           {component.properties.length === 0 ? (
             <div style={{ fontSize: 11, color: '#9b9ba5', padding: '4px 2px' }}>
-              Nenhum parâmetro exposto pelo host. Use a UI nativa do plugin no Premiere se houver.
+              {tx(
+                'No parameters exposed by host. Use the plug-in’s native UI in Premiere if available.',
+                'Nenhum parâmetro exposto pelo host. Use a UI nativa do plugin no Premiere se houver.',
+              )}
             </div>
           ) : (
             component.properties.map((param) => (
@@ -1485,6 +1543,7 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
   onEndInteraction,
   onOpenCurves,
 }) => {
+  const { tx } = useI18n();
   const [curveCollapsed, setCurveCollapsed] = useState<boolean>(false);
   const [dragPreview, setDragPreview] = useState<CurveKeyframeDragPreview | null>(null);
   const laneRef = useRef<HTMLDivElement | null>(null);
@@ -1674,9 +1733,12 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
               title={
                 hasCurveData
                   ? showCurveDrawer
-                    ? 'Recolher gráfico da curva'
-                    : 'Expandir gráfico da curva'
-                  : 'Sem curva (0-1 keyframes ou tipo não numérico)'
+                    ? tx('Collapse curve graph', 'Recolher gráfico da curva')
+                    : tx('Expand curve graph', 'Expandir gráfico da curva')
+                  : tx(
+                      'No curve (0–1 keyframes or non-numeric type)',
+                      'Sem curva (0-1 keyframes ou tipo não numérico)',
+                    )
               }
               onClick={() => setCurveCollapsed((v) => !v)}
             >
@@ -1685,7 +1747,7 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
             <button
               type="button"
               className={`ec-stopwatch-btn ${param.isTimeVarying ? 'active' : ''}`}
-              title="Alternar Keyframes (Stopwatch)"
+              title={tx('Toggle Keyframes (Stopwatch)', 'Alternar Keyframes (Stopwatch)')}
               onClick={() => send({ setTimeVarying: !param.isTimeVarying })}
             >
               <Clock size={11} />
@@ -1696,8 +1758,8 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
                 className={`ec-kf-add-btn ${hasKeyAtPlayhead ? 'active' : ''}`}
                 title={
                   hasKeyAtPlayhead
-                    ? 'Remover keyframe no playhead atual'
-                    : 'Adicionar keyframe no playhead atual'
+                    ? tx('Remove keyframe at current playhead', 'Remover keyframe no playhead atual')
+                    : tx('Add keyframe at current playhead', 'Adicionar keyframe no playhead atual')
                 }
                 onClick={() => send({ toggleKeyframeAtPlayhead: true })}
               >
@@ -1711,8 +1773,14 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
               <button
                 type="button"
                 className="ec-param-del-kf-btn"
-                title={`Apagar ${selectedIdsInParam.length} keyframe(s) selecionado(s) (Delete)`}
-                aria-label={`Apagar keyframes selecionados de ${param.displayName}`}
+                title={tx(
+                  `Delete ${selectedIdsInParam.length} selected keyframe(s) (Delete)`,
+                  `Apagar ${selectedIdsInParam.length} keyframe(s) selecionado(s) (Delete)`,
+                )}
+                aria-label={tx(
+                  `Delete selected keyframes for ${param.displayName}`,
+                  `Apagar keyframes selecionados de ${param.displayName}`,
+                )}
                 onClick={() => onDeleteKeyframes(selectedIdsInParam)}
               >
                 <Trash2 size={10} />
@@ -1724,10 +1792,13 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
                 className="ec-reset-btn"
                 title={
                   param.isTimeVarying || kfs.length > 0
-                    ? 'Restaurar parâmetro e remover keyframes'
-                    : 'Resetar parâmetro'
+                    ? tx(
+                        'Reset parameter and remove keyframes',
+                        'Restaurar parâmetro e remover keyframes',
+                      )
+                    : tx('Reset parameter', 'Resetar parâmetro')
                 }
-                aria-label={`Resetar ${param.displayName}`}
+                aria-label={tx(`Reset ${param.displayName}`, `Resetar ${param.displayName}`)}
                 onClick={onResetParam}
               >
                 <RotateCcw size={10} />
@@ -1772,7 +1843,9 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
                   onChange={(e) => send({ value: e.target.checked })}
                   {...blockHtml5DragProps}
                 />
-                <span style={{ fontSize: 11 }}>{param.value ? 'Ativado' : 'Desativado'}</span>
+                <span style={{ fontSize: 11 }}>
+                  {param.value ? tx('Enabled', 'Ativado') : tx('Disabled', 'Desativado')}
+                </span>
               </label>
             )}
 
@@ -1827,7 +1900,7 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
                       }}
                       {...blockHtml5DragProps}
                     />
-                    <span className="ec-point-px" title="Posição X em pixels na sequência">
+                    <span className="ec-point-px" title={tx('X position in sequence pixels', 'Posição X em pixels na sequência')}>
                       {Math.round(px * seqWidth)}px
                     </span>
                   </div>
@@ -1856,7 +1929,7 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
                       }}
                       {...blockHtml5DragProps}
                     />
-                    <span className="ec-point-px" title="Posição Y em pixels na sequência">
+                    <span className="ec-point-px" title={tx('Y position in sequence pixels', 'Posição Y em pixels na sequência')}>
                       {Math.round(py * seqHeight)}px
                     </span>
                   </div>
@@ -1866,7 +1939,7 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
 
             {param.kind === 'opaque' && (
               <div style={{ fontSize: 10, color: '#6e6e78', paddingLeft: 18 }}>
-                Parâmetro customizado do plugin
+                {tx('Custom plug-in parameter', 'Parâmetro customizado do plugin')}
               </div>
             )}
           </div>
@@ -1877,8 +1950,14 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
           className="ec-param-timeline"
           title={
             kfs.length > 0
-              ? `${kfs.length} keyframe(s) — clique no losango para selecionar (Delete apaga) ou arraste para mover`
-              : 'Clique ou arraste para mover o playhead no clipe'
+              ? tx(
+                  `${kfs.length} keyframe(s) — click diamond to select (Delete removes) or drag to move`,
+                  `${kfs.length} keyframe(s) — clique no losango para selecionar (Delete apaga) ou arraste para mover`,
+                )
+              : tx(
+                  'Click or drag to scrub playhead on clip',
+                  'Clique ou arraste para mover o playhead no clipe',
+                )
           }
           onPointerDown={(e) => {
             if (!e.shiftKey && !e.ctrlKey && !e.metaKey) {
@@ -1901,7 +1980,10 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
                 key={kf.ticks ? kf.ticks : `kf-${idx}`}
                 className={`ec-kf-diamond ${kf.interp !== 0 ? 'bezier' : ''}${outOfTrim ? ' out-of-trim' : ''}${isSelected ? ' selected' : ''}${isDragging ? ' dragging' : ''}`}
                 style={{ left: `${clamp01(kf.offsetRatio) * 100}%` }}
-                title={`t=${kf.relSeconds.toFixed(2)}s${outOfTrim ? ' (fora do corte)' : ''} — clique para selecionar, Delete para apagar ou arraste para mover`}
+                title={tx(
+                  `t=${kf.relSeconds.toFixed(2)}s${outOfTrim ? ' (out of trim)' : ''} — click to select, Delete to remove or drag to move`,
+                  `t=${kf.relSeconds.toFixed(2)}s${outOfTrim ? ' (fora do corte)' : ''} — clique para selecionar, Delete para apagar ou arraste para mover`,
+                )}
                 onPointerDown={(e) => handleLaneKeyframePointerDown(e, kf)}
                 {...blockHtml5DragProps}
               />

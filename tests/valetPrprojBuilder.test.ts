@@ -1,13 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import JSZip from 'jszip';
 import {
+  buildAdjustmentSequencePrprojXml,
   buildSyntheticMediaPrprojXml,
+  computeAdjustmentSequenceGuid,
+  computeAdjustmentSequenceName,
+  ensureAdjustmentSequencePrprojFile,
   ensureSyntheticMediaPrprojFile,
   parseColorHexToRgb,
+  resolveDefaultTextMogrtPath,
 } from '../src/node/valetPrprojBuilder';
+import { MogrtControlType } from '../src/shared/types';
 
 function collectAttrValues(xml: string, attr: string): string[] {
   const re = new RegExp(`${attr}="([^"]+)"`, 'g');
@@ -390,7 +398,7 @@ describe('valetPrprojBuilder', () => {
     expect(edgeXml).toContain('<Name>Clip \uD800\uDC00_bad___ok_\uD83C\uDFAC</Name>');
   });
 
-  it('builds .aegraphic adjustment layer XML with native AEGraphic ImplementationID, AdjustmentLayer on VideoClip, escaped path, and collision-free cache filename', () => {
+  it('builds .aegraphic adjustment layer XML with native AEGraphic ImplementationID, Version=38 schema without AdjustmentLayer on MasterClip VideoClip, escaped path, and collision-free cache filename', () => {
     const rawAePath = 'G:\\Assets\\Animation & Composer\\Map - \'Stripes\' "v1" <test>.aegraphic';
     const xml = buildSyntheticMediaPrprojXml({
       kind: 'adjustment',
@@ -404,7 +412,29 @@ describe('valetPrprojBuilder', () => {
     expect(xml).toContain('<ImplementationID>ec341e53-60c2-4d89-abfc-bdb5c0ff2e0b</ImplementationID>');
     expect(xml).not.toContain('42008e7a-de6f-4270-96de-7e287abb9b4b');
     expect(xml).not.toContain('<Infinite>true</Infinite>');
-    expect(xml).not.toContain('<ImporterPrefs');
+    expect(xml).not.toContain('<IsStill>true</IsStill>');
+    expect(xml).toContain('<TimeDisplay>102</TimeDisplay>');
+    expect(xml).toContain('<FileKey>');
+    expect(xml).toContain('<ContentAndMetadataState>');
+    expect(xml).toContain('<FrameRate>8475667200</FrameRate>');
+    expect(xml).toContain('<CodecType>1145854285</CodecType>');
+    expect(xml).toContain('<AlphaType>1</AlphaType>');
+
+    const impPrefsMatch = /<ImporterPrefs[^>]*BinaryHash="([^"]+)"[^>]*>([^<]+)<\/ImporterPrefs>/.exec(xml);
+    expect(impPrefsMatch).not.toBeNull();
+    expect(impPrefsMatch![1]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}000002d2$/);
+    const impPrefsText = Buffer.from(impPrefsMatch![2].trim(), 'base64').toString('utf16le');
+    expect(impPrefsText).toContain('"useAELib":true');
+    expect(impPrefsText).toContain('"applicationID":"AfterEffects"');
+
+    const modStateMatch = /<ModificationState[^>]*BinaryHash="([^"]+)"[^>]*>([^<]+)<\/ModificationState>/.exec(xml);
+    expect(modStateMatch).not.toBeNull();
+    expect(modStateMatch![1]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}0000001c$/);
+    const contentStateMatch = /<ContentAndMetadataState>([^<]+)<\/ContentAndMetadataState>/.exec(xml);
+    expect(contentStateMatch).not.toBeNull();
+    expect(Buffer.from(modStateMatch![2].trim(), 'base64').toString('hex')).toBe(
+      contentStateMatch![1].replace(/-/g, '').toLowerCase(),
+    );
 
     const escapedPath =
       'G:\\Assets\\Animation &amp; Composer\\Map - &apos;Stripes&apos; &quot;v1&quot; &lt;test&gt;.aegraphic';
@@ -412,13 +442,44 @@ describe('valetPrprojBuilder', () => {
     expect(xml).toContain(`<ActualMediaFilePath>${escapedPath}</ActualMediaFilePath>`);
     expect(xml).not.toContain(rawAePath);
 
+    // Consistent Premiere v38 schema across header and child objects
+    expect(xml).toContain(`ClassID="62ad66dd-0dcd-42da-a660-6d8fbde94876" Version="38"`);
+    expect(xml).toContain(`ClassID="50c16708-a1a1-4d2f-98d5-4e283ae28353" Version="1"`);
+    expect(xml).toContain(`ClassID="58474264-30c4-43a2-bba5-dc0812df8a3a" Version="9">`);
+    expect(xml).toContain('<FrameSize>0,0,3840,2160</FrameSize>');
+    expect(xml).toContain('<PixelAspectRatio>1,1</PixelAspectRatio>');
+    expect(xml).toContain('<MaximumBitDepth>false</MaximumBitDepth>');
+    expect(xml).toContain('<NextID>100</NextID>');
+    expect(xml).toContain(`ClassID="77ab7fdd-dcdf-465d-9906-7a330ca1e738" Version="8"`);
+    expect(xml).toContain('<Clip Version="14">');
+    expect(xml).toContain('<MediaSource Version="3">');
+    expect(xml).toContain('<Content Version="6">');
+    expect(xml).toContain('<ProxyEnabled>false</ProxyEnabled>');
+    expect(xml).toContain('<ClipChannelVectors Version="1"/>');
+    expect(xml).toContain(`ClassID="7a5c103e-f3ac-4391-b6b4-7cc3d2f9a7ff" Version="27"`);
+    expect(xml).toContain(`ClassID="a36e4719-3ec6-4a0c-ab11-8b4aab377aa5" Version="19"`);
+
     const masterClipMatch = /<MasterClip[\s\S]*?<\/MasterClip>/.exec(xml);
     expect(masterClipMatch).not.toBeNull();
+    expect(masterClipMatch![0]).toContain('Version="11"');
+    expect(masterClipMatch![0]).toContain('<Node Version="1"/>');
+    expect(masterClipMatch![0]).not.toContain('<MasterClipChangeVersion>');
     expect(masterClipMatch![0]).toContain('<IsAdjustmentLayer>true</IsAdjustmentLayer>');
+    expect(masterClipMatch![0]).toMatch(
+      /<Name>[^<]+<\/Name>\s*<IsAdjustmentLayer>true<\/IsAdjustmentLayer>/,
+    );
+
+    const mediaMatch = /<Media ObjectUID="[^"]+"[\s\S]*?<\/Media>/.exec(xml);
+    expect(mediaMatch).not.toBeNull();
+    expect(mediaMatch![0]).toContain('Version="27"');
+    expect(mediaMatch![0]).toContain('<Node Version="1"/>');
 
     const videoClipMatch = /<VideoClip[\s\S]*?<\/VideoClip>/.exec(xml);
     expect(videoClipMatch).not.toBeNull();
-    expect(videoClipMatch![0]).toContain('<AdjustmentLayer>true</AdjustmentLayer>');
+    expect(videoClipMatch![0]).not.toContain('<ScaleToFrameSize>');
+    expect(videoClipMatch![0]).not.toContain('<AdjustmentLayer>true</AdjustmentLayer>');
+    expect(videoClipMatch![0]).not.toContain('<MarkerOwner');
+    expect(xml).not.toContain('<Markers');
 
     // All ObjectIDs/ObjectUIDs unique and refs resolvable
     const objectIds = new Set(collectAttrValues(xml, 'ObjectID'));
@@ -476,23 +537,37 @@ describe('valetPrprojBuilder', () => {
     expect(aegPathB).not.toBe(aegPathA);
     expect(aegNonAdj).not.toBe(aegPathA);
     expect(aegSolidAsAdj).not.toBe(aegPathA);
-    expect(aegPathA).toMatch(/-aeg[0-9a-f]{12}\.prproj$/);
+    expect(path.basename(aegPathA)).toMatch(/^aegraphic-3840x2160-29\.97-.*-aeg[0-9a-f]{12}-adj1\.prproj$/);
+    expect(path.basename(aegNonAdj)).toMatch(/^aegraphic-3840x2160-29\.97-.*-aeg[0-9a-f]{12}-adj0\.prproj$/);
+    expect(path.basename(aegSolidAsAdj)).toMatch(/^aegraphic-3840x2160-29\.97-.*-aeg[0-9a-f]{12}-adj1\.prproj$/);
 
     const unzippedA = zlib.gunzipSync(fs.readFileSync(aegPathA)).toString('utf8');
     expect(unzippedA).toContain('<ImplementationID>ec341e53-60c2-4d89-abfc-bdb5c0ff2e0b</ImplementationID>');
-    expect(unzippedA).toContain('<AdjustmentLayer>true</AdjustmentLayer>');
+    expect(unzippedA).not.toContain('<AdjustmentLayer>true</AdjustmentLayer>');
     expect(unzippedA).toContain('<IsAdjustmentLayer>true</IsAdjustmentLayer>');
+    expect(unzippedA).toContain('<ImporterPrefs Encoding="base64"');
+    expect(unzippedA).toContain('<ModificationState Encoding="base64"');
 
     const unzippedNonAdj = zlib.gunzipSync(fs.readFileSync(aegNonAdj)).toString('utf8');
     expect(unzippedNonAdj).toContain('<ImplementationID>ec341e53-60c2-4d89-abfc-bdb5c0ff2e0b</ImplementationID>');
     expect(unzippedNonAdj).not.toContain('<IsAdjustmentLayer>true</IsAdjustmentLayer>');
     expect(unzippedNonAdj).not.toContain('<AdjustmentLayer>true</AdjustmentLayer>');
     expect(unzippedNonAdj).not.toContain('<Infinite>true</Infinite>');
+    const aegAdjMasterUid = /<MasterClip\s+ObjectUID="([^"]+)"/.exec(unzippedA)?.[1];
+    const aegNonAdjMasterUid = /<MasterClip\s+ObjectUID="([^"]+)"/.exec(unzippedNonAdj)?.[1];
+    expect(aegAdjMasterUid).toBeTruthy();
+    expect(aegNonAdjMasterUid).toBeTruthy();
+    expect(aegAdjMasterUid).not.toBe(aegNonAdjMasterUid);
+    const aegAdjClipGuid = /<ClipID>([^<]+)<\/ClipID>/.exec(unzippedA)?.[1];
+    const aegNonAdjClipGuid = /<ClipID>([^<]+)<\/ClipID>/.exec(unzippedNonAdj)?.[1];
+    expect(aegAdjClipGuid).toBeTruthy();
+    expect(aegNonAdjClipGuid).toBeTruthy();
+    expect(aegAdjClipGuid).not.toBe(aegNonAdjClipGuid);
 
     const unzippedSolidAdj = zlib.gunzipSync(fs.readFileSync(aegSolidAsAdj)).toString('utf8');
     expect(unzippedSolidAdj).toContain('<IsAdjustmentLayer>true</IsAdjustmentLayer>');
-    expect(unzippedSolidAdj).toContain('<AdjustmentLayer>true</AdjustmentLayer>');
-    expect(unzippedSolidAdj).not.toContain('<ImporterPrefs');
+    expect(unzippedSolidAdj).not.toContain('<AdjustmentLayer>true</AdjustmentLayer>');
+    expect(unzippedSolidAdj).toContain('<ImporterPrefs Encoding="base64"');
 
     // Gzipped file without <PremiereData is treated as invalid cache and rebuilt cleanly
     fs.writeFileSync(aegPathA, zlib.gzipSync(Buffer.from('<InvalidXml/>', 'utf8')));
@@ -518,5 +593,624 @@ describe('valetPrprojBuilder', () => {
     expect(blankAegXml).toContain('<FilePath>1112293707</FilePath>');
     expect(blankAegXml).toContain('<Infinite>true</Infinite>');
     expect(blankAegXml).not.toContain('<AdjustmentLayer>true</AdjustmentLayer>');
+  });
+
+  it('embeds BlueprintVideoComponentChain and AE.ADBE Capsule Params when .aegraphic exists on disk', async () => {
+    const chunk = (tag: string, payload: Buffer) => {
+      const hdr = Buffer.alloc(8);
+      hdr.write(tag, 0, 'ascii');
+      hdr.writeUInt32BE(payload.length, 4);
+      return Buffer.concat([hdr, payload, payload.length % 2 === 1 ? Buffer.from([0]) : Buffer.alloc(0)]);
+    };
+    const list = (type: string, items: Buffer[]) => chunk('LIST', Buffer.concat([Buffer.from(type, 'ascii'), ...items]));
+    const u32 = (n: number) => {
+      const b = Buffer.alloc(4);
+      b.writeUInt32BE(n, 0);
+      return b;
+    };
+    const f64 = (n: number) => {
+      const b = Buffer.alloc(8);
+      b.writeDoubleBE(n, 0);
+      return b;
+    };
+    const f32x4 = (a: number, bVal: number, c: number, d: number) => {
+      const b = Buffer.alloc(16);
+      b.writeFloatBE(a, 0);
+      b.writeFloatBE(bVal, 4);
+      b.writeFloatBE(c, 8);
+      b.writeFloatBE(d, 12);
+      return b;
+    };
+    const f64x2 = (x: number, y: number) => {
+      const b = Buffer.alloc(16);
+      b.writeDoubleBE(x, 0);
+      b.writeDoubleBE(y, 8);
+      return b;
+    };
+    const aep = list('Egg!', [
+      list('CIF3', [
+        list('CCtl', [
+          list('CpS2', [list('CsCt', [chunk('Utf8', Buffer.from('Group1'))])]),
+          chunk('Utf8', Buffer.from('11111111-1111-4111-8111-111111111111')),
+          chunk('CTyp', u32(MogrtControlType.Group)),
+          list('StVc', [list('StVS', [chunk('Utf8', Buffer.from('22222222-2222-4222-8222-222222222222'))])]),
+        ]),
+        list('CCtl', [
+          list('CpS2', [list('CsCt', [chunk('Utf8', Buffer.from('Randomize'))])]),
+          chunk('Utf8', Buffer.from('22222222-2222-4222-8222-222222222222')),
+          chunk('CTyp', u32(MogrtControlType.Slider)),
+          chunk('CVal', f64(42)),
+          chunk('Smin', f64(0)),
+          chunk('Smax', f64(100)),
+        ]),
+        list('CCtl', [
+          list('CpS2', [list('CsCt', [chunk('Utf8', Buffer.from('Flip'))])]),
+          chunk('Utf8', Buffer.from('33333333-3333-4333-8333-333333333333')),
+          chunk('CTyp', u32(MogrtControlType.Checkbox)),
+          chunk('CVal', Buffer.from([1])),
+        ]),
+        list('CCtl', [
+          list('CpS2', [list('CsCt', [chunk('Utf8', Buffer.from('Color'))])]),
+          chunk('Utf8', Buffer.from('44444444-4444-4444-8444-444444444444')),
+          chunk('CTyp', u32(MogrtControlType.Color)),
+          chunk('CVal', f32x4(1, 1, 1, 1)),
+        ]),
+        list('CCtl', [
+          list('CpS2', [list('CsCt', [chunk('Utf8', Buffer.from('Position'))])]),
+          chunk('Utf8', Buffer.from('55555555-5555-4555-8555-555555555555')),
+          chunk('CTyp', u32(MogrtControlType.Point2D)),
+          chunk('CVal', f64x2(960, 540)),
+        ]),
+        list('CCtl', [
+          list('CpS2', [list('CsCt', [chunk('Utf8', Buffer.from('Title'))])]),
+          chunk('Utf8', Buffer.from('66666666-6666-4666-8666-666666666666')),
+          chunk('Utf8', Buffer.from('Hello')),
+          chunk('Utf8', Buffer.from(JSON.stringify({ capPropFontEdit: true, fontEditValue: 'Inter', fontSizeEditValue: 40 }))),
+          chunk('CTyp', u32(MogrtControlType.Text)),
+        ]),
+      ]),
+    ]);
+
+    const aeFilePath = path.join(tmpDir, 'MapTemplate.aegraphic');
+    const zip = new JSZip();
+    zip.file('Template.aep', aep);
+    fs.writeFileSync(aeFilePath, await zip.generateAsync({ type: 'nodebuffer' }));
+
+    const prprojPath = ensureSyntheticMediaPrprojFile(tmpDir, {
+      kind: 'adjustment',
+      width: 3840,
+      height: 2160,
+      frameRate: 29.97,
+      aegraphicMediaPath: aeFilePath,
+      name: 'Map - Capsule On Disk',
+    });
+    const xml = zlib.gunzipSync(fs.readFileSync(prprojPath)).toString('utf8');
+
+    expect(xml).toContain('<BlueprintVideoComponentChain ObjectRef="9"/>');
+    expect(xml).toContain('<MatchName>AE.ADBE Capsule</MatchName>');
+    expect(xml).toContain('<DisplayName>Graphic Parameters</DisplayName>');
+    expect(xml).toContain('<Intrinsic>true</Intrinsic>');
+    expect(xml).toContain('<VideoFilterType>2</VideoFilterType>');
+    expect(xml).toContain('<PointComponentParam ');
+    expect(xml).toContain('<ArbVideoComponentParam ');
+    expect(xml).toContain('72337973781266176');
+
+    const privMatch = /<PremiereFilterPrivateData[^>]*>([^<]+)<\/PremiereFilterPrivateData>/.exec(xml);
+    expect(privMatch).not.toBeNull();
+    const privBuf = Buffer.from(privMatch![1].trim(), 'base64');
+    const privHashMatch = /<PremiereFilterPrivateData[^>]*BinaryHash="([^"]+)"/.exec(xml);
+    expect(privHashMatch).not.toBeNull();
+    const expectedPrivTail = (privBuf.length + 12).toString(16).padStart(8, '0');
+    expect(privHashMatch![1]).toMatch(
+      new RegExp(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}${expectedPrivTail}$`),
+    );
+    const arbHashMatch = /<StartKeyframeValue[^>]*BinaryHash="([^"]+)"[^>]*>([^<]+)<\/StartKeyframeValue>/.exec(xml);
+    expect(arbHashMatch).not.toBeNull();
+    const arbLenTail = (Buffer.from(arbHashMatch![2].trim(), 'base64').length + 12).toString(16).padStart(8, '0');
+    expect(arbHashMatch![1].slice(-8)).toBe(arbLenTail);
+    const privJson = JSON.parse(privBuf.toString('utf16le')) as {
+      capsuleparams: { capParams: Array<Record<string, unknown>> };
+      framesize: { size: { x: number; y: number } };
+    };
+    expect(privJson.framesize.size).toEqual({ x: 3840, y: 2160 });
+    expect(privJson.capsuleparams.capParams).toHaveLength(6);
+
+    const objectIds = new Set(collectAttrValues(xml, 'ObjectID'));
+    for (const ref of collectAttrValues(xml, 'ObjectRef')) {
+      expect(objectIds.has(ref)).toBe(true);
+    }
+    const objectUids = new Set(collectAttrValues(xml, 'ObjectUID'));
+    for (const uref of collectAttrValues(xml, 'ObjectURef')) {
+      expect(objectUids.has(uref)).toBe(true);
+    }
+  });
+
+  it('extracts target comp ID and duration from .aep RIFX cdta/idta (and zip entry fallback), emitting exact Untitled.prproj schema and BinaryHash tails', async () => {
+    const chunk = (tag: string, payload: Buffer) => {
+      const hdr = Buffer.alloc(8);
+      hdr.write(tag, 0, 'ascii');
+      hdr.writeUInt32BE(payload.length, 4);
+      return Buffer.concat([hdr, payload, payload.length % 2 === 1 ? Buffer.from([0]) : Buffer.alloc(0)]);
+    };
+    const list = (type: string, items: Buffer[]) =>
+      chunk('LIST', Buffer.concat([Buffer.from(type, 'ascii'), ...items]));
+    const u32 = (n: number) => {
+      const b = Buffer.alloc(4);
+      b.writeUInt32BE(n >>> 0, 0);
+      return b;
+    };
+    const f64 = (n: number) => {
+      const b = Buffer.alloc(8);
+      b.writeDoubleBE(n, 0);
+      return b;
+    };
+    const f32x4 = (a: number, bVal: number, c: number, d: number) => {
+      const b = Buffer.alloc(16);
+      b.writeFloatBE(a, 0);
+      b.writeFloatBE(bVal, 4);
+      b.writeFloatBE(c, 8);
+      b.writeFloatBE(d, 12);
+      return b;
+    };
+    const f64x2 = (x: number, y: number) => {
+      const b = Buffer.alloc(16);
+      b.writeDoubleBE(x, 0);
+      b.writeDoubleBE(y, 8);
+      return b;
+    };
+
+    const makeIdta = (compId: number) => {
+      const buf = Buffer.alloc(84);
+      buf.writeUInt16BE(4, 0);
+      buf.writeUInt32BE(compId >>> 0, 16);
+      return chunk('idta', buf);
+    };
+    const makeCdta = (width: number, height: number, frames: number, fpsFixed = 29.97) => {
+      const buf = Buffer.alloc(204);
+      const isNtsc2997 = Math.abs(fpsFixed - 29.97) < 0.01;
+      const stepNum = isNtsc2997 ? 1001 : 800;
+      const timeScale = isNtsc2997 ? 30000 : 24000;
+      buf.writeUInt32BE(stepNum, 4);
+      buf.writeUInt32BE(timeScale, 8);
+      buf.writeInt32BE(frames * stepNum, 44);
+      buf.writeUInt32BE(timeScale, 48);
+      buf.writeUInt16BE(width, 140);
+      buf.writeUInt16BE(height, 142);
+      buf.writeUInt32BE(Math.round(fpsFixed * 65536), 156);
+      return chunk('cdta', buf);
+    };
+
+    // Match Simple Shapes 1 (4004ab0a): compId 0x7f9b1a6b (2140871275), 120f @ 29.97fps -> 1017080064000 ticks, PFPD = 1606B (tail 00000652)
+    const ss1Body = Buffer.concat([
+      Buffer.from('Egg!', 'ascii'),
+      list('Fold', [
+        list('Item', [
+          makeIdta(0x7f9b1a6b),
+          chunk('Utf8', Buffer.from('Simple Shapes 1')),
+          makeCdta(3840, 2160, 120, 29.97),
+          list('CIF3', [
+            list('CCtl', [
+              list('CpS2', [list('CsCt', [chunk('Utf8', Buffer.from('Position'))])]),
+              chunk('Utf8', Buffer.from('2d053125-9ad1-4f40-a2e3-8e362a3172a7')),
+              chunk('CTyp', u32(MogrtControlType.Point2D)),
+              chunk('CVal', f64x2(0, 0)),
+            ]),
+            list('CCtl', [
+              list('CpS2', [list('CsCt', [chunk('Utf8', Buffer.from('Scale'))])]),
+              chunk('Utf8', Buffer.from('6fcc229b-28ea-43bb-be90-6d3de7d23c1d')),
+              chunk('CTyp', u32(MogrtControlType.Slider)),
+              chunk('CVal', f64(100)),
+              chunk('Smin', f64(0)),
+              chunk('Smax', f64(999)),
+            ]),
+            list('CCtl', [
+              list('CpS2', [list('CsCt', [chunk('Utf8', Buffer.from('Randomize'))])]),
+              chunk('Utf8', Buffer.from('537dd63f-bc06-4fe4-bdfc-68ec8455ff89')),
+              chunk('CTyp', u32(MogrtControlType.Slider)),
+              chunk('CVal', f64(0)),
+              chunk('Smin', f64(0)),
+              chunk('Smax', f64(999)),
+            ]),
+            list('CCtl', [
+              list('CpS2', [list('CsCt', [chunk('Utf8', Buffer.from('Color'))])]),
+              chunk('Utf8', Buffer.from('ba1ac09a-4a70-4d00-a33b-ceec6f6e874a')),
+              chunk('CTyp', u32(MogrtControlType.Color)),
+              chunk('CVal', f32x4(1, 1, 1, 1)),
+            ]),
+          ]),
+        ]),
+      ]),
+    ]);
+    const ss1Hdr = Buffer.alloc(8);
+    ss1Hdr.write('RIFX', 0, 'ascii');
+    ss1Hdr.writeUInt32BE(ss1Body.length, 4);
+    const ss1Aep = Buffer.concat([ss1Hdr, ss1Body]);
+
+    const ss1AePath = path.join(tmpDir, 'Simple Shapes 1 (4004ab0a).aegraphic');
+    const ss1Zip = new JSZip();
+    ss1Zip.file('TemplateNoNumericName.aep', ss1Aep);
+    fs.writeFileSync(ss1AePath, await ss1Zip.generateAsync({ type: 'nodebuffer' }));
+
+    const prprojPath = ensureSyntheticMediaPrprojFile(tmpDir, {
+      kind: 'adjustment',
+      width: 3840,
+      height: 2160,
+      frameRate: 29.97,
+      aegraphicMediaPath: ss1AePath,
+      isAdjustmentLayer: false,
+      name: 'Simple Shapes 1 (4004ab0a)',
+    });
+    expect(path.basename(prprojPath)).toMatch(/^aegraphic-3840x2160-29\.97-.*-aeg[0-9a-f]{12}-adj0\.prproj$/);
+    const expectedV7Hash = crypto
+      .createHash('sha256')
+      .update(`synth-v7|${ss1AePath}:${fs.statSync(ss1AePath).size}:${Math.round(fs.statSync(ss1AePath).mtimeMs)}`)
+      .digest('hex')
+      .slice(0, 12);
+    expect(path.basename(prprojPath)).toContain(`-aeg${expectedV7Hash}-adj0.prproj`);
+
+    const xml = zlib.gunzipSync(fs.readFileSync(prprojPath)).toString('utf8');
+    expect(xml).toContain('ClassID="62ad66dd-0dcd-42da-a660-6d8fbde94876" Version="38"');
+    expect(xml).toContain('ClassID="50c16708-a1a1-4d2f-98d5-4e283ae28353" Version="1"');
+    expect(xml).toContain('ClassID="58474264-30c4-43a2-bba5-dc0812df8a3a" Version="9">');
+    expect(xml).toContain('ClassID="fb11c33a-b0a9-4465-aa94-b6d5db2628cf" Version="11"');
+    expect(xml).toContain('ClassID="77ab7fdd-dcdf-465d-9906-7a330ca1e738" Version="8"');
+    expect(xml).toContain('<Clip Version="14">');
+    expect(xml).toContain('<MediaSource Version="3">');
+    expect(xml).toContain('ClassID="7a5c103e-f3ac-4391-b6b4-7cc3d2f9a7ff" Version="27"');
+    expect(xml).toContain('ClassID="a36e4719-3ec6-4a0c-ab11-8b4aab377aa5" Version="19"');
+    expect(xml).toContain('<MediaOutPoint>1017080064000</MediaOutPoint>');
+    expect(xml).toContain('<OriginalDuration>1017080064000</OriginalDuration>');
+    expect(xml).toContain('<Duration>1017080064000</Duration>');
+    expect(xml).not.toContain('<IsAdjustmentLayer>true</IsAdjustmentLayer>');
+    expect(xml).not.toContain('<AdjustmentLayer>true</AdjustmentLayer>');
+
+    const impM = /<ImporterPrefs[^>]*BinaryHash="([^"]+)"[^>]*>([^<]+)<\/ImporterPrefs>/.exec(xml);
+    expect(impM).not.toBeNull();
+    expect(impM![1].slice(-8)).toBe('000002d2');
+    expect(Buffer.from(impM![2].trim(), 'base64').toString('utf16le')).toMatch(
+      /^7f9b1a6b-0000-0000-0000-000000000000\{/,
+    );
+
+    const modM = /<ModificationState[^>]*BinaryHash="([^"]+)"[^>]*>([^<]+)<\/ModificationState>/.exec(xml);
+    expect(modM).not.toBeNull();
+    expect(modM![1].slice(-8)).toBe('0000001c');
+
+    const pfM = /<PremiereFilterPrivateData[^>]*BinaryHash="([^"]+)"[^>]*>([^<]+)<\/PremiereFilterPrivateData>/.exec(xml);
+    expect(pfM).not.toBeNull();
+    expect(Buffer.from(pfM![2].trim(), 'base64').length).toBe(1606);
+    expect(pfM![1].slice(-8)).toBe('00000652');
+
+    // Fallback: when RIFX lacks LIST Item/idta, numeric ID in Glitch_tmp_mogrt_<id>_export.aep resolves prefix
+    const fallbackAep = list('Egg!', [
+      list('CIF3', [
+        list('CCtl', [
+          list('CpS2', [list('CsCt', [chunk('Utf8', Buffer.from('Randomize'))])]),
+          chunk('Utf8', Buffer.from('de61e50f-d46c-46a7-ac14-d0d0e624ef59')),
+          chunk('CTyp', u32(MogrtControlType.Slider)),
+          chunk('CVal', f64(0)),
+        ]),
+      ]),
+    ]);
+    const fallbackAePath = path.join(tmpDir, 'NumericFallback.aegraphic');
+    const fbZip = new JSZip();
+    fbZip.file('Glitch_tmp_mogrt_2140871275_export.aep', fallbackAep);
+    fs.writeFileSync(fallbackAePath, await fbZip.generateAsync({ type: 'nodebuffer' }));
+    const fbXml = buildSyntheticMediaPrprojXml({
+      kind: 'adjustment',
+      width: 3840,
+      height: 2160,
+      frameRate: 29.97,
+      aegraphicMediaPath: fallbackAePath,
+      isAdjustmentLayer: false,
+      name: 'Fallback Comp ID',
+    });
+    const fbImp = /<ImporterPrefs[^>]*BinaryHash="([^"]+)"[^>]*>([^<]+)<\/ImporterPrefs>/.exec(fbXml);
+    expect(fbImp![1].slice(-8)).toBe('000002d2');
+    expect(Buffer.from(fbImp![2].trim(), 'base64').toString('utf16le')).toMatch(
+      /^7f9b1a6b-0000-0000-0000-000000000000\{/,
+    );
+  });
+
+  it('does not throw when aegraphicMediaPath is missing on disk and clamps slider bounds around unbounded defaults', () => {
+    const missingPath = path.join(tmpDir, 'does-not-exist', 'Missing.aegraphic');
+    const xml = buildSyntheticMediaPrprojXml({
+      kind: 'adjustment',
+      width: 1920,
+      height: 1080,
+      frameRate: 29.97,
+      aegraphicMediaPath: missingPath,
+      name: 'Missing On Disk Mock',
+    });
+    expect(xml).toContain('<ImplementationID>ec341e53-60c2-4d89-abfc-bdb5c0ff2e0b</ImplementationID>');
+    expect(xml).not.toContain('<IsStill>true</IsStill>');
+    expect(xml).toContain('<IsAdjustmentLayer>true</IsAdjustmentLayer>');
+    expect(xml).not.toContain('<AdjustmentLayer>true</AdjustmentLayer>');
+    expect(xml).toContain('<ModificationState Encoding="base64"');
+    expect(xml).not.toContain('<BlueprintVideoComponentChain');
+
+    const explicitNonAdjMissing = buildSyntheticMediaPrprojXml({
+      kind: 'adjustment',
+      width: 1920,
+      height: 1080,
+      frameRate: 29.97,
+      aegraphicMediaPath: missingPath,
+      isAdjustmentLayer: false,
+      name: 'Missing On Disk NonAdj Mock',
+    });
+    expect(explicitNonAdjMissing).not.toContain('<IsAdjustmentLayer>true</IsAdjustmentLayer>');
+    expect(explicitNonAdjMissing).not.toContain('<AdjustmentLayer>true</AdjustmentLayer>');
+  });
+
+  it('builds and caches a valid v46 1-clip Adjustment Layer Sequence .prproj with AE.ADBE Capsule', async () => {
+    const chunk = (id: string, data: Buffer) => {
+      const hdr = Buffer.alloc(8);
+      hdr.write(id, 0, 'ascii');
+      hdr.writeUInt32BE(data.length, 4);
+      const pad = data.length % 2 === 1 ? Buffer.from([0]) : Buffer.alloc(0);
+      return Buffer.concat([hdr, data, pad]);
+    };
+    const list = (listType: string, children: Buffer[]) => {
+      const body = Buffer.concat([Buffer.from(listType, 'ascii'), ...children]);
+      const hdr = Buffer.alloc(8);
+      hdr.write('LIST', 0, 'ascii');
+      hdr.writeUInt32BE(body.length, 4);
+      const pad = body.length % 2 === 1 ? Buffer.from([0]) : Buffer.alloc(0);
+      return Buffer.concat([hdr, body, pad]);
+    };
+    const u32 = (v: number) => {
+      const b = Buffer.alloc(4);
+      b.writeUInt32BE(v >>> 0, 0);
+      return b;
+    };
+    const f64 = (v: number) => {
+      const b = Buffer.alloc(8);
+      b.writeDoubleBE(v, 0);
+      return b;
+    };
+    const makeIdta = (compId: number) => {
+      const buf = Buffer.alloc(84);
+      buf.writeUInt16BE(4, 0);
+      buf.writeUInt32BE(compId >>> 0, 16);
+      return chunk('idta', buf);
+    };
+    const makeCdta = (width: number, height: number, frames: number) => {
+      const buf = Buffer.alloc(204);
+      buf.writeUInt32BE(1001, 4);
+      buf.writeUInt32BE(30000, 8);
+      buf.writeInt32BE(frames * 1001, 44);
+      buf.writeUInt32BE(30000, 48);
+      buf.writeUInt16BE(width, 140);
+      buf.writeUInt16BE(height, 142);
+      buf.writeUInt32BE(Math.round(29.97 * 65536), 156);
+      return chunk('cdta', buf);
+    };
+
+    const aepBody = Buffer.concat([
+      Buffer.from('Egg!', 'ascii'),
+      list('Fold', [
+        list('Item', [
+          makeIdta(0x7f9b1ab4),
+          chunk('Utf8', Buffer.from('Map - Random Rotating Stripes')),
+          makeCdta(3840, 2160, 180),
+          list('CIF3', [
+            list('CCtl', [
+              list('CpS2', [list('CsCt', [chunk('Utf8', Buffer.from('Randomize'))])]),
+              chunk('Utf8', Buffer.from('de61e50f-d46c-46a7-ac14-d0d0e624ef59')),
+              chunk('CTyp', u32(MogrtControlType.Slider)),
+              chunk('CVal', f64(0)),
+              chunk('Smin', f64(0)),
+              chunk('Smax', f64(999)),
+            ]),
+            list('CCtl', [
+              list('CpS2', [list('CsCt', [chunk('Utf8', Buffer.from('Time Posterization'))])]),
+              chunk('Utf8', Buffer.from('de8f4017-e390-4ffe-b620-33ece893963a')),
+              chunk('CTyp', u32(MogrtControlType.Slider)),
+              chunk('CVal', f64(10)),
+              chunk('Smin', f64(0)),
+              chunk('Smax', f64(100)),
+            ]),
+          ]),
+        ]),
+      ]),
+    ]);
+    const aepHdr = Buffer.alloc(8);
+    aepHdr.write('RIFX', 0, 'ascii');
+    aepHdr.writeUInt32BE(aepBody.length, 4);
+    const aePath = path.join(tmpDir, 'Map - Random Rotating Stripes (ae64f693).aegraphic');
+    const zip = new JSZip();
+    zip.file('Map.aep', Buffer.concat([aepHdr, aepBody]));
+    fs.writeFileSync(aePath, await zip.generateAsync({ type: 'nodebuffer' }));
+
+    const spec = {
+      aegraphicMediaPath: aePath,
+      clipName: 'Map - Random Rotating Stripes (ae64f693)',
+      width: 3840,
+      height: 2160,
+      frameRate: 29.97,
+      inPointTicks: 8475667200,
+      outPointTicks: 76281004800,
+      durationTicks: 67805337600,
+    };
+
+    const seqName = computeAdjustmentSequenceName(spec);
+    expect(seqName).toMatch(/^AlbertAdjSeq Map - Random Rotating Stripes/);
+    const seqGuid = computeAdjustmentSequenceGuid(spec);
+    expect(seqGuid).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+
+    const xml = buildAdjustmentSequencePrprojXml(spec);
+    expect(xml).toContain('ClassID="62ad66dd-0dcd-42da-a660-6d8fbde94876" Version="46"');
+    expect(xml).toContain('<MZ.Project.ApplicationID>Pro</MZ.Project.ApplicationID>');
+    expect(xml).toMatch(/<MZ\.Project\.GUID>[0-9a-f-]{36}<\/MZ\.Project\.GUID>/);
+    expect(xml).toContain('<MZ.NextSequenceIndex>2</MZ.NextSequenceIndex>');
+    expect(xml).toContain(`<MZ.PrefixKey.OpenSequenceGuidList.1>${seqGuid}</MZ.PrefixKey.OpenSequenceGuidList.1>`);
+    expect(xml).toContain('<NextSequenceID>2</NextSequenceID>');
+    expect(xml).toContain(`<Sequence ObjectUID="${seqGuid}" ClassID="6a15d903-8739-11d5-af2d-9b7855ad8974" Version="12">`);
+    expect(xml).toContain(`<Name>${seqName}</Name>`);
+    expect(xml).toContain('<PreviewFormatIdentifier>41384a52-7e4a-3c48-e0ad-4939000000ea</PreviewFormatIdentifier>');
+    expect(xml).toContain('<VideoClipTrack ObjectUID=');
+    expect(xml).toContain('<VideoClipTrackItem ObjectID=');
+    expect(xml).toContain('<Start>0</Start>');
+    expect(xml).toContain('<End>67805337600</End>');
+    expect(xml).toContain('<SubClip ObjectID=');
+    expect(xml).toContain('<InPoint>8475667200</InPoint>');
+    expect(xml).toContain('<OutPoint>76281004800</OutPoint>');
+    expect(xml).toContain('<AdjustmentLayer>true</AdjustmentLayer>');
+    expect(xml).toContain('<DefaultMotion>true</DefaultMotion>');
+    expect(xml).toContain('<DefaultOpacity>true</DefaultOpacity>');
+    expect(xml).toContain('<MatchName>AE.ADBE Capsule</MatchName>');
+    expect(xml).toContain('<PremiereFilterPrivateData Encoding="base64"');
+    expect(xml).not.toContain('<IsAdjustmentLayer>true</IsAdjustmentLayer>');
+
+    // Referential integrity: unique ObjectID / ObjectUID, every ref resolves
+    const objIds = collectAttrValues(xml, 'ObjectID');
+    const objUids = collectAttrValues(xml, 'ObjectUID');
+    expect(new Set(objIds).size).toBe(objIds.length);
+    expect(new Set(objUids).size).toBe(objUids.length);
+    const idSet = new Set(objIds);
+    const uidSet = new Set(objUids);
+    for (const ref of collectAttrValues(xml, 'ObjectRef')) {
+      expect(idSet.has(ref)).toBe(true);
+    }
+    for (const uref of collectAttrValues(xml, 'ObjectURef')) {
+      expect(uidSet.has(uref)).toBe(true);
+    }
+
+    // Sequence file caching ('adjseq-v2') + corruption recovery
+    const aeStat = fs.statSync(aePath);
+    const expectedV2Hash = crypto
+      .createHash('sha256')
+      .update(
+        [
+          'adjseq-v2',
+          `${aePath}:${aeStat.size}:${Math.round(aeStat.mtimeMs)}`,
+          spec.clipName,
+          seqName,
+          '3840x2160',
+          '8475667200',
+          '1/1',
+          '8475667200',
+          '76281004800',
+          '67805337600',
+        ].join('\0'),
+      )
+      .digest('hex')
+      .slice(0, 14);
+    const cachedPath = ensureAdjustmentSequencePrprojFile(tmpDir, spec);
+    expect(path.basename(cachedPath)).toBe(`adjseq-3840x2160-29.97-${expectedV2Hash}.prproj`);
+    expect(fs.existsSync(cachedPath)).toBe(true);
+    const cachedXml = zlib.gunzipSync(fs.readFileSync(cachedPath)).toString('utf8');
+    expect(cachedXml).toContain('<Sequence ObjectUID=');
+    expect(ensureAdjustmentSequencePrprojFile(tmpDir, spec)).toBe(cachedPath);
+
+    // Overwrite with invalid non-sequence prproj triggers rebuild
+    fs.writeFileSync(cachedPath, zlib.gzipSync(Buffer.from('<PremiereData/>', 'utf8')));
+    ensureAdjustmentSequencePrprojFile(tmpDir, spec);
+    expect(zlib.gunzipSync(fs.readFileSync(cachedPath)).toString('utf8')).toContain('<Sequence');
+
+    // Explicit sequenceName is respected verbatim
+    const customName = 'Custom Sequence Name';
+    expect(computeAdjustmentSequenceName({ ...spec, sequenceName: customName })).toBe(customName);
+    expect(buildAdjustmentSequencePrprojXml({ ...spec, sequenceName: customName })).toContain(
+      `<Name>${customName}</Name>`,
+    );
+  });
+
+  it('resolves default text MOGRT path with explicit override, Premiere ancestor/ProgramFiles descending discovery, APPDATA fallback, and null when missing', () => {
+    const emptyProgFiles = path.join(tmpDir, 'EmptyProgramFiles');
+    const emptyAppData = path.join(tmpDir, 'EmptyAppData');
+    fs.mkdirSync(emptyProgFiles, { recursive: true });
+    fs.mkdirSync(emptyAppData, { recursive: true });
+
+    // 1. Returns null when configured path is missing and no Premiere/AppData templates exist
+    expect(
+      resolveDefaultTextMogrtPath(path.join(tmpDir, 'non-existent.mogrt'), {
+        execPath: '',
+        programFilesDir: emptyProgFiles,
+        appDataDir: emptyAppData,
+      }),
+    ).toBeNull();
+    expect(
+      resolveDefaultTextMogrtPath('', {
+        execPath: '',
+        programFilesDir: emptyProgFiles,
+        appDataDir: emptyAppData,
+      }),
+    ).toBeNull();
+
+    // 2. Explicit configuredPath on disk wins over auto-discovered templates
+    const explicitMogrt = path.join(tmpDir, 'CustomText.mogrt');
+    fs.writeFileSync(explicitMogrt, 'mogrt-data', 'utf8');
+    const progFiles = path.join(tmpDir, 'Program Files');
+    const pr2024Title = path.join(
+      progFiles,
+      'Adobe',
+      'Adobe Premiere Pro 2024',
+      'Essential Graphics',
+      'Basic Title.mogrt',
+    );
+    const pr2026Title = path.join(
+      progFiles,
+      'Adobe',
+      'Adobe Premiere Pro 2026',
+      'Essential Graphics',
+      'Basic Title.mogrt',
+    );
+    fs.mkdirSync(path.dirname(pr2024Title), { recursive: true });
+    fs.mkdirSync(path.dirname(pr2026Title), { recursive: true });
+    fs.writeFileSync(pr2024Title, '2024', 'utf8');
+    fs.writeFileSync(pr2026Title, '2026', 'utf8');
+
+    expect(
+      resolveDefaultTextMogrtPath(`  ${explicitMogrt}  `, {
+        execPath: '',
+        programFilesDir: progFiles,
+        appDataDir: emptyAppData,
+      }),
+    ).toBe(explicitMogrt);
+
+    // 3. ProgramFiles/Adobe/Adobe Premiere Pro * sorts descending so newest wins (2026 > 2024)
+    expect(
+      resolveDefaultTextMogrtPath('', {
+        execPath: '',
+        programFilesDir: progFiles,
+        appDataDir: emptyAppData,
+      }),
+    ).toBe(pr2026Title);
+
+    // 4. execPath ancestor Essential Graphics wins before ProgramFiles scan
+    const execRoot = path.join(tmpDir, 'ExecPremiere');
+    const execFakeExe = path.join(execRoot, 'Support Files', 'cep.exe');
+    const execLowerThird = path.join(execRoot, 'Essential Graphics', 'Basic Lower Third.mogrt');
+    fs.mkdirSync(path.dirname(execFakeExe), { recursive: true });
+    fs.mkdirSync(path.dirname(execLowerThird), { recursive: true });
+    fs.writeFileSync(execLowerThird, 'lower-third', 'utf8');
+
+    expect(
+      resolveDefaultTextMogrtPath('', {
+        execPath: execFakeExe,
+        programFilesDir: progFiles,
+        appDataDir: emptyAppData,
+      }),
+    ).toBe(execLowerThird);
+
+    // 5. %APPDATA%/Adobe/Common/Motion Graphics Templates/Basic Title.mogrt fallback
+    const appDataDir = path.join(tmpDir, 'AppDataRoaming');
+    const appDataTitle = path.join(
+      appDataDir,
+      'Adobe',
+      'Common',
+      'Motion Graphics Templates',
+      'Basic Title.mogrt',
+    );
+    fs.mkdirSync(path.dirname(appDataTitle), { recursive: true });
+    fs.writeFileSync(appDataTitle, 'appdata', 'utf8');
+
+    expect(
+      resolveDefaultTextMogrtPath('', {
+        execPath: '',
+        programFilesDir: emptyProgFiles,
+        appDataDir,
+      }),
+    ).toBe(appDataTitle);
   });
 });

@@ -3,7 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
-import { applyComponentsToHostClip } from '../src/jsx/effectsHost';
+import {
+  applyComponentsToHostClip,
+  captureClipEffectsPresetAction,
+  moveClipEffectKeyframeAction,
+  reorderClipEffectsAction,
+} from '../src/jsx/effectsHost';
 
 function createFakeProp(name: string, val: unknown, color?: number[]) {
   let current = val;
@@ -4939,5 +4944,569 @@ describe('effectsHost ExtendScript bundle', () => {
       kind: 'opaque',
       value: '{"textEditValue":"Teste"}',
     });
+  });
+
+  it('matches AE.ADBE Capsule cross-locale, reports Capsule param setValue failures in warnings, and writes captureClipEffectsPresetAction outputFilePath', () => {
+    const writtenFiles = new Map<string, string>();
+    const prevGlobals = {
+      app: (globalThis as Record<string, unknown>).app,
+      qe: (globalThis as Record<string, unknown>).qe,
+      File: (globalThis as Record<string, unknown>).File,
+      Time: (globalThis as Record<string, unknown>).Time,
+    };
+
+    try {
+      let okVal = 10;
+      const capsulePtBr = {
+        matchName: '', // Simulate empty matchName on DOM component wrapper
+        displayName: 'Par\u00e2metros de gr\u00e1fico',
+        properties: Object.assign(
+          [
+            {
+              displayName: 'Speed',
+              getValue: () => okVal,
+              setValue: (v: unknown) => {
+                okVal = Number(v);
+              },
+              isTimeVarying: () => false,
+            },
+            {
+              displayName: 'Broken Control',
+              getValue: () => 0,
+              setValue: () => {
+                throw new Error('Read-only capsule prop');
+              },
+              isTimeVarying: () => false,
+            },
+          ],
+          { numItems: 2 },
+        ),
+      };
+      const domClip: any = {
+        nodeId: 'cap-cross-1',
+        name: 'Shape PT-BR',
+        inPoint: { ticks: '0', seconds: 0 },
+        outPoint: { ticks: '254016000000', seconds: 1 },
+        start: { ticks: '0', seconds: 0 },
+        end: { ticks: '254016000000', seconds: 1 },
+        isSelected: () => true,
+        components: Object.assign([capsulePtBr], { numItems: 1 }),
+      };
+      const seq: any = {
+        sequenceID: 'seq-fx-cap',
+        timebase: '8475667200',
+        getSelection: () => [domClip],
+        videoTracks: Object.assign(
+          [{ clips: Object.assign([domClip], { numItems: 1 }) }],
+          { numTracks: 1, numItems: 1 },
+        ),
+        audioTracks: Object.assign([], { numTracks: 0, numItems: 0 }),
+      };
+
+      (globalThis as Record<string, unknown>).app = {
+        enableQE: () => {},
+        project: { activeSequence: seq },
+      };
+      (globalThis as Record<string, unknown>).qe = {
+        project: { getActiveSequence: () => null },
+      };
+      (globalThis as Record<string, unknown>).Time = function () {
+        return { ticks: '0', seconds: 0 };
+      };
+      (globalThis as Record<string, unknown>).File = function (p: string) {
+        return {
+          fsName: p,
+          parent: { exists: true, create: () => true },
+          encoding: '',
+          open: () => true,
+          write: (s: string) => {
+            writtenFiles.set(p, s);
+          },
+          close: () => {},
+        };
+      };
+
+      // Cross-locale Capsule match (EN-US spec 'Graphic Parameters' / 'AE.ADBE Capsule' -> PT-BR 'Parâmetros de gráfico')
+      const applyRes = applyComponentsToHostClip(seq, null, domClip, 'video', 0, [
+        {
+          matchName: 'AE.ADBE Capsule',
+          displayName: 'Graphic Parameters',
+          mediaType: 'video',
+          params: [
+            { displayName: 'Speed', kind: 'number', value: 42 },
+            { displayName: 'Broken Control', kind: 'number', value: 99 },
+          ],
+        },
+      ]);
+      expect(applyRes.appliedComponents).toBe(1);
+      expect(applyRes.skippedComponents).toEqual([]);
+      expect(okVal).toBe(42);
+      expect(applyRes.warnings).toHaveLength(1);
+      expect(applyRes.warnings?.[0]).toContain('Broken Control');
+
+      // When Capsule succeeds without throwing, warnings field stays omitted
+      const cleanRes = applyComponentsToHostClip(seq, null, domClip, 'video', 0, [
+        {
+          matchName: '',
+          displayName: 'Graphic Parameters',
+          mediaType: 'video',
+          params: [{ displayName: 'Speed', kind: 'number', value: 77 }],
+        },
+      ]);
+      expect(okVal).toBe(77);
+      expect(cleanRes.warnings).toBeUndefined();
+
+      // captureClipEffectsPresetAction writes to outputFilePath
+      const outPath = 'D:\\Temp\\captured-preset.json';
+      const capFileRes = captureClipEffectsPresetAction({
+        clipNodeId: 'cap-cross-1',
+        componentIndices: [0],
+        outputFilePath: outPath,
+      });
+      expect(capFileRes).toEqual({
+        outputFilePath: outPath,
+        componentCount: 1,
+      });
+      const parsedOut = JSON.parse(writtenFiles.get(outPath) || '{}');
+      expect(parsedOut.components).toHaveLength(1);
+      expect(parsedOut.components[0].displayName).toBe('Par\u00e2metros de gr\u00e1fico');
+
+      // Cross-locale Spanish 'Parámetros gráficos' & French 'Paramètres graphiques' match cleanly
+      capsulePtBr.displayName = 'Par\u00e1metros gr\u00e1ficos';
+      const esRes = applyComponentsToHostClip(seq, null, domClip, 'video', 0, [
+        { matchName: '', displayName: 'Graphic Parameters', mediaType: 'video', params: [{ displayName: 'Speed', kind: 'number', value: 88 }] },
+      ]);
+      expect(esRes.appliedComponents).toBe(1);
+      expect(okVal).toBe(88);
+
+      capsulePtBr.displayName = 'Param\u00e8tres graphiques';
+      const frRes = applyComponentsToHostClip(seq, null, domClip, 'video', 0, [
+        { matchName: 'AE.ADBE Capsule', displayName: 'Graphic Parameters', mediaType: 'video', params: [{ displayName: 'Speed', kind: 'number', value: 91 }] },
+      ]);
+      expect(frRes.appliedComponents).toBe(1);
+      expect(okVal).toBe(91);
+
+      // outFile.close() MUST run when outFile.write() throws
+      let closeCallsOnWriteErr = 0;
+      (globalThis as Record<string, unknown>).File = function (p: string) {
+        return {
+          fsName: p,
+          parent: { exists: true, create: () => true },
+          encoding: '',
+          open: () => true,
+          write: () => {
+            throw new Error('Disk full');
+          },
+          close: () => {
+            closeCallsOnWriteErr += 1;
+          },
+        };
+      };
+      expect(() =>
+        captureClipEffectsPresetAction({
+          clipNodeId: 'cap-cross-1',
+          componentIndices: [0],
+          outputFilePath: outPath,
+        }),
+      ).toThrow(/Disk full/);
+      expect(closeCallsOnWriteErr).toBe(1);
+
+      // outFile.close() MUST also run when outFile.write() returns false without throwing
+      let closeCallsOnWriteFalse = 0;
+      (globalThis as Record<string, unknown>).File = function (p: string) {
+        return {
+          fsName: p,
+          parent: { exists: true, create: () => true },
+          encoding: '',
+          open: () => true,
+          write: () => false,
+          close: () => {
+            closeCallsOnWriteFalse += 1;
+          },
+        };
+      };
+      expect(() =>
+        captureClipEffectsPresetAction({
+          clipNodeId: 'cap-cross-1',
+          componentIndices: [0],
+          outputFilePath: outPath,
+        }),
+      ).toThrow(/Falha ao gravar preset capturado/);
+      expect(closeCallsOnWriteFalse).toBe(1);
+    } finally {
+      (globalThis as Record<string, unknown>).app = prevGlobals.app;
+      (globalThis as Record<string, unknown>).qe = prevGlobals.qe;
+      (globalThis as Record<string, unknown>).File = prevGlobals.File;
+      (globalThis as Record<string, unknown>).Time = prevGlobals.Time;
+    }
+  });
+
+  it('applies Hold (4) interpolation cleanly with Uniform Scale ordering, step-keyframe fallback, and opts.interp / cachedInterps preservation', () => {
+    const prevGlobals = {
+      app: (globalThis as Record<string, unknown>).app,
+      qe: (globalThis as Record<string, unknown>).qe,
+      Time: (globalThis as Record<string, unknown>).Time,
+    };
+    const TPF = 8475667200;
+    const writeOrder: string[] = [];
+
+    const makeNoGetterProp = (displayName: string, initVal: unknown, failInterp = false) => {
+      const base = createFakeProp(displayName, initVal);
+      const origSetValue = base.setValue;
+      const p: Record<string, unknown> & {
+        displayName: string;
+        _keys: Map<string, { value: unknown; color?: number[]; interp: number }>;
+        setValue: (v: unknown) => void;
+        setTimeVarying: (b: boolean) => void;
+        setInterpolationTypeAtKey: (t: { ticks: string }, mode: number) => boolean | void;
+      } = {
+        ...base,
+        setValue: (v: unknown) => {
+          writeOrder.push(displayName);
+          origSetValue(v);
+        },
+        setInterpolationTypeAtKey: (t: { ticks: string }, mode: number) => {
+          if (failInterp) return false;
+          const k = base._keys.get(t.ticks);
+          if (k) k.interp = mode;
+          return undefined;
+        },
+      };
+      delete p.getInterpolationTypeAtKey;
+      return p;
+    };
+
+    try {
+      (globalThis as Record<string, unknown>).Time = function (this: { ticks: string; seconds: number }) {
+        this.ticks = '0';
+        this.seconds = 0;
+      };
+
+      const posProp = makeNoGetterProp('Position', [0.5, 0.5]);
+      const scaleProp = makeNoGetterProp('Scale Height', 100);
+      const stepFallbackProp = makeNoGetterProp('Custom Step', 10, true);
+      const motionPos = makeNoGetterProp('Position', [0.5, 0.5]);
+      const motionScale = makeNoGetterProp('Scale', 100);
+      const motionWidth = makeNoGetterProp('Dimensionar largura', 100);
+      const motionUniform = makeNoGetterProp('Dimensionar uniformemente', true);
+
+      const domClip = {
+        nodeId: 'hold-clip-1',
+        name: 'Map - Random Rotating Stripes (ae64f693)',
+        mediaType: 'Video',
+        inPoint: { ticks: '0' },
+        outPoint: { ticks: String(8 * TPF) },
+        start: { ticks: '0' },
+        end: { ticks: String(8 * TPF) },
+        isSelected: () => true,
+        components: Object.assign(
+          [
+            {
+              displayName: 'Motion',
+              matchName: 'AE.ADBE Motion',
+              properties: Object.assign([motionPos, motionScale, motionWidth, motionUniform], { numItems: 4 }),
+            },
+            {
+              displayName: 'Transform',
+              matchName: 'AE.ADBE Geometry2',
+              properties: Object.assign([posProp, scaleProp, stepFallbackProp], { numItems: 3 }),
+            },
+          ],
+          { numItems: 2 },
+        ),
+      };
+
+      const seq = {
+        timebase: String(TPF),
+        videoTracks: {
+          numTracks: 1,
+          0: { clips: { numItems: 1, 0: domClip } },
+        },
+        audioTracks: { numTracks: 0 },
+      };
+
+      (globalThis as Record<string, unknown>).app = { project: { activeSequence: seq } };
+      (globalThis as Record<string, unknown>).qe = { project: { getActiveSequence: () => null } };
+
+      // 1. Uniform Scale applied BEFORE Scale; localized Scale Width skipped when uniformScale=true; Hold (4) applied on Position & Scale Height; step fallback on Custom Step
+      const res = applyComponentsToHostClip(seq, null, domClip, 'video', 0, [
+        {
+          displayName: 'Motion',
+          matchName: 'AE.ADBE Motion',
+          mediaType: 'video',
+          params: [
+            { paramIndex: 1, displayName: 'Scale', kind: 'number', value: 120 },
+            { paramIndex: 2, displayName: 'Largura diferente', kind: 'number', value: 75 },
+            { paramIndex: 3, displayName: 'Dimensionar uniformemente', kind: 'boolean', value: true },
+          ],
+        },
+        {
+          displayName: 'Transform',
+          matchName: 'AE.ADBE Geometry2',
+          mediaType: 'video',
+          params: [
+            {
+              paramIndex: 0,
+              displayName: 'Position',
+              kind: 'point2d',
+              value: [0.5, 0.5],
+              isTimeVarying: true,
+              keyframes: [
+                { ticks: '0', offsetRatio: 0, relSeconds: 0, value: [0.5, 0.5], interp: 4 },
+                { ticks: String(2 * TPF), offsetRatio: 0.25, relSeconds: 0.067, value: [0.5078125, 0.5], interp: 4 },
+              ],
+            },
+            {
+              paramIndex: 1,
+              displayName: 'Scale Height',
+              kind: 'number',
+              value: 120,
+              isTimeVarying: true,
+              keyframes: [
+                { ticks: '0', offsetRatio: 0, relSeconds: 0, value: 120, interp: 4 },
+                { ticks: String(2 * TPF), offsetRatio: 0.25, relSeconds: 0.067, value: 130, interp: 4 },
+                { ticks: String(5 * TPF), offsetRatio: 0.625, relSeconds: 0.167, value: 115, interp: 4 },
+              ],
+            },
+            {
+              paramIndex: 2,
+              displayName: 'Custom Step',
+              kind: 'number',
+              value: 10,
+              isTimeVarying: true,
+              keyframes: [
+                { ticks: '0', offsetRatio: 0, relSeconds: 0, value: 10, interp: 4 },
+                { ticks: String(4 * TPF), offsetRatio: 0.5, relSeconds: 0.133, value: 50, interp: 4 },
+              ],
+            },
+          ],
+        },
+      ]);
+      expect(res.appliedComponents).toBe(2);
+      expect(writeOrder.indexOf('Dimensionar uniformemente')).toBeLessThan(writeOrder.indexOf('Scale'));
+      expect(writeOrder).not.toContain('Dimensionar largura');
+      expect([...posProp._keys.values()].map((k) => k.interp)).toEqual([4, 4]);
+      expect([...scaleProp._keys.values()].map((k) => k.interp)).toEqual([4, 4, 4]);
+      expect(stepFallbackProp._keys.get(String(3 * TPF))?.value).toBe(10);
+
+      // 2. moveClipEffectKeyframeAction preserves Hold (4) via opts.interp even without getInterpolationTypeAtKey
+      const moveRes = moveClipEffectKeyframeAction({
+        clipNodeId: 'hold-clip-1',
+        componentIndex: 1,
+        paramIndex: 1,
+        kind: 'number',
+        oldTicks: String(2 * TPF),
+        newOffsetRatio: 0.375,
+        interp: 4,
+      });
+      expect(moveRes.ok).toBe(true);
+      expect(scaleProp._keys.get(String(3 * TPF))?.interp).toBe(4);
+    } finally {
+      (globalThis as Record<string, unknown>).app = prevGlobals.app;
+      (globalThis as Record<string, unknown>).qe = prevGlobals.qe;
+      (globalThis as Record<string, unknown>).Time = prevGlobals.Time;
+    }
+  });
+
+  it('preserves Hold (4) keyframes during reorderClipEffectsAction via cachedInterps when getInterpolationTypeAtKey is absent', () => {
+    const prevGlobals = {
+      app: (globalThis as Record<string, unknown>).app,
+      qe: (globalThis as Record<string, unknown>).qe,
+      Time: (globalThis as Record<string, unknown>).Time,
+    };
+    const TPF = 8475667200;
+    const makeReorderComp = (name: string, match: string, initKeys: Array<[string, number, number]>) => {
+      const base = createFakeProp('Intensity', 0);
+      const p: Record<string, unknown> & { _keys: typeof base._keys; setTimeVarying: typeof base.setTimeVarying } = {
+        ...base,
+      };
+      delete p.getInterpolationTypeAtKey;
+      p.setTimeVarying(true);
+      for (const [tk, val, interp] of initKeys) {
+        p._keys.set(tk, { value: val, interp });
+      }
+      return {
+        displayName: name,
+        matchName: match,
+        properties: Object.assign([p], { numItems: 1 }),
+        remove: () => {},
+      };
+    };
+
+    try {
+      (globalThis as Record<string, unknown>).Time = function (this: { ticks: string; seconds: number }) {
+        this.ticks = '0';
+        this.seconds = 0;
+      };
+
+      const compA = makeReorderComp('Glow A', 'AE.GlowA', [
+        ['0', 10, 4],
+        [String(4 * TPF), 80, 4],
+      ]);
+      const compB = makeReorderComp('Blur B', 'AE.BlurB', []);
+      const comps: any[] = [compA, compB];
+      const qeComps: any[] = [
+        { name: 'Glow A', matchName: 'AE.GlowA', remove: () => {} },
+        { name: 'Blur B', matchName: 'AE.BlurB', remove: () => {} },
+      ];
+      const domClip: any = {
+        nodeId: 'reorder-hold',
+        name: 'Clip',
+        mediaType: 'Video',
+        inPoint: { ticks: '0' },
+        outPoint: { ticks: String(8 * TPF) },
+        start: { ticks: '0' },
+        end: { ticks: String(8 * TPF) },
+        isSelected: () => true,
+        components: null,
+      };
+      const refreshArr = () => {
+        const mapped = Object.assign(comps.slice(), { numItems: comps.length });
+        domClip.components = mapped;
+      };
+      refreshArr();
+      comps[0].remove = () => {
+        comps.splice(0, 1);
+        refreshArr();
+      };
+      comps[1].remove = () => {
+        const idx = comps.indexOf(compB);
+        if (idx >= 0) comps.splice(idx, 1);
+        refreshArr();
+      };
+      const addQeFx = (name: string, match: string) => ({
+        name,
+        matchName: match,
+        _add: () => {
+          const fresh = makeReorderComp(name, match, []);
+          fresh.remove = () => {};
+          comps.push(fresh);
+          refreshArr();
+        },
+      });
+      const fxGlow = addQeFx('Glow A', 'AE.GlowA');
+      const fxBlur = addQeFx('Blur B', 'AE.BlurB');
+      const qeItem = {
+        name: 'Clip',
+        get numComponents() {
+          return qeComps.length;
+        },
+        getComponentAt: (i: number) => qeComps[i],
+        addVideoEffect: (fx: ReturnType<typeof addQeFx>) => fx._add(),
+      };
+      const seq = {
+        timebase: String(TPF),
+        videoTracks: { numTracks: 1, 0: { clips: { numItems: 1, 0: domClip } } },
+        audioTracks: { numTracks: 0 },
+      };
+      (globalThis as Record<string, unknown>).app = { project: { activeSequence: seq } };
+      (globalThis as Record<string, unknown>).qe = {
+        project: {
+          getActiveSequence: () => ({
+            getVideoTrackAt: () => ({
+              numItems: 1,
+              getItemAt: () => qeItem,
+            }),
+          }),
+          getVideoEffectByName: (n: string) => (n === 'Glow A' ? fxGlow : n === 'Blur B' ? fxBlur : null),
+        },
+      };
+
+      const reordered = reorderClipEffectsAction({
+        clipNodeId: 'reorder-hold',
+        orderedComponentIndices: [1, 0],
+        cachedInterps: {
+          '0:0': [
+            { ticks: '0', interp: 4 },
+            { ticks: String(4 * TPF), interp: 4 },
+          ],
+        },
+      });
+      expect(reordered).toEqual({ ok: true, reorderedCount: 2 });
+      const restoredGlow = comps.find((c) => c.matchName === 'AE.GlowA');
+      expect([...restoredGlow.properties[0]._keys.values()].map((k: { interp: number }) => k.interp)).toEqual([4, 4]);
+    } finally {
+      (globalThis as Record<string, unknown>).app = prevGlobals.app;
+      (globalThis as Record<string, unknown>).qe = prevGlobals.qe;
+      (globalThis as Record<string, unknown>).Time = prevGlobals.Time;
+    }
+  });
+
+  it('infers Hold (4) interpolation from getValueAtTime sampling when ExtendScript omits getInterpolationTypeAtKey', () => {
+    const prevGlobals = {
+      app: (globalThis as Record<string, unknown>).app,
+      qe: (globalThis as Record<string, unknown>).qe,
+      Time: (globalThis as Record<string, unknown>).Time,
+    };
+    try {
+      const TPF = Math.round(254016000000 / 30);
+      const posProp = {
+        displayName: 'Position',
+        isTimeVarying: () => true,
+        getValue: () => [0.5, 0.5],
+        getKeys: () => [
+          { ticks: '8475667200' },
+          { ticks: '25427001600' },
+          { ticks: '50854003200' },
+        ],
+        getValueAtKey: (k: { ticks: string }) =>
+          k.ticks === '8475667200' ? [0.5, 0.5] : [0.5078125, 0.5],
+        getValueAtTime: (t: { ticks: string }) =>
+          Number(t.ticks) < 25427001600 ? [0.5, 0.5] : [0.5078125, 0.5],
+      };
+      const domClip = {
+        nodeId: 'clip-hold-probe',
+        name: 'Map - Random Rotating Stripes (ae64f693)',
+        mediaType: 'Video',
+        inPoint: { ticks: '0' },
+        outPoint: { ticks: String(4 * TPF) },
+        start: { ticks: '0' },
+        end: { ticks: String(4 * TPF) },
+        isSelected: () => true,
+        components: Object.assign(
+          [
+            {
+              displayName: 'Transform',
+              matchName: 'AE.ADBE Geometry2',
+              properties: Object.assign([posProp], { numItems: 1 }),
+            },
+          ],
+          { numItems: 1 },
+        ),
+      };
+      (globalThis as Record<string, unknown>).Time = class {
+        ticks = '0';
+      };
+      (globalThis as Record<string, unknown>).qe = {
+        project: { getActiveSequence: () => null },
+      };
+      (globalThis as Record<string, unknown>).app = {
+        enableQE: () => {},
+        project: {
+          activeSequence: {
+            timebase: String(TPF),
+            getPlayerPosition: () => ({ ticks: '0' }),
+            getSelection: () => [domClip],
+            videoTracks: Object.assign(
+              [{ clips: Object.assign([domClip], { numItems: 1 }) }],
+              { numTracks: 1, numItems: 1 },
+            ),
+            audioTracks: Object.assign([], { numTracks: 0, numItems: 0 }),
+          },
+        },
+      };
+
+      const presetRes = captureClipEffectsPresetAction({
+        clipNodeId: 'clip-hold-probe',
+        componentIndices: [0],
+      }) as {
+        components?: Array<{ params: Array<{ keyframes?: Array<{ interp: number }> }> }>;
+      };
+      expect(presetRes.components?.[0].params[0].keyframes?.map((k) => k.interp)).toEqual([4, 4, 4]);
+    } finally {
+      (globalThis as Record<string, unknown>).app = prevGlobals.app;
+      (globalThis as Record<string, unknown>).qe = prevGlobals.qe;
+      (globalThis as Record<string, unknown>).Time = prevGlobals.Time;
+    }
   });
 });

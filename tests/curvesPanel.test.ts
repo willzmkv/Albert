@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../src/client/state/useAlbertStore', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/client/state/useAlbertStore')>();
@@ -30,6 +30,21 @@ import { CurvesPanel } from '../src/client/components/CurvesPanel';
 
 describe('CurvesPanel renderToStaticMarkup states', () => {
   const TPF_30 = Math.round(TICKS_PER_SECOND / 30);
+  let prevLanguageConfig: ReturnType<typeof useAlbertStore.getState>['config'] | null = null;
+
+  beforeEach(() => {
+    prevLanguageConfig = useAlbertStore.getState().config;
+    useAlbertStore.setState({
+      config: { ...prevLanguageConfig, language: 'pt-BR' },
+    });
+  });
+
+  afterEach(() => {
+    if (prevLanguageConfig) {
+      useAlbertStore.setState({ config: prevLanguageConfig });
+      prevLanguageConfig = null;
+    }
+  });
 
   function snapshotStore() {
     const s = useAlbertStore.getState();
@@ -760,8 +775,40 @@ describe('CurvesPanel renderToStaticMarkup states', () => {
       expect(smoothifyHtml).toContain('class="curves-inspector-splitter"');
       expect(smoothifyHtml).toContain('class="curves-lanes-backdrop"');
       expect(smoothifyHtml).not.toContain('draggable="true"');
+
+      // Ensure panes, Bezier SVG, and handles never duplicate in rendered output and omit 1x translateX transform
+      expect(smoothifyHtml.match(/class="curves-pane curves-pane-motion"/g)?.length).toBe(1);
+      expect(smoothifyHtml.match(/class="curves-pane curves-pane-editor"/g)?.length).toBe(1);
+      expect(smoothifyHtml.match(/class="curves-svg"/g)?.length).toBe(1);
+      expect(smoothifyHtml.match(/class="curve-handle-1 curve-handle"/g)?.length).toBe(1);
+      expect(smoothifyHtml.match(/class="curve-handle-2 curve-handle"/g)?.length).toBe(1);
+      expect(smoothifyHtml).not.toContain('translateX(-0%)');
     } finally {
       restoreStore(prev);
     }
+  });
+
+  it('prevents CEP GPU ghosting and synchronous ResizeObserver loops in CurvesPanel and theme.css', () => {
+    const css = fs.readFileSync(
+      path.resolve(__dirname, '../src/client/styles/theme.css'),
+      'utf8',
+    );
+    const curvesSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/client/components/CurvesPanel.tsx'),
+      'utf8',
+    );
+
+    const timelineCanvasMatch = css.match(/\.curves-timeline-canvas\s*\{[^}]*\}/);
+    expect(timelineCanvasMatch?.[0]).toBeTruthy();
+    expect(timelineCanvasMatch?.[0]).not.toContain('will-change');
+
+    const curveHandleMatch = css.match(/\.curve-handle\s*\{[^}]*\}/);
+    expect(curveHandleMatch?.[0]).toBeTruthy();
+    expect(curveHandleMatch?.[0]).not.toContain('transition:');
+
+    expect(css).toContain('isolation: isolate;');
+    expect(curvesSrc).toContain('requestAnimationFrame(measureAndSync)');
+    expect(curvesSrc).toContain('sameViewportPasses > 2');
+    expect((curvesSrc.match(/new ResizeObserver\(/g) ?? []).length).toBe(1);
   });
 });

@@ -1,26 +1,34 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
+  Check,
   ChevronDown,
   ChevronUp,
   Copy,
+  Download,
   GripVertical,
+  Pencil,
   Pin,
   Play,
   Plus,
+  RefreshCw,
   Search,
   SlidersHorizontal,
   Trash2,
+  Upload,
   Wand2,
   X,
 } from 'lucide-react';
 import { TICKS_PER_SECOND } from '../../shared/curvesMath';
 import type {
+  AlbertLanguage,
   TrayClipKind,
   TrayInsertOptions,
   TrayItem,
 } from '../../shared/types';
+import { isNodeAvailable } from '../../node/fsBridge';
 import { useAlbertStore } from '../state/useAlbertStore';
+import { pickLocale, useI18n } from '../useI18n';
 
 const blockHtml5DragProps = {
   draggable: false as const,
@@ -39,17 +47,20 @@ function formatDurationFromTicks(ticksStr: string): string {
     : `${sec.toFixed(sec >= 10 ? 1 : 2)}s`;
 }
 
-function trayKindLabel(kind: TrayClipKind): string {
-  if (kind === 'adjustment') return 'Ajuste';
-  if (kind === 'solid') return 'Sólido';
+function trayKindLabel(kind: TrayClipKind, language?: AlbertLanguage): string {
+  if (kind === 'adjustment') return pickLocale(language, 'Adjustment', 'Ajuste');
+  if (kind === 'solid') return pickLocale(language, 'Solid', 'Sólido');
   if (kind === 'mogrt') return 'MOGRT';
   if (kind === 'nested') return 'Nest';
-  if (kind === 'still') return 'Imagem';
-  if (kind === 'audio') return 'Áudio';
-  return 'Vídeo';
+  if (kind === 'still') return pickLocale(language, 'Image', 'Imagem');
+  if (kind === 'audio') return pickLocale(language, 'Audio', 'Áudio');
+  return pickLocale(language, 'Video', 'Vídeo');
 }
 
-export const TraysSubView: React.FC = () => {
+export const TraysSubView: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
+  isVisibleInWorkspace = true,
+}) => {
+  const { lang, isPt, tx } = useI18n();
   const scope = useAlbertStore((s) => s.traysScope);
   const projectPath = useAlbertStore((s) => s.traysProjectPath);
   const profiles = useAlbertStore((s) => s.traysProfiles);
@@ -61,9 +72,13 @@ export const TraysSubView: React.FC = () => {
   const error = useAlbertStore((s) => s.traysError);
   const bricksEnabled = useAlbertStore((s) => s.config.bricksEnabled);
 
+  const refreshTrays = useAlbertStore((s) => s.refreshTrays);
   const setTraysScope = useAlbertStore((s) => s.setTraysScope);
   const setActiveTraysProfile = useAlbertStore((s) => s.setActiveTraysProfile);
   const createTraysProfile = useAlbertStore((s) => s.createTraysProfile);
+  const deleteTraysProfile = useAlbertStore((s) => s.deleteTraysProfile);
+  const importTraysProfileFromFile = useAlbertStore((s) => s.importTraysProfileFromFile);
+  const exportTraysProfileToFile = useAlbertStore((s) => s.exportTraysProfileToFile);
   const captureTrayFromTimeline = useAlbertStore((s) => s.captureTrayFromTimeline);
   const insertTrayItem = useAlbertStore((s) => s.insertTrayItem);
   const updateTrayItem = useAlbertStore((s) => s.updateTrayItem);
@@ -77,17 +92,43 @@ export const TraysSubView: React.FC = () => {
   const [searchText, setSearchText] = useState('');
   const [selectedFolder, setSelectedFolder] = useState<string>('ALL');
   const [captureName, setCaptureName] = useState('');
-  const [captureFolder, setCaptureFolder] = useState('Geral');
+  const [captureFolder, setCaptureFolder] = useState(() =>
+    pickLocale(useAlbertStore.getState().config.language, 'General', 'Geral'),
+  );
   const [creatingProfile, setCreatingProfile] = useState(false);
   const [newProfileName, setNewProfileName] = useState('');
   const [expandedOptionsIds, setExpandedOptionsIds] = useState<Record<string, boolean>>({});
+  const [editingTrayId, setEditingTrayId] = useState<string | null>(null);
+  const [editTrayName, setEditTrayName] = useState('');
+  const [editTrayFolder, setEditTrayFolder] = useState('');
 
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
   const activeDragRef = useRef<{
     tray: TrayItem;
     tempBricksPath: string | null;
     droppedInsideAlbert: boolean;
   } | null>(null);
   const dragGhostRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isVisibleInWorkspace || typeof window === 'undefined' || typeof document === 'undefined') {
+      return;
+    }
+    const onFocusRefresh = () => {
+      void refreshTrays();
+    };
+    const onVisibilityRefresh = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshTrays();
+      }
+    };
+    window.addEventListener('focus', onFocusRefresh);
+    document.addEventListener('visibilitychange', onVisibilityRefresh);
+    return () => {
+      window.removeEventListener('focus', onFocusRefresh);
+      document.removeEventListener('visibilitychange', onVisibilityRefresh);
+    };
+  }, [isVisibleInWorkspace, refreshTrays]);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -135,7 +176,7 @@ export const TraysSubView: React.FC = () => {
   const handleCapture = async () => {
     const res = await captureTrayFromTimeline({
       name: captureName.trim() || undefined,
-      folder: captureFolder.trim() || 'Geral',
+      folder: captureFolder.trim() || tx('General', 'Geral'),
       includeEffects: true,
     });
     if (res) {
@@ -174,7 +215,7 @@ export const TraysSubView: React.FC = () => {
 
   const handleTrayDragStart = (e: React.DragEvent, tray: TrayItem) => {
     e.stopPropagation();
-    if (!bricksEnabled || busy) {
+    if (!bricksEnabled || busy || editingTrayId === tray.id) {
       e.preventDefault();
       return;
     }
@@ -210,18 +251,108 @@ export const TraysSubView: React.FC = () => {
     }).catch(() => {});
   };
 
+  const isProtectedProfile =
+    profiles.length <= 1 ||
+    !activeProfileId ||
+    activeProfileId === 'default-trays' ||
+    activeProfileId === 'project-trays';
+
+  const handleImportProfileClick = () => {
+    const g =
+      typeof globalThis !== 'undefined'
+        ? (globalThis as unknown as {
+            cep?: { fs?: { showOpenDialogEx?: unknown } };
+            __adobe_cep__?: unknown;
+          })
+        : undefined;
+    const canUseNativeDialog = Boolean(g?.cep?.fs?.showOpenDialogEx || g?.__adobe_cep__);
+    if (isNodeAvailable() && canUseNativeDialog) {
+      void importTraysProfileFromFile();
+      return;
+    }
+    if (importFileInputRef.current) {
+      importFileInputRef.current.value = '';
+      importFileInputRef.current.click();
+    }
+  };
+
+  const handleBrowserFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const inputEl = e.currentTarget;
+    const file = inputEl.files?.[0];
+    inputEl.value = '';
+    if (!file) return;
+    if (typeof FileReader === 'undefined') {
+      void importTraysProfileFromFile(undefined, '');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === 'string' ? reader.result : '';
+      void importTraysProfileFromFile(undefined, text);
+    };
+    reader.onerror = () => {
+      useAlbertStore.setState({
+        traysError: tx(
+          'Failed to read the selected .json file in the browser.',
+          'Falha ao ler o arquivo .json selecionado no navegador.',
+        ),
+        traysStatus: null,
+        traysWarning: null,
+      });
+    };
+    reader.readAsText(file);
+  };
+
+  const handleCreateProfileSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newProfileName.trim()) return;
+    createTraysProfile(newProfileName.trim());
+    setNewProfileName('');
+    setCreatingProfile(false);
+  };
+
+  const startEditTray = (tray: TrayItem) => {
+    setEditingTrayId(tray.id);
+    setEditTrayName(tray.name);
+    setEditTrayFolder(tray.folder || '');
+  };
+
+  const handleSaveEditTray = (e: React.FormEvent, tray: TrayItem) => {
+    e.preventDefault();
+    const cleanName = editTrayName.trim();
+    if (!cleanName) return;
+    updateTrayItem({
+      ...tray,
+      name: cleanName,
+      folder: editTrayFolder.trim(),
+      updatedAt: new Date().toISOString(),
+    });
+    setEditingTrayId(null);
+  };
+
   return (
     <div className="trays-subview" {...blockHtml5DragProps}>
+      <input
+        ref={importFileInputRef}
+        type="file"
+        accept=".json,application/json"
+        style={{ display: 'none' }}
+        onChange={handleBrowserFileSelected}
+      />
       <div ref={dragGhostRef} className="effects-drag-ghost" aria-hidden="true" />
       <div className="trays-top-row">
-        <div className="trays-scope-toggle" role="group" aria-label="Escopo de Trays">
+        <div
+          className="trays-scope-toggle"
+          role="group"
+          aria-label={tx('Trays scope', 'Escopo de Trays')}
+        >
           <button
             type="button"
             className={`trays-pill-btn ${scope === 'general' ? 'active' : ''}`}
             onClick={() => void setTraysScope('general')}
             {...blockHtml5DragProps}
           >
-            Geral
+            {tx('General', 'Geral')}
           </button>
           <button
             type="button"
@@ -229,14 +360,14 @@ export const TraysSubView: React.FC = () => {
             onClick={() => void setTraysScope('project')}
             {...blockHtml5DragProps}
           >
-            Projeto
+            {tx('Project', 'Projeto')}
           </button>
         </div>
 
         <div className="trays-profile-row">
           <select
             className="valet-select"
-            aria-label="Perfil de Trays"
+            aria-label={tx('Trays profile', 'Perfil de Trays')}
             value={activeProfileId}
             onChange={(e) => setActiveTraysProfile(e.target.value)}
             disabled={profiles.length === 0}
@@ -251,44 +382,89 @@ export const TraysSubView: React.FC = () => {
           <button
             type="button"
             className="icon-btn"
-            title="Criar novo perfil de Trays"
+            title={tx('Refresh Trays and project', 'Atualizar Trays e projeto')}
+            aria-label={tx('Refresh Trays and project', 'Atualizar Trays e projeto')}
+            onClick={() => void refreshTrays()}
+            {...blockHtml5DragProps}
+          >
+            <RefreshCw size={12} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            title={tx('Create new Trays profile', 'Criar novo perfil de Trays')}
+            aria-label={tx('Create new Trays profile', 'Criar novo perfil de Trays')}
             onClick={() => setCreatingProfile((v) => !v)}
             {...blockHtml5DragProps}
           >
             <Plus size={12} />
           </button>
+          <button
+            type="button"
+            className="icon-btn"
+            title={tx('Import Trays Profile (.json)', 'Importar Perfil de Trays (.json)')}
+            aria-label={tx('Import Trays Profile (.json)', 'Importar Perfil de Trays (.json)')}
+            onClick={handleImportProfileClick}
+            {...blockHtml5DragProps}
+          >
+            <Upload size={12} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            title={tx('Export Trays Profile (.json)', 'Exportar Perfil de Trays (.json)')}
+            aria-label={tx('Export Trays Profile (.json)', 'Exportar Perfil de Trays (.json)')}
+            disabled={!activeProfileId}
+            onClick={() => {
+              if (activeProfileId) exportTraysProfileToFile(activeProfileId);
+            }}
+            {...blockHtml5DragProps}
+          >
+            <Download size={12} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            title={tx('Delete selected Trays profile', 'Excluir perfil de Trays selecionado')}
+            aria-label={tx('Delete selected Trays profile', 'Excluir perfil de Trays selecionado')}
+            disabled={isProtectedProfile}
+            onClick={() => {
+              if (!isProtectedProfile) deleteTraysProfile(activeProfileId);
+            }}
+            {...blockHtml5DragProps}
+          >
+            <Trash2 size={12} />
+          </button>
         </div>
       </div>
 
       {creatingProfile && (
-        <div className="trays-inline-form">
+        <form className="trays-inline-form" onSubmit={handleCreateProfileSubmit}>
           <input
             type="text"
             className="valet-input"
-            placeholder="Nome do novo perfil de Trays..."
+            placeholder={tx('New Trays profile name...', 'Nome do novo perfil de Trays...')}
             value={newProfileName}
             onChange={(e) => setNewProfileName(e.target.value)}
             {...blockHtml5DragProps}
           />
           <button
-            type="button"
+            type="submit"
             className="valet-btn-primary"
-            onClick={() => {
-              if (!newProfileName.trim()) return;
-              createTraysProfile(newProfileName.trim());
-              setNewProfileName('');
-              setCreatingProfile(false);
-            }}
+            disabled={!newProfileName.trim()}
             {...blockHtml5DragProps}
           >
-            Criar
+            {tx('Create', 'Criar')}
           </button>
-        </div>
+        </form>
       )}
 
       {scope === 'project' && !projectPath ? (
         <div className="trays-empty-banner">
-          Salve o projeto `.prproj` no Premiere Pro para armazenar e compartilhar Trays na pasta do projeto.
+          {tx(
+            'Save the `.prproj` project in Premiere Pro to store and share Trays in the project folder.',
+            'Salve o projeto `.prproj` no Premiere Pro para armazenar e compartilhar Trays na pasta do projeto.',
+          )}
         </div>
       ) : (
         <>
@@ -296,7 +472,7 @@ export const TraysSubView: React.FC = () => {
             <input
               type="text"
               className="valet-input"
-              placeholder="Nome do Tray (opcional)"
+              placeholder={tx('Tray name (optional)', 'Nome do Tray (opcional)')}
               value={captureName}
               onChange={(e) => setCaptureName(e.target.value)}
               {...blockHtml5DragProps}
@@ -304,7 +480,7 @@ export const TraysSubView: React.FC = () => {
             <input
               type="text"
               className="valet-input trays-folder-input"
-              placeholder="Pasta"
+              placeholder={tx('Folder', 'Pasta')}
               value={captureFolder}
               onChange={(e) => setCaptureFolder(e.target.value)}
               {...blockHtml5DragProps}
@@ -317,7 +493,7 @@ export const TraysSubView: React.FC = () => {
               {...blockHtml5DragProps}
             >
               <Archive size={12} />
-              <span>Capturar Seleção da Timeline</span>
+              <span>{tx('Capture Timeline Selection', 'Capturar Seleção da Timeline')}</span>
             </button>
           </div>
 
@@ -327,7 +503,7 @@ export const TraysSubView: React.FC = () => {
               <input
                 type="text"
                 className="trays-search-input"
-                placeholder="Buscar Trays ou clipes..."
+                placeholder={tx('Search Trays or clips...', 'Buscar Trays ou clipes...')}
                 value={searchText}
                 onChange={(e) => setSearchText(e.target.value)}
                 {...blockHtml5DragProps}
@@ -343,7 +519,7 @@ export const TraysSubView: React.FC = () => {
                     onClick={() => setSelectedFolder(folder)}
                     {...blockHtml5DragProps}
                   >
-                    {folder === 'ALL' ? 'Todas' : folder}
+                    {folder === 'ALL' ? tx('All', 'Todas') : folder}
                   </button>
                 ))}
               </div>
@@ -359,8 +535,8 @@ export const TraysSubView: React.FC = () => {
             type="button"
             className="valet-feedback-close"
             onClick={clearTraysFeedback}
-            aria-label="Fechar erro"
-            title="Fechar"
+            aria-label={tx('Close error', 'Fechar erro')}
+            title={tx('Close', 'Fechar')}
             {...blockHtml5DragProps}
           >
             <X size={12} />
@@ -374,21 +550,44 @@ export const TraysSubView: React.FC = () => {
             type="button"
             className="valet-feedback-close"
             onClick={clearTraysFeedback}
-            aria-label="Fechar aviso"
-            title="Fechar"
+            aria-label={tx('Close warning', 'Fechar aviso')}
+            title={tx('Close', 'Fechar')}
             {...blockHtml5DragProps}
           >
             <X size={12} />
           </button>
         </div>
       )}
-      {status && !error && <div className="valet-feedback ok">{status}</div>}
+      {status && !error && (
+        <div className="valet-feedback ok">
+          <span className="valet-feedback-text">{status}</span>
+          <button
+            type="button"
+            className="valet-feedback-close"
+            onClick={clearTraysFeedback}
+            aria-label={tx('Close status', 'Fechar status')}
+            title={tx('Close', 'Fechar')}
+            {...blockHtml5DragProps}
+          >
+            <X size={12} />
+          </button>
+        </div>
+      )}
 
       <div className="trays-list">
         {filteredItems.length === 0 ? (
           <div className="trays-empty-state">
-            Nenhum Tray neste perfil. Selecione clipes na timeline e clique em{' '}
-            <strong>Capturar Seleção da Timeline</strong>.
+            {isPt ? (
+              <>
+                Nenhum Tray neste perfil. Selecione clipes na timeline e clique em{' '}
+                <strong>Capturar Seleção da Timeline</strong>.
+              </>
+            ) : (
+              <>
+                No Trays in this profile. Select clips on the timeline and click{' '}
+                <strong>Capture Timeline Selection</strong>.
+              </>
+            )}
           </div>
         ) : (
           filteredItems.map((tray) => {
@@ -398,13 +597,16 @@ export const TraysSubView: React.FC = () => {
             return (
               <article
                 key={tray.id}
-                className={`tray-card${bricksEnabled && !busy ? ' is-draggable' : ''}`}
-                draggable={bricksEnabled && !busy}
+                className={`tray-card${bricksEnabled && !busy && editingTrayId !== tray.id ? ' is-draggable' : ''}`}
+                draggable={bricksEnabled && !busy && editingTrayId !== tray.id}
                 onDragStart={(e) => handleTrayDragStart(e, tray)}
                 onDragEnd={handleTrayDragEnd}
                 title={
                   bricksEnabled
-                    ? 'Arraste este Tray para uma trilha ou corte na timeline do Premiere'
+                    ? tx(
+                        'Drag this Tray onto a track or cut on the Premiere timeline',
+                        'Arraste este Tray para uma trilha ou corte na timeline do Premiere',
+                      )
                     : undefined
                 }
               >
@@ -422,7 +624,20 @@ export const TraysSubView: React.FC = () => {
                     <button
                       type="button"
                       className="icon-btn"
-                      title="Fixar este Tray no Valet"
+                      title={tx('Rename / edit folder', 'Renomear / editar pasta')}
+                      aria-label={tx('Rename / edit folder', 'Renomear / editar pasta')}
+                      onClick={() =>
+                        editingTrayId === tray.id ? setEditingTrayId(null) : startEditTray(tray)
+                      }
+                      {...blockHtml5DragProps}
+                    >
+                      <Pencil size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title={tx('Pin this Tray to Valet', 'Fixar este Tray no Valet')}
+                      aria-label={tx('Pin this Tray to Valet', 'Fixar este Tray no Valet')}
                       onClick={() => handlePinTrayToValet(tray)}
                       {...blockHtml5DragProps}
                     >
@@ -431,7 +646,8 @@ export const TraysSubView: React.FC = () => {
                     <button
                       type="button"
                       className="icon-btn"
-                      title="Duplicar Tray"
+                      title={tx('Duplicate Tray', 'Duplicar Tray')}
+                      aria-label={tx('Duplicate Tray', 'Duplicar Tray')}
                       onClick={() => duplicateTrayItem(tray.id)}
                       {...blockHtml5DragProps}
                     >
@@ -440,7 +656,8 @@ export const TraysSubView: React.FC = () => {
                     <button
                       type="button"
                       className="icon-btn"
-                      title="Excluir Tray"
+                      title={tx('Delete Tray', 'Excluir Tray')}
+                      aria-label={tx('Delete Tray', 'Excluir Tray')}
                       onClick={() => deleteTrayItem(tray.id)}
                       {...blockHtml5DragProps}
                     >
@@ -449,23 +666,71 @@ export const TraysSubView: React.FC = () => {
                   </div>
                 </div>
 
+                {editingTrayId === tray.id && (
+                  <form
+                    className="tray-edit-form"
+                    onSubmit={(e) => handleSaveEditTray(e, tray)}
+                    {...blockHtml5DragProps}
+                  >
+                    <input
+                      type="text"
+                      className="valet-input"
+                      placeholder={tx('Tray name', 'Nome do Tray')}
+                      value={editTrayName}
+                      onChange={(e) => setEditTrayName(e.target.value)}
+                      {...blockHtml5DragProps}
+                    />
+                    <input
+                      type="text"
+                      className="valet-input trays-folder-input"
+                      placeholder={tx('Folder', 'Pasta')}
+                      value={editTrayFolder}
+                      onChange={(e) => setEditTrayFolder(e.target.value)}
+                      {...blockHtml5DragProps}
+                    />
+                    <button
+                      type="submit"
+                      className="icon-btn"
+                      title={tx('Save changes', 'Salvar alterações')}
+                      aria-label={tx('Save changes', 'Salvar alterações')}
+                      disabled={!editTrayName.trim()}
+                      {...blockHtml5DragProps}
+                    >
+                      <Check size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title={tx('Cancel editing', 'Cancelar edição')}
+                      aria-label={tx('Cancel editing', 'Cancelar edição')}
+                      onClick={() => setEditingTrayId(null)}
+                      {...blockHtml5DragProps}
+                    >
+                      <X size={12} />
+                    </button>
+                  </form>
+                )}
+
                 <div className="tray-card-meta">
                   <span>
-                    {tray.clips.length} clipe(s) · {tray.videoClipCount}V / {tray.audioClipCount}A ·{' '}
-                    {formatDurationFromTicks(tray.totalDurationTicks)}
+                    {tray.clips.length} {tx('clip(s)', 'clipe(s)')} · {tray.videoClipCount}V /{' '}
+                    {tray.audioClipCount}A · {formatDurationFromTicks(tray.totalDurationTicks)}
                   </span>
                   <div className="tray-kind-badges">
                     {isTransitionCut && (
                       <span
                         className="tray-kind-badge is-transition-cut"
-                        title="Alinha automaticamente no corte mais próximo (Transição)"
+                        title={tx(
+                          'Automatically aligns to the nearest cut (Transition)',
+                          'Alinha automaticamente no corte mais próximo (Transição)',
+                        )}
                       >
-                        Corte
+                        {tx('Cut', 'Corte')}
                       </span>
                     )}
                     {uniqueKinds.map((kind) => (
                       <span key={kind} className="tray-kind-badge">
-                        {trayKindLabel(kind)}
+                        {trayKindLabel(kind, lang)}
                       </span>
                     ))}
                   </div>
@@ -480,7 +745,7 @@ export const TraysSubView: React.FC = () => {
                     {...blockHtml5DragProps}
                   >
                     <Play size={11} />
-                    <span>Inserir</span>
+                    <span>{tx('Insert', 'Inserir')}</span>
                   </button>
                   <button
                     type="button"
@@ -490,7 +755,7 @@ export const TraysSubView: React.FC = () => {
                     {...blockHtml5DragProps}
                   >
                     <Wand2 size={11} />
-                    <span>Aplicar só efeitos</span>
+                    <span>{tx('Apply effects only', 'Aplicar só efeitos')}</span>
                   </button>
                   <button
                     type="button"
@@ -501,7 +766,7 @@ export const TraysSubView: React.FC = () => {
                     {...blockHtml5DragProps}
                   >
                     <SlidersHorizontal size={11} />
-                    <span>Opções</span>
+                    <span>{tx('Options', 'Opções')}</span>
                     {expanded ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
                   </button>
                 </div>
@@ -509,7 +774,7 @@ export const TraysSubView: React.FC = () => {
                 {expanded && (
                   <div className="tray-options-grid" {...blockHtml5DragProps}>
                     <label className="tray-opt-field">
-                      <span>Alinhar em</span>
+                      <span>{tx('Align at', 'Alinhar em')}</span>
                       <select
                         className="valet-select"
                         value={tray.defaultInsertOptions.alignAt}
@@ -520,16 +785,24 @@ export const TraysSubView: React.FC = () => {
                         }
                         {...blockHtml5DragProps}
                       >
-                        <option value="playhead">Agulha (Playhead)</option>
-                        <option value="transition-cut">Corte mais próximo (Transição)</option>
-                        <option value="selection-start">Início da Seleção</option>
-                        <option value="selection-center">Centro da Seleção</option>
-                        <option value="saved-time">Tempo Original Salvo</option>
+                        <option value="playhead">{tx('Playhead', 'Agulha (Playhead)')}</option>
+                        <option value="transition-cut">
+                          {tx('Nearest cut (Transition)', 'Corte mais próximo (Transição)')}
+                        </option>
+                        <option value="selection-start">
+                          {tx('Selection start', 'Início da Seleção')}
+                        </option>
+                        <option value="selection-center">
+                          {tx('Selection center', 'Centro da Seleção')}
+                        </option>
+                        <option value="saved-time">
+                          {tx('Saved original time', 'Tempo Original Salvo')}
+                        </option>
                       </select>
                     </label>
 
                     <label className="tray-opt-field">
-                      <span>Duração</span>
+                      <span>{tx('Duration', 'Duração')}</span>
                       <select
                         className="valet-select"
                         value={tray.defaultInsertOptions.durationMode}
@@ -540,13 +813,15 @@ export const TraysSubView: React.FC = () => {
                         }
                         {...blockHtml5DragProps}
                       >
-                        <option value="saved">Duração Salva</option>
-                        <option value="trim-to-selection">Cortar pela Seleção</option>
+                        <option value="saved">{tx('Saved duration', 'Duração Salva')}</option>
+                        <option value="trim-to-selection">
+                          {tx('Trim to selection', 'Cortar pela Seleção')}
+                        </option>
                       </select>
                     </label>
 
                     <label className="tray-opt-field">
-                      <span>Trilha</span>
+                      <span>{tx('Track', 'Trilha')}</span>
                       <select
                         className="valet-select"
                         value={tray.defaultInsertOptions.trackPlacement}
@@ -557,14 +832,18 @@ export const TraysSubView: React.FC = () => {
                         }
                         {...blockHtml5DragProps}
                       >
-                        <option value="relative">Relativa à Seleção</option>
-                        <option value="top">Topo (V+1 / A+1)</option>
-                        <option value="first-free">Primeiro Espaço Livre</option>
+                        <option value="relative">
+                          {tx('Relative to selection', 'Relativa à Seleção')}
+                        </option>
+                        <option value="top">{tx('Top (V+1 / A+1)', 'Topo (V+1 / A+1)')}</option>
+                        <option value="first-free">
+                          {tx('First free space', 'Primeiro Espaço Livre')}
+                        </option>
                       </select>
                     </label>
 
                     <label className="tray-opt-field">
-                      <span>Colisão</span>
+                      <span>{tx('Collision', 'Colisão')}</span>
                       <select
                         className="valet-select"
                         value={tray.defaultInsertOptions.collisionMode}
@@ -575,8 +854,12 @@ export const TraysSubView: React.FC = () => {
                         }
                         {...blockHtml5DragProps}
                       >
-                        <option value="stack-up">Subir Trilhas (Stack-up)</option>
-                        <option value="overwrite">Sobrescrever no Alvo</option>
+                        <option value="stack-up">
+                          {tx('Stack tracks (Stack-up)', 'Subir Trilhas (Stack-up)')}
+                        </option>
+                        <option value="overwrite">
+                          {tx('Overwrite on target', 'Sobrescrever no Alvo')}
+                        </option>
                       </select>
                     </label>
                   </div>

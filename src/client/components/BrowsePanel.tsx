@@ -3,6 +3,7 @@ import type { MediaKind } from '../../shared/types';
 import { filterWorkspaceAssets, useAlbertStore } from '../state/useAlbertStore';
 import { FolderTree } from './FolderTree';
 import { AssetGrid } from './AssetGrid';
+import { useI18n } from '../useI18n';
 
 export interface BrowsePanelProps {
   paneId?: string;
@@ -37,6 +38,7 @@ function writePersistedPx(key: string, value: number): void {
 }
 
 export const BrowsePanel: React.FC<BrowsePanelProps> = ({ isolateState = false }) => {
+  const { tx } = useI18n();
   const items = useAlbertStore((s) => s.items);
   const favorites = useAlbertStore((s) => s.favorites);
   const globalFolder = useAlbertStore((s) => s.selectedFolderPath);
@@ -179,11 +181,20 @@ export const BrowsePanel: React.FC<BrowsePanelProps> = ({ isolateState = false }
     <div
       role="separator"
       aria-orientation={isStacked ? 'horizontal' : 'vertical'}
-      aria-label="Redimensionar painel de pastas do Browse"
+      aria-label={tx(
+        'Resize Browse folders panel',
+        'Redimensionar painel de pastas do Browse',
+      )}
       title={
         isStacked
-          ? 'Arraste para ajustar a altura das Pastas (duplo clique restaura)'
-          : 'Arraste para ajustar a largura das Pastas (duplo clique restaura)'
+          ? tx(
+              'Drag to adjust Folders height (double-click resets)',
+              'Arraste para ajustar a altura das Pastas (duplo clique restaura)',
+            )
+          : tx(
+              'Drag to adjust Folders width (double-click resets)',
+              'Arraste para ajustar a largura das Pastas (duplo clique restaura)',
+            )
       }
       className={`browse-splitter ${isStacked ? 'is-stacked' : 'is-wide'} ${resizing ? 'is-dragging' : ''}`}
       draggable={false}

@@ -1,5 +1,7 @@
 import type { ConciergeSearchableInput } from '../../shared/conciergeSearch';
+import { normalizeAlbertLanguage, pickLocale } from '../../shared/i18n';
 import type {
+  AlbertLanguage,
   EffectStackPreset,
   InstalledEffectCategory,
   InstalledEffectsCatalog,
@@ -9,7 +11,7 @@ import type {
   ValetToolId,
 } from '../../shared/types';
 import { VALET_TOOLS_META } from '../components/valetIcons';
-import { BUILTIN_WORKSPACE_COMMANDS } from './workspaceCommands';
+import { getBuiltinWorkspaceCommands } from './workspaceCommands';
 
 export type ConciergeCandidateMeta =
   | {
@@ -42,6 +44,7 @@ export type ConciergeCandidateMeta =
     };
 
 export interface BuildConciergeCandidatesInput {
+  language?: AlbertLanguage;
   effectsCatalog: InstalledEffectsCatalog;
   albertEffectPresets: EffectStackPreset[];
   premiereEffectPresets: EffectStackPreset[];
@@ -51,6 +54,23 @@ export interface BuildConciergeCandidatesInput {
   traysItems: TrayItem[];
   traysScope: 'general' | 'project';
 }
+
+const TOOL_ENGLISH_LABELS: Record<ValetToolId, string> = {
+  'new-seq': 'New Sequence',
+  'adj-layer': 'Adjustment Layer',
+  solid: 'Color Matte',
+  'text-mogrt': 'Text MOGRT',
+  nest: 'Nest Selection',
+  'freeze-frame': 'Freeze Frame',
+  'paste-image': 'Paste Clipboard Image',
+  flip: 'Flip',
+  'remove-ease': 'Remove Ease / Linear',
+  'fill-frame': 'Fill Frame (Cover)',
+  'close-gaps': 'Close Gaps',
+  marker: 'Add Marker',
+  'anchor-center': 'Center Anchor Point',
+  'stagger-clips': 'Stagger Clips',
+};
 
 const TOOL_ENGLISH_ALIASES: Record<ValetToolId, string> = {
   'new-seq': 'New Sequence from Clip',
@@ -74,6 +94,7 @@ export function buildConciergeCandidates(
 ): ConciergeSearchableInput<ConciergeCandidateMeta>[] {
   const raw: ConciergeSearchableInput<ConciergeCandidateMeta>[] = [];
   const {
+    language,
     effectsCatalog,
     albertEffectPresets,
     premiereEffectPresets,
@@ -83,6 +104,7 @@ export function buildConciergeCandidates(
     traysItems,
     traysScope,
   } = input;
+  const lang = normalizeAlbertLanguage(language);
 
   for (const fx of effectsCatalog.videoEffects) {
     raw.push({
@@ -94,7 +116,7 @@ export function buildConciergeCandidates(
         itemKind: 'effect',
         effectName: fx,
         effectKind: 'videoEffect',
-        subtitle: 'Efeito de Vídeo',
+        subtitle: pickLocale(lang, 'Video Effect', 'Efeito de Vídeo'),
       },
     });
   }
@@ -108,7 +130,7 @@ export function buildConciergeCandidates(
         itemKind: 'effect',
         effectName: fx,
         effectKind: 'audioEffect',
-        subtitle: 'Efeito de Áudio',
+        subtitle: pickLocale(lang, 'Audio Effect', 'Efeito de Áudio'),
       },
     });
   }
@@ -122,7 +144,7 @@ export function buildConciergeCandidates(
         itemKind: 'effect',
         effectName: tr,
         effectKind: 'videoTransition',
-        subtitle: 'Transição de Vídeo',
+        subtitle: pickLocale(lang, 'Video Transition', 'Transição de Vídeo'),
       },
     });
   }
@@ -136,7 +158,7 @@ export function buildConciergeCandidates(
         itemKind: 'effect',
         effectName: tr,
         effectKind: 'audioTransition',
-        subtitle: 'Transição de Áudio',
+        subtitle: pickLocale(lang, 'Audio Transition', 'Transição de Áudio'),
       },
     });
   }
@@ -151,7 +173,11 @@ export function buildConciergeCandidates(
       meta: {
         itemKind: 'preset',
         preset: p,
-        subtitle: `Plate · ${p.components.length} efeito(s)`,
+        subtitle: pickLocale(
+          lang,
+          `Plate · ${p.components.length} effect(s)`,
+          `Plate · ${p.components.length} efeito(s)`,
+        ),
       },
     });
   }
@@ -202,16 +228,22 @@ export function buildConciergeCandidates(
   for (const tool of VALET_TOOLS_META) {
     if (seenToolIds.has(tool.id)) continue;
     const enAlias = TOOL_ENGLISH_ALIASES[tool.id] ?? '';
+    const displayLabel = pickLocale(lang, TOOL_ENGLISH_LABELS[tool.id] ?? tool.label, tool.label);
     raw.push({
       id: `valetTool:${tool.id}`,
-      name: enAlias ? `${tool.label} (${enAlias})` : tool.label,
-      extra: `Valet ${tool.id} ${tool.badge} ${tool.description} ${enAlias}`,
+      name:
+        lang === 'pt-BR' && enAlias
+          ? `${displayLabel} (${enAlias})`
+          : enAlias && enAlias !== displayLabel
+            ? `${displayLabel} (${enAlias})`
+            : displayLabel,
+      extra: `Valet ${tool.id} ${tool.badge} ${tool.label} ${tool.description} ${enAlias}`,
       category: 'valet',
       meta: {
         itemKind: 'valet',
         action: { kind: 'tool', toolId: tool.id },
-        slotLabel: tool.label,
-        subtitle: 'Valet · Ferramenta rápida',
+        slotLabel: displayLabel,
+        subtitle: pickLocale(lang, 'Valet · Quick Tool', 'Valet · Ferramenta rápida'),
       },
     });
   }
@@ -226,12 +258,16 @@ export function buildConciergeCandidates(
       meta: {
         itemKind: 'tray',
         tray,
-        subtitle: `Tray (${traysScope === 'project' ? 'Projeto' : 'Geral'}) · ${tray.clips.length} clipe(s)`,
+        subtitle: pickLocale(
+          lang,
+          `Tray (${traysScope === 'project' ? 'Project' : 'General'}) · ${tray.clips.length} clip(s)`,
+          `Tray (${traysScope === 'project' ? 'Projeto' : 'Geral'}) · ${tray.clips.length} clipe(s)`,
+        ),
       },
     });
   }
 
-  for (const cmd of BUILTIN_WORKSPACE_COMMANDS) {
+  for (const cmd of getBuiltinWorkspaceCommands(lang)) {
     raw.push({
       id: cmd.id,
       name: cmd.label,
@@ -247,7 +283,7 @@ export function buildConciergeCandidates(
   for (const p of workspacePresets) {
     raw.push({
       id: `custom-${p.id}`,
-      name: `Layout Salvo: ${p.name}`,
+      name: pickLocale(lang, `Saved Layout: ${p.name}`, `Layout Salvo: ${p.name}`),
       extra: p.name,
       category: 'command',
       meta: {

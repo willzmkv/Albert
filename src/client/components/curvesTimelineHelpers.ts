@@ -15,10 +15,12 @@ import {
   type TransformControlSpec,
 } from '../../shared/curvesTransform';
 import type {
+  AlbertLanguage,
   ClipEffectComponentInfo,
   ClipEffectsSelectionState,
   CurveSegmentMetaRecord,
 } from '../../shared/types';
+import { pickLocale } from '../../shared/i18n';
 
 export interface CurvesRulerTick {
   ratio: number;
@@ -594,8 +596,10 @@ export function resolveDeleteOrUnbakeAction(opts: {
   anchors: readonly ReconciledTransformKeyPoint[];
   keyAtPlayhead: ReconciledTransformKeyPoint | null;
   activeSegment: ReconciledTransformSegmentView | null;
+  language?: AlbertLanguage;
 }): DeleteOrUnbakeAction | null {
   if (!opts.hasVideoClip || opts.componentIndex === null) return null;
+  const lang = opts.language ?? 'pt-BR';
 
   if (opts.selectedAnchorTicks) {
     const matched = opts.anchors.find((a) => a.ticks === opts.selectedAnchorTicks);
@@ -603,7 +607,7 @@ export function resolveDeleteOrUnbakeAction(opts: {
       return {
         mode: 'keyframe',
         ticks: matched.ticks,
-        tooltip: 'Remover keyframe selecionado',
+        tooltip: pickLocale(lang, 'Remove selected keyframe', 'Remover keyframe selecionado'),
       };
     }
   }
@@ -612,7 +616,7 @@ export function resolveDeleteOrUnbakeAction(opts: {
     return {
       mode: 'keyframe',
       ticks: opts.keyAtPlayhead.ticks,
-      tooltip: 'Remover keyframe no playhead',
+      tooltip: pickLocale(lang, 'Remove keyframe at playhead', 'Remover keyframe no playhead'),
     };
   }
 
@@ -620,7 +624,11 @@ export function resolveDeleteOrUnbakeAction(opts: {
     return {
       mode: 'unbake',
       segmentIndex: opts.activeSegment.index,
-      tooltip: 'Limpar curva assada do segmento (restaurar linear)',
+      tooltip: pickLocale(
+        lang,
+        'Clear baked segment curve (restore linear)',
+        'Limpar curva assada do segmento (restaurar linear)',
+      ),
     };
   }
 
@@ -628,7 +636,7 @@ export function resolveDeleteOrUnbakeAction(opts: {
     return {
       mode: 'keyframe',
       ticks: opts.keyAtPlayhead.ticks,
-      tooltip: 'Remover keyframe no playhead',
+      tooltip: pickLocale(lang, 'Remove keyframe at playhead', 'Remover keyframe no playhead'),
     };
   }
 

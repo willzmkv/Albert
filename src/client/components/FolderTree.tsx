@@ -2,6 +2,7 @@ import React from 'react';
 import { ChevronDown, ChevronRight, Folder, FolderOpen, Layers } from 'lucide-react';
 import type { FolderNode } from '../../shared/types';
 import { useAlbertStore } from '../state/useAlbertStore';
+import { useI18n } from '../useI18n';
 
 const TreeBranch: React.FC<{
   node: FolderNode;
@@ -68,6 +69,7 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
   selectedFolderPathOverride,
   onSelectFolderOverride,
 }) => {
+  const { tx } = useI18n();
   const tree = useAlbertStore((s) => s.tree);
   const items = useAlbertStore((s) => s.items);
   const storeSelectedFolderPath = useAlbertStore((s) => s.selectedFolderPath);
@@ -82,7 +84,7 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
   return (
     <aside className="sidebar">
       <div className="sidebar-header">
-        <span>Bibliotecas</span>
+        <span>{tx('Libraries', 'Bibliotecas')}</span>
       </div>
       <div className="tree-scroll">
         <button
@@ -91,7 +93,7 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
           onClick={() => setSelectedFolder(null)}
         >
           <Layers size={13} />
-          <span className="tree-label">Todos os itens</span>
+          <span className="tree-label">{tx('All items', 'Todos os itens')}</span>
           <span className="tree-count">{items.length}</span>
         </button>
         {tree.map((root) => (

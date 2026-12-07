@@ -29,7 +29,9 @@ export interface CachedLibraryIndex {
   discoveredPrfpsets: string[];
   updatedAt: string;
 }
+import { backupCorruptFile, writeAtomicJson } from './atomicFs';
 import { getNodeModule, getNodeProcess } from './fsBridge';
+import { normalizeAlbertLanguage } from '../shared/i18n';
 
 export interface CandidateLibrary {
   id: string;
@@ -162,6 +164,27 @@ function sanitizeUpdaterConfig(value: unknown): UpdaterConfig {
   return out;
 }
 
+function sanitizeValetPinnedHeight(raw: unknown): number {
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(n)) return 96;
+  return Math.max(64, Math.min(360, Math.round(n)));
+}
+
+function sanitizePinnedEffectFolders(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || !isSafeRecordKey(trimmed) || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    cleaned.push(trimmed);
+    if (cleaned.length >= 100) break;
+  }
+  return cleaned;
+}
+
 function sanitizeConfig(raw: unknown, defaults: AlbertConfig): AlbertConfig {
   if (!isPlainObject(raw)) {
     return defaults;
@@ -174,6 +197,7 @@ function sanitizeConfig(raw: unknown, defaults: AlbertConfig): AlbertConfig {
     }
   }
 
+  merged.language = normalizeAlbertLanguage(raw.language);
   merged.libraries = Array.isArray(raw.libraries) ? raw.libraries : defaults.libraries;
   merged.conciergeShortcut = resolveEffectiveShortcut(
     merged.conciergeShortcut,
@@ -186,6 +210,9 @@ function sanitizeConfig(raw: unknown, defaults: AlbertConfig): AlbertConfig {
 
   merged.valetInsertPlacement = sanitizeValetInsertPlacement(raw.valetInsertPlacement);
   merged.valetStaggerFrames = sanitizeValetStaggerFrames(raw.valetStaggerFrames);
+  merged.valetPinnedBottom = raw.valetPinnedBottom === true;
+  merged.valetPinnedHeight = sanitizeValetPinnedHeight(raw.valetPinnedHeight);
+  merged.pinnedEffectFolders = sanitizePinnedEffectFolders(raw.pinnedEffectFolders);
 
   const activeValetProfileId = sanitizeOptionalTrimmedString(raw.activeValetProfileId);
   if (activeValetProfileId !== undefined) {
@@ -313,14 +340,16 @@ export class ConfigStore {
       return defaults;
     }
     try {
-      const raw: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const raw: unknown = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
       const defaults = this.buildDefaultConfig();
       if (!isPlainObject(raw)) {
+        this.backupCorruptFile(file);
         this.saveConfig(defaults);
         return defaults;
       }
       return sanitizeConfig(raw, defaults);
     } catch {
+      this.backupCorruptFile(file);
       const defaults = this.buildDefaultConfig();
       this.saveConfig(defaults);
       return defaults;
@@ -585,9 +614,8 @@ export class ConfigStore {
   }
 
   public saveCachedLibraryIndex(index: CachedLibraryIndex): void {
-    const fs = getNodeModule('fs');
     this.ensureDir(this.dataDir);
-    fs.writeFileSync(this.filePath('library-index.json'), JSON.stringify(index), 'utf8');
+    writeAtomicJson(this.filePath('library-index.json'), index, false);
   }
 
   public getExpandedFolders(): Record<string, boolean> {
@@ -648,6 +676,7 @@ export class ConfigStore {
 
   private buildDefaultConfig(): AlbertConfig {
     return {
+      language: 'en',
       libraries: this.buildDefaultLibraries(),
       bricksEnabled: false,
       ffmpegPath: '',
@@ -663,6 +692,9 @@ export class ConfigStore {
       conciergeCommandShortcut: DEFAULT_CONCIERGE_COMMAND_SHORTCUT,
       valetInsertPlacement: DEFAULT_VALET_INSERT_PLACEMENT,
       valetStaggerFrames: DEFAULT_VALET_STAGGER_FRAMES,
+      valetPinnedBottom: false,
+      valetPinnedHeight: 96,
+      pinnedEffectFolders: [],
       updater: {
         manifestUrl: DEFAULT_UPDATER_MANIFEST_URL,
         allowedHosts: [...DEFAULT_UPDATER_ALLOWED_HOSTS],
@@ -683,20 +715,24 @@ export class ConfigStore {
     return path.join(this.dataDir, name);
   }
 
+  private backupCorruptFile(file: string): void {
+    backupCorruptFile(file);
+  }
+
   private readJson<T>(name: string, fallback: T): T {
     const fs = getNodeModule('fs');
     const file = this.filePath(name);
     if (!fs.existsSync(file)) return fallback;
     try {
-      return JSON.parse(fs.readFileSync(file, 'utf8')) as T;
+      return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) as T;
     } catch {
+      this.backupCorruptFile(file);
       return fallback;
     }
   }
 
   private writeJson(name: string, data: unknown): void {
-    const fs = getNodeModule('fs');
     this.ensureDir(this.dataDir);
-    fs.writeFileSync(this.filePath(name), JSON.stringify(data, null, 2), 'utf8');
+    writeAtomicJson(this.filePath(name), data, true);
   }
 }

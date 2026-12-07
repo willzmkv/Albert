@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import JSZip from 'jszip';
 import { MogrtControlType } from '../src/shared/types';
 import {
+  extractAepTargetCompFromBytes,
   extractMogrtThumbnails,
   parseAegraphicBuffer,
   parseMogrtBuffer,
@@ -286,6 +287,135 @@ describe('mogrtParser', () => {
         'shortcut 2 keys.aegraphic',
       );
       expect(sAe.controls.find((c) => c.name === 'Tipo Tecla 2')?.options).toEqual(t2?.options);
+    }
+  });
+
+  it('strips UTF-8 BOM from definition.json and falls back to Group.value and usedFontsLocalized', async () => {
+    const zip = new JSZip();
+    zip.file(
+      'definition.json',
+      '\uFEFF' +
+        JSON.stringify({
+          capsuleID: 'bom-cap-1',
+          capsuleNameLocalized: { strDB: [{ localeString: 'en_US', str: 'BOM Mogrt' }] },
+          usedFontsLocalized: { en_US: ['Roboto-Bold'] },
+          sourceInfoLocalized: {
+            en_US: {
+              framesize: { size: { x: 1920, y: 1080 } },
+              framerate: { ticksperframe: 8475667200 },
+              duration: { scale: 254016000000, value: 1270080000000 },
+              hasaudio: false,
+            },
+          },
+          clientControls: [
+            {
+              id: 'grp-1',
+              type: MogrtControlType.Group,
+              uiName: { strDB: [{ localeString: 'en_US', str: 'Colors' }] },
+              value: ['child-a', 'child-b'],
+            },
+          ],
+        }),
+    );
+
+    const def = await parseMogrtBuffer(await zip.generateAsync({ type: 'nodebuffer' }), 'bom.mogrt');
+    expect(def.capsuleName).toBe('BOM Mogrt');
+    expect(def.usedFonts).toEqual(['Roboto-Bold']);
+    expect(def.controls[0]).toMatchObject({
+      type: MogrtControlType.Group,
+      name: 'Colors',
+      childrenIds: ['child-a', 'child-b'],
+    });
+  });
+
+  it('extracts target comp ID, compName, cdta geometry/timing, and CIF3 controls from multi-comp RIFX .aep and real assets', async () => {
+    const u32 = (n: number) => {
+      const b = Buffer.alloc(4);
+      b.writeUInt32BE(n, 0);
+      return b;
+    };
+    const buildCdta = (width: number, height: number, step: number, scale: number, dur: number, flags: number) => {
+      const d = Buffer.alloc(180, 0);
+      d.writeUInt32BE(step, 4);
+      d.writeUInt32BE(scale, 8);
+      d.writeInt32BE(dur, 44);
+      d.writeUInt32BE(scale, 48);
+      d.writeUInt32BE(flags, 136);
+      d.writeUInt16BE(width, 140);
+      d.writeUInt16BE(height, 142);
+      d.writeUInt32BE(Math.round((scale / step) * 65536), 156);
+      return d;
+    };
+    const buildIdta = (itemType: number, itemId: number) => {
+      const b = Buffer.alloc(24, 0);
+      b.writeUInt16BE(itemType, 0);
+      b.writeUInt32BE(itemId, 16);
+      return b;
+    };
+    const cSlider = makeList('CCtl', [
+      makeList('CpS2', [makeList('CsCt', [makeChunk('Utf8', Buffer.from('Randomize', 'utf8'))])]),
+      makeChunk('Utf8', Buffer.from('de61e50f-d46c-46a7-ac14-d0d0e624ef59', 'utf8')),
+      makeChunk('CTyp', u32(MogrtControlType.Slider)),
+      makeChunk('CVal', (() => { const b = Buffer.alloc(8); b.writeDoubleBE(0, 0); return b; })()),
+    ]);
+    const helperComp = makeList('Item', [
+      makeChunk('idta', buildIdta(4, 2140865806)),
+      makeChunk('Utf8', Buffer.from('Simple Shapes 1', 'utf8')),
+      makeChunk('cdta', buildCdta(1920, 1080, 800, 23976, 1438400, 0)),
+      makeList('CIF3', [makeList('CapS', [makeChunk('Utf8', Buffer.from('Untitled', 'utf8'))])]),
+    ]);
+    const targetComp = makeList('Item', [
+      makeChunk('idta', buildIdta(4, 2140871275)),
+      makeChunk('Utf8', Buffer.from('Simple Shapes 1', 'utf8')),
+      makeChunk('cdta', buildCdta(3840, 2160, 800, 23976, 96000, 0x0400)),
+      makeList('CIF3', [
+        makeList('CapS', [makeChunk('Utf8', Buffer.from('Simple Shapes 1', 'utf8'))]),
+        cSlider,
+      ]),
+    ]);
+    const rifxBody = Buffer.concat([Buffer.from('Egg!', 'ascii'), makeList('Fold', [helperComp, targetComp])]);
+    const fixHdr = Buffer.alloc(8);
+    fixHdr.write('RIFX', 0, 4, 'ascii');
+    fixHdr.writeUInt32BE(rifxBody.length, 4);
+    const validRifx = Buffer.concat([fixHdr, rifxBody]);
+
+    const extracted = extractAepTargetCompFromBytes(validRifx);
+    expect(extracted).not.toBeNull();
+    expect(extracted!.compId).toBe(2140871275);
+    expect(extracted!.compIdHex8).toBe('7f9b1a6b');
+    expect(extracted!.sourceIdUuid).toBe('7f9b1a6b-0000-0000-0000-000000000000');
+    expect(extracted!.compName).toBe('Simple Shapes 1');
+    expect(extracted!.width).toBe(3840);
+    expect(extracted!.height).toBe(2160);
+    expect(extracted!.frameRate).toBe(29.97);
+    expect(extracted!.frameRateTicks).toBe(8475667200);
+    expect(extracted!.isDropFrame).toBe(true);
+    expect(extracted!.durationFrames).toBe(120);
+    expect(extracted!.durationScale).toBe(250);
+    expect(extracted!.durationValue).toBe(1001);
+    expect(extracted!.durationSeconds).toBeCloseTo(4.004, 6);
+    expect(extracted!.controls).toHaveLength(1);
+
+    const aeZip = new JSZip();
+    aeZip.file('Glitch_tmp_mogrt_2140871275_export.aep', validRifx);
+    const parsedAe = await parseAegraphicBuffer(
+      await aeZip.generateAsync({ type: 'nodebuffer' }),
+      'Simple Shapes 1 (4004ab0a).aegraphic',
+    );
+    expect(parsedAe.width).toBe(3840);
+    expect(parsedAe.height).toBe(2160);
+    expect(parsedAe.frameRate).toBe(29.97);
+    expect(parsedAe.durationSeconds).toBeCloseTo(4.004, 6);
+
+    const realSimplePath =
+      'G:\\Diolinux\\Projetos\\Finalizados\\2026\\Novembro\\X - NAS Ugreen\\Animation Composer\\Packs\\Assets\\Simple Shapes 1 (4004ab0a) #282daa48_3840x2160.aegraphic';
+    if (fs.existsSync(realSimplePath)) {
+      const realDef = await parseAegraphicBuffer(fs.readFileSync(realSimplePath), realSimplePath);
+      expect(realDef.width).toBe(3840);
+      expect(realDef.height).toBe(2160);
+      expect(realDef.frameRate).toBe(29.97);
+      expect(realDef.durationSeconds).toBeCloseTo(4.004, 5);
+      expect(realDef.controls).toHaveLength(4);
     }
   });
 });

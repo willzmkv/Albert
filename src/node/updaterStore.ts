@@ -83,12 +83,12 @@ function assertValidStagedBundleDir(stagedDir: string): void {
     throw new Error(`Invalid update package: missing jsx/albert-ppro.jsx in ${stagedDir}`);
   }
 
-  const manifestXml = fs.readFileSync(manifestPath, 'utf8');
+  const manifestXml = fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, '');
   if (!new RegExp(`ExtensionBundleId\\s*=\\s*["']${REQUIRED_EXTENSION_ID.replace(/\./g, '\\.')}["']`).test(manifestXml)) {
     throw new Error(`Invalid update package: ExtensionBundleId must be ${REQUIRED_EXTENSION_ID}`);
   }
 
-  const indexHtml = fs.readFileSync(htmlPath, 'utf8');
+  const indexHtml = fs.readFileSync(htmlPath, 'utf8').replace(/^\uFEFF/, '');
   if (/https?:\/\//i.test(indexHtml)) {
     throw new Error('Invalid update package: client/index.html must remain 100% offline (found http/https URL)');
   }
@@ -276,7 +276,7 @@ export function readInstalledAlbertVersion(extRootDir?: string): string {
   const manifestPath = path.join(root, 'CSXS', 'manifest.xml');
   if (fs.existsSync(manifestPath)) {
     try {
-      const xml = fs.readFileSync(manifestPath, 'utf8');
+      const xml = fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, '');
       const match = xml.match(/ExtensionBundleVersion\s*=\s*["']([^"']+)["']/);
       if (match && match[1].trim()) {
         return match[1].trim();
@@ -325,7 +325,7 @@ export async function checkRemoteManifest(
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(buf.toString('utf8'));
+    parsed = JSON.parse(buf.toString('utf8').replace(/^\uFEFF/, ''));
   } catch (err) {
     throw new Error(`Invalid JSON in update manifest: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -395,12 +395,53 @@ export async function stageUpdateFromPackage(
     });
   }
 
+  // Unwrap a single enclosing wrapper folder (e.g. "Albert-1.2.3/CSXS/manifest.xml")
+  let normalizedItems = resolvedPartsList;
+  let entryPrefix = '';
+  const hasRootManifest = resolvedPartsList.some(
+    (it) => !it.dir && it.segments.length === 2 && it.segments[0] === 'CSXS' && it.segments[1] === 'manifest.xml',
+  );
+  if (!hasRootManifest && resolvedPartsList.length > 0) {
+    const firstSegments = new Set(resolvedPartsList.map((it) => it.segments[0]));
+    if (firstSegments.size === 1) {
+      const candidateRoot = resolvedPartsList[0].segments[0];
+      const hasWrappedManifest = resolvedPartsList.some(
+        (it) =>
+          !it.dir &&
+          it.segments.length === 3 &&
+          it.segments[0] === candidateRoot &&
+          it.segments[1] === 'CSXS' &&
+          it.segments[2] === 'manifest.xml',
+      );
+      if (hasWrappedManifest) {
+        entryPrefix = `${candidateRoot}/`;
+        normalizedItems = resolvedPartsList
+          .filter((it) => it.segments.length > 1)
+          .map((it) => ({
+            entryName: it.entryName,
+            segments: it.segments.slice(1),
+            dir: it.dir,
+          }));
+      }
+    }
+  }
+
+  const findNormalizedFileEntry = (targetRel: string) => {
+    const match = normalizedItems.find((it) => !it.dir && it.segments.join('/') === targetRel);
+    return match ? zip.files[match.entryName] : null;
+  };
+
   let version = opts?.expectedVersion?.trim() || '';
   if (!version) {
-    const pkgEntry = zip.file('package.json');
+    const pkgEntry =
+      findNormalizedFileEntry('package.json') ??
+      zip.file(`${entryPrefix}package.json`) ??
+      zip.file('package.json');
     if (pkgEntry) {
       try {
-        const pkgParsed = JSON.parse(await pkgEntry.async('string')) as { version?: unknown };
+        const pkgParsed = JSON.parse((await pkgEntry.async('string')).replace(/^\uFEFF/, '')) as {
+          version?: unknown;
+        };
         if (typeof pkgParsed?.version === 'string' && pkgParsed.version.trim()) {
           version = pkgParsed.version.trim();
         }
@@ -410,9 +451,12 @@ export async function stageUpdateFromPackage(
     }
   }
   if (!version) {
-    const manifestEntry = zip.file('CSXS/manifest.xml');
+    const manifestEntry =
+      findNormalizedFileEntry('CSXS/manifest.xml') ??
+      zip.file(`${entryPrefix}CSXS/manifest.xml`) ??
+      zip.file('CSXS/manifest.xml');
     if (manifestEntry) {
-      const xml = await manifestEntry.async('string');
+      const xml = (await manifestEntry.async('string')).replace(/^\uFEFF/, '');
       const match = xml.match(/ExtensionBundleVersion\s*=\s*["']([^"']+)["']/);
       if (match && match[1].trim()) {
         version = match[1].trim();
@@ -437,7 +481,7 @@ export async function stageUpdateFromPackage(
   fs.mkdirSync(stagedDir, { recursive: true });
 
   try {
-    for (const item of resolvedPartsList) {
+    for (const item of normalizedItems) {
       const destPath = path.resolve(stagedDir, ...item.segments);
       if (destPath !== stagedDir && !destPath.startsWith(stagedDir + path.sep)) {
         throw new Error(`Zip entry escapes staging directory: ${item.entryName}`);

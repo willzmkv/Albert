@@ -9,6 +9,7 @@ import {
   type FolioBlock,
   type FolioInlineRun,
 } from '../../shared/folioMarkdown';
+import { useI18n } from '../useI18n';
 
 export interface FolioRichEditorProps {
   markdown: string;
@@ -103,6 +104,7 @@ export const FolioRichEditor: React.FC<FolioRichEditorProps> = ({
   onRefreshPlayheadChip,
   onImportImageSrc,
 }) => {
+  const { tx } = useI18n();
   const [focusedBlock, setFocusedBlock] = useState<number>(0);
   const [editingDraft, setEditingDraft] = useState<{ blockIdx: number; text: string } | null>(null);
   const [focusRequest, setFocusRequest] = useState<{ idx: number; seq: number }>({
@@ -377,7 +379,10 @@ export const FolioRichEditor: React.FC<FolioRichEditorProps> = ({
         value={markdown}
         onChange={(e) => onChangeMarkdown(e.target.value)}
         onPaste={handlePasteOrDrop}
-        placeholder="Escreva em Markdown (# Títulos, - [ ] Tarefas, chips albertfolio:...)"
+        placeholder={tx(
+          'Write in Markdown (# Headings, - [ ] Tasks, albertfolio:... chips)',
+          'Escreva em Markdown (# Títulos, - [ ] Tarefas, chips albertfolio:...)',
+        )}
         spellCheck={false}
       />
     );
@@ -439,7 +444,11 @@ export const FolioRichEditor: React.FC<FolioRichEditorProps> = ({
                   type="button"
                   className="folio-todo-check"
                   onClick={() => updateBlock(bIdx, (b) => ({ ...b, checked: !b.checked }))}
-                  aria-label={blk.checked ? 'Desmarcar tarefa' : 'Marcar tarefa'}
+                  aria-label={
+                    blk.checked
+                      ? tx('Uncheck task', 'Desmarcar tarefa')
+                      : tx('Check task', 'Marcar tarefa')
+                  }
                 >
                   {blk.checked ? <CheckSquare size={13} /> : <Square size={13} />}
                 </button>
@@ -459,7 +468,14 @@ export const FolioRichEditor: React.FC<FolioRichEditorProps> = ({
                   if (el) blockRefs.current.set(bIdx, el);
                   else blockRefs.current.delete(bIdx);
                 }}
-                placeholder={bIdx === 0 ? 'Título ou anotações (# para título, - [ ] tarefa)...' : ''}
+                placeholder={
+                  bIdx === 0
+                    ? tx(
+                        'Title or notes (# for heading, - [ ] task)...',
+                        'Título ou anotações (# para título, - [ ] tarefa)...',
+                      )
+                    : ''
+                }
                 onFocus={() => {
                   setFocusedBlock(bIdx);
                   if (editingDraft && editingDraft.blockIdx !== bIdx) {
@@ -488,7 +504,10 @@ export const FolioRichEditor: React.FC<FolioRichEditorProps> = ({
                         <button
                           type="button"
                           className={`folio-chip folio-chip-${chipRef.kind}`}
-                          title="Clique para ir até este ponto no Premiere (botão direito para opções)"
+                          title={tx(
+                            'Click to jump to this point in Premiere (right-click for options)',
+                            'Clique para ir até este ponto no Premiere (botão direito para opções)',
+                          )}
                           onClick={() =>
                             onJumpChip({
                               sequenceID: chipRef.seqId,
@@ -513,14 +532,14 @@ export const FolioRichEditor: React.FC<FolioRichEditorProps> = ({
                                   setChipMenu(null);
                                 }}
                               >
-                                <RefreshCw size={10} /> Atualizar p/ agulha
+                                <RefreshCw size={10} /> {tx('Update to playhead', 'Atualizar p/ agulha')}
                               </button>
                             )}
                             <button
                               type="button"
                               onClick={() => removeChip(bIdx, rIdx)}
                             >
-                              <Trash2 size={10} /> Remover chip
+                              <Trash2 size={10} /> {tx('Remove chip', 'Remover chip')}
                             </button>
                           </div>
                         )}
@@ -549,7 +568,7 @@ export const FolioRichEditor: React.FC<FolioRichEditorProps> = ({
                         <img
                           className="folio-img-preview"
                           src={resolveImgSrc(notebookDir, run.src ?? '')}
-                          alt={run.alt ?? 'Imagem'}
+                          alt={run.alt ?? tx('Image', 'Imagem')}
                         />
                       </div>
                     );

@@ -1,4 +1,5 @@
 import type {
+  AlbertLanguage,
   AnimatedKeyframeSnapshot,
   AnimatedPropertiesState,
   ClipEffectsSelectionState,
@@ -16,6 +17,7 @@ import type {
   InstalledEffectCategory,
   InstalledEffectsCatalog,
   RawSelectionState,
+  SequenceFramePreviewResult,
   TransitionPlacement,
   TrayClipEntry,
   TrayInsertOptions,
@@ -24,6 +26,13 @@ import type {
   ValetToolId,
 } from '../shared/types';
 import { getNodeModule, isNodeAvailable } from '../node/fsBridge';
+import { normalizeAlbertLanguage, pickLocale } from '../shared/i18n';
+
+let activeCepBridgeLanguage: AlbertLanguage = 'en';
+
+export function setCepBridgeLanguage(language: AlbertLanguage | undefined): void {
+  activeCepBridgeLanguage = normalizeAlbertLanguage(language);
+}
 
 interface CepRuntime {
   evalScript: (script: string, cb: (result: string) => void) => void;
@@ -63,7 +72,7 @@ export function filePathToUrl(filePath: string): string {
   return encodeURI(`file://${normalized}`).replace(/#/g, '%23');
 }
 
-export const EXPECTED_HOST_VERSION = '2026-12-05-v26';
+export const EXPECTED_HOST_VERSION = '2026-12-07-v41';
 
 export interface SequenceSnapshotInfo {
   hasProject: boolean;
@@ -106,6 +115,67 @@ export interface TrayCaptureHostResult {
   savedStartTicks?: string;
 }
 
+export interface TrayPrePlacedClipInfo {
+  trackIndex: number;
+  startTicks: string;
+  endTicks?: string;
+  isAdjustmentLayer?: boolean;
+  viaUxpBridge?: boolean;
+}
+
+export interface TrayPlacementPlanEntry {
+  clipId: string;
+  isAudio: boolean;
+  isAdjustmentLayer: boolean;
+  targetTrack: number;
+  targetStartTicks: string;
+  durationTicks: string;
+  inPointTicks: string;
+  outPointTicks: string;
+}
+
+export interface TrayPlacementPlanResult {
+  ok: boolean;
+  dropped?: boolean;
+  mode?: 'insert' | 'apply';
+  code?: string;
+  message?: string;
+  activeSequenceGuid?: string;
+  seqDims?: {
+    width: number;
+    height: number;
+    frameRate: number;
+    frameRateTicks: number;
+    pixelAspectNum: number;
+    pixelAspectDen: number;
+  };
+  anchorTicks?: number;
+  forcedAnchorTicks?: number;
+  forcedDropTracks?: {
+    videoTrack?: number;
+    audioTrack?: number;
+  };
+  baseVideoTrack?: number;
+  baseAudioTrack?: number;
+  placements?: Record<string, TrayPlacementPlanEntry>;
+}
+
+export interface TrayPendingAdjustmentClipInfo {
+  clipId: string;
+  clipName: string;
+  trackIndex: number;
+  startTicks: string;
+  endTicks: string;
+  nodeId?: string;
+}
+
+export interface TrayPlacedClipLocator {
+  trackType: 'video' | 'audio';
+  trackIndex: number;
+  startTicks: string;
+  nodeId?: string;
+}
+
 export interface TrayInsertHostResult {
   ok: boolean;
   mode?: 'insert' | 'apply';
@@ -114,8 +184,28 @@ export interface TrayInsertHostResult {
   insertedCount?: number;
   skippedClips?: string[];
   warnings?: string[];
+  pendingAdjustmentClips?: TrayPendingAdjustmentClipInfo[];
+  placedClipLocators?: TrayPlacedClipLocator[];
   appliedClips?: number;
   skippedComponents?: string[];
+}
+
+export interface SelectTrayAdjustmentTargetResult {
+  ok: boolean;
+  found: boolean;
+  alreadyAdjustment?: boolean;
+  statusBefore?: boolean | null;
+  code?: string;
+  message?: string;
+}
+
+export interface FinalizeTrayAdjustmentTargetResult {
+  ok: boolean;
+  converted: boolean;
+  removed: boolean;
+  statusAfter?: boolean | null;
+  code?: string;
+  message?: string;
 }
 
 export interface HostSessionInfo {
@@ -212,11 +302,21 @@ async function forceReloadHostJsx(): Promise<{ ok: boolean; error?: string }> {
   if (!jsxReloadPromise) {
     jsxReloadPromise = (async (): Promise<string | null> => {
       const cep = getCep();
-      if (!cep || !isNodeAvailable()) return 'CEP runtime ou Node indisponível';
+      if (!cep || !isNodeAvailable()) {
+        return pickLocale(
+          activeCepBridgeLanguage,
+          'CEP runtime or Node unavailable',
+          'CEP runtime ou Node indisponível',
+        );
+      }
       const fs = getNodeModule('fs');
       const jsxFile = resolveExtensionJsxFile(cep);
       if (!fs.existsSync(jsxFile)) {
-        return `Arquivo JSX ausente: ${jsxFile}`;
+        return pickLocale(
+          activeCepBridgeLanguage,
+          `Missing JSX file: ${jsxFile}`,
+          `Arquivo JSX ausente: ${jsxFile}`,
+        );
       }
 
       const fileStamp = getDeployedJsxStamp(cep);
@@ -247,12 +347,29 @@ async function forceReloadHostJsx(): Promise<{ ok: boolean; error?: string }> {
   return err ? { ok: false, error: err } : { ok: true };
 }
 
+function serializeEvalScriptArg(params: unknown): string {
+  const innerJson = JSON.stringify(params)
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+  return JSON.stringify(innerJson)
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
 function evalJsxOnce<T = unknown>(method: string, params?: unknown): Promise<{ raw: string; value?: T; evalError?: boolean }> {
   const cep = getCep();
   if (!cep) {
-    return Promise.reject(new Error('Fora do Adobe Premiere Pro (modo browser standalone)'));
+    return Promise.reject(
+      new Error(
+        pickLocale(
+          activeCepBridgeLanguage,
+          'Outside Adobe Premiere Pro (standalone browser mode)',
+          'Fora do Adobe Premiere Pro (modo browser standalone)',
+        ),
+      ),
+    );
   }
-  const argJson = params !== undefined ? JSON.stringify(JSON.stringify(params)) : '';
+  const argJson = params !== undefined ? serializeEvalScriptArg(params) : '';
   const script = `$.albert.${method}(${argJson})`;
 
   return new Promise((resolve, reject) => {
@@ -269,7 +386,15 @@ function evalJsxOnce<T = unknown>(method: string, params?: unknown): Promise<{ r
         }
         resolve({ raw, value: parsed.result as T });
       } catch (err) {
-        reject(new Error(`Resposta inválida de $.albert.${method}: ${String(err)}`));
+        reject(
+          new Error(
+            pickLocale(
+              activeCepBridgeLanguage,
+              `Invalid response from $.albert.${method}: ${String(err)}`,
+              `Resposta inválida de $.albert.${method}: ${String(err)}`,
+            ),
+          ),
+        );
       }
     });
   });
@@ -278,7 +403,15 @@ function evalJsxOnce<T = unknown>(method: string, params?: unknown): Promise<{ r
 export async function callJsx<T = unknown>(method: string, params?: unknown): Promise<T> {
   const cep = getCep();
   if (!cep) {
-    return Promise.reject(new Error('Fora do Adobe Premiere Pro (modo browser standalone)'));
+    return Promise.reject(
+      new Error(
+        pickLocale(
+          activeCepBridgeLanguage,
+          'Outside Adobe Premiere Pro (standalone browser mode)',
+          'Fora do Adobe Premiere Pro (modo browser standalone)',
+        ),
+      ),
+    );
   }
 
   if (method !== 'initialize') {
@@ -316,7 +449,11 @@ export async function callJsx<T = unknown>(method: string, params?: unknown): Pr
       ) {
         clearHostVerification();
         throw new Error(
-          `Versão incompatível do host ExtendScript (${afterInit.value?.hostVersion ?? 'indefinida'}, esperado ${EXPECTED_HOST_VERSION})`,
+          pickLocale(
+            activeCepBridgeLanguage,
+            `Incompatible ExtendScript host version (${afterInit.value?.hostVersion ?? 'undefined'}, expected ${EXPECTED_HOST_VERSION})`,
+            `Versão incompatível do host ExtendScript (${afterInit.value?.hostVersion ?? 'indefinida'}, esperado ${EXPECTED_HOST_VERSION})`,
+          ),
         );
       }
       const diskStamp = getDeployedJsxStamp(cep);
@@ -335,8 +472,16 @@ export async function callJsx<T = unknown>(method: string, params?: unknown): Pr
   clearHostVerification();
   throw new Error(
     reload.error
-      ? `ExtendScript error em $.albert.${method} (${reload.error})`
-      : `ExtendScript error em $.albert.${method}`,
+      ? pickLocale(
+          activeCepBridgeLanguage,
+          `ExtendScript error in $.albert.${method} (${reload.error})`,
+          `ExtendScript error em $.albert.${method} (${reload.error})`,
+        )
+      : pickLocale(
+          activeCepBridgeLanguage,
+          `ExtendScript error in $.albert.${method}`,
+          `ExtendScript error em $.albert.${method}`,
+        ),
   );
 }
 
@@ -382,7 +527,13 @@ export async function ensureHostInitialized(): Promise<HostSessionInfo | null> {
       const reload = await forceReloadHostJsx();
       if (!reload.ok) {
         clearHostVerification();
-        throw new Error(`Falha ao carregar ExtendScript do Albert: ${reload.error ?? 'erro desconhecido'}`);
+        throw new Error(
+          pickLocale(
+            activeCepBridgeLanguage,
+            `Failed to load Albert ExtendScript: ${reload.error ?? 'unknown error'}`,
+            `Falha ao carregar ExtendScript do Albert: ${reload.error ?? 'erro desconhecido'}`,
+          ),
+        );
       }
       const afterInit = await evalJsxOnce<{
         ok: boolean;
@@ -392,7 +543,11 @@ export async function ensureHostInitialized(): Promise<HostSessionInfo | null> {
       if (afterInit.evalError || !afterInit.value || afterInit.value.hostVersion !== EXPECTED_HOST_VERSION) {
         clearHostVerification();
         throw new Error(
-          `Versão incompatível do host ExtendScript (${afterInit.value?.hostVersion ?? 'indefinida'}, esperado ${EXPECTED_HOST_VERSION})`,
+          pickLocale(
+            activeCepBridgeLanguage,
+            `Incompatible ExtendScript host version (${afterInit.value?.hostVersion ?? 'undefined'}, expected ${EXPECTED_HOST_VERSION})`,
+            `Versão incompatível do host ExtendScript (${afterInit.value?.hostVersion ?? 'indefinida'}, esperado ${EXPECTED_HOST_VERSION})`,
+          ),
         );
       }
       return markHostVerified(
@@ -421,7 +576,12 @@ export function subscribeHostEvent(type: string, handler: () => void): () => voi
 export async function pickFolderDialog(initialPath = 'D:\\'): Promise<string | null> {
   const g = globalThis as unknown as { cep?: CepNamespace };
   if (g.cep?.fs?.showOpenDialogEx) {
-    const res = g.cep.fs.showOpenDialogEx(false, true, 'Selecionar pasta de assets', initialPath);
+    const res = g.cep.fs.showOpenDialogEx(
+      false,
+      true,
+      pickLocale(activeCepBridgeLanguage, 'Select assets folder', 'Selecionar pasta de assets'),
+      initialPath,
+    );
     if (res.err === 0 && res.data && res.data.length > 0) {
       return res.data[0];
     }
@@ -435,50 +595,131 @@ export async function pickFolderDialog(initialPath = 'D:\\'): Promise<string | n
       return null;
     }
   }
-  const typed = window.prompt('Digite o caminho completo da pasta (ex.: D:\\MeusAssets):', initialPath);
+  const typed = window.prompt(
+    pickLocale(
+      activeCepBridgeLanguage,
+      'Enter the full folder path (e.g., D:\\MyAssets):',
+      'Digite o caminho completo da pasta (ex.: D:\\MeusAssets):',
+    ),
+    initialPath,
+  );
   return typed?.trim() || null;
 }
 
-export async function pickPrfpsetFileDialog(): Promise<string | null> {
-  const g = globalThis as unknown as {
-    cep?: {
-      fs?: {
-        showOpenDialogEx?: (
-          allowMulti: boolean,
-          chooseDir: boolean,
-          title: string,
-          initialPath: string,
-          fileTypes?: string[],
-        ) => { err: number; data: string[] };
-      };
+function normalizeCepDialogPath(raw: unknown): string {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^file:\/\//i.test(s)) {
+    let body = s.replace(/^file:\/\//i, '');
+    try {
+      body = decodeURIComponent(body);
+    } catch {
+      try {
+        body = decodeURI(body);
+      } catch {
+        // Ignore malformed URI sequences
+      }
+    }
+    if (/^localhost[\\/]/i.test(body)) {
+      body = body.slice('localhost'.length);
+    }
+    if (/^\/+[A-Za-z]:/.test(body)) {
+      body = body.replace(/^\/+/, '').replace(/\//g, '\\');
+    } else if (/^[A-Za-z]:/.test(body)) {
+      body = body.replace(/\//g, '\\');
+    } else {
+      const uncTrimmed = body.replace(/^\/+/, '');
+      if (/^[A-Za-z0-9._-]+[\\/]/.test(uncTrimmed)) {
+        body = `\\\\${uncTrimmed.replace(/\//g, '\\')}`;
+      }
+    }
+    s = body;
+  }
+  return s;
+}
+
+function buildExtendScriptFileFilter(fileTypes?: string[]): string {
+  if (!Array.isArray(fileTypes) || fileTypes.length === 0) return '*.*';
+  const cleanExts = fileTypes
+    .map((ext) => String(ext || '').replace(/^\*?\./, '').trim())
+    .filter(Boolean);
+  if (cleanExts.length === 0) return '*.*';
+  const label = pickLocale(activeCepBridgeLanguage, 'Files', 'Arquivos');
+  return `${label} (${cleanExts.join(', ')}):${cleanExts.map((ext) => `*.${ext}`).join(';')}`;
+}
+
+type CepFsApi = {
+  cep?: {
+    fs?: {
+      showOpenDialogEx?: (
+        allowMulti: boolean,
+        chooseDir: boolean,
+        title: string,
+        initialPath: string,
+        fileTypes?: string[],
+      ) => { err: number; data: string[] };
     };
   };
+};
+
+export interface PickLocalFilesOptions {
+  title: string;
+  fileTypes?: string[];
+  allowMultiple?: boolean;
+  initialPath?: string;
+}
+
+export async function pickPrfpsetFileDialog(): Promise<string | null> {
+  const g = globalThis as unknown as CepFsApi;
   if (g.cep?.fs?.showOpenDialogEx) {
-    const res = g.cep.fs.showOpenDialogEx(
-      false,
-      false,
-      'Importar arquivo .prfpset do Premiere',
-      'C:\\',
-      ['prfpset'],
-    );
-    if (res.err === 0 && res.data && res.data.length > 0) {
-      return res.data[0];
+    try {
+      const res = g.cep.fs.showOpenDialogEx(
+        false,
+        false,
+        pickLocale(
+          activeCepBridgeLanguage,
+          'Import Premiere .prfpset file',
+          'Importar arquivo .prfpset do Premiere',
+        ),
+        'C:\\',
+        ['prfpset'],
+      );
+      if (res && res.err === 0) {
+        if (Array.isArray(res.data) && res.data.length > 0) {
+          return normalizeCepDialogPath(res.data[0]) || null;
+        }
+        return null;
+      }
+    } catch {
+      // Fall through to ExtendScript File.openDialog fallback
     }
-    return null;
   }
   if (isRunningInCep()) {
     try {
-      const res = await callJsx<{ path: string | null }>('pickFileDialog', {
-        title: 'Selecionar preset .prfpset',
+      const res = await callJsx<{ path?: string | null; paths?: string[] }>('pickFileDialog', {
+        title: pickLocale(
+          activeCepBridgeLanguage,
+          'Select .prfpset preset',
+          'Selecionar preset .prfpset',
+        ),
         filter: 'Premiere Preset:*.prfpset',
+        allowMultiple: false,
       });
-      return res?.path ?? null;
+      const picked = res?.path || (Array.isArray(res?.paths) ? res.paths[0] : null);
+      return picked ? normalizeCepDialogPath(picked) || null : null;
     } catch {
       return null;
     }
   }
-  const typed = window.prompt('Caminho completo do arquivo .prfpset:', '');
-  return typed?.trim() || null;
+  const typed = window.prompt(
+    pickLocale(
+      activeCepBridgeLanguage,
+      'Full path to .prfpset file:',
+      'Caminho completo do arquivo .prfpset:',
+    ),
+    '',
+  );
+  return typed ? normalizeCepDialogPath(typed) || null : null;
 }
 
 export function pickLocalFilesDialog(
@@ -486,25 +727,68 @@ export function pickLocalFilesDialog(
   fileTypes?: string[],
   allowMulti = false,
 ): string[] {
-  const g = globalThis as unknown as {
-    cep?: {
-      fs?: {
-        showOpenDialogEx?: (
-          allowMultiSelect: boolean,
-          chooseDir: boolean,
-          dlgTitle: string,
-          initialPath: string,
-          types?: string[],
-        ) => { err: number; data: string[] };
-      };
-    };
-  };
+  const g = globalThis as unknown as CepFsApi;
   if (g.cep?.fs?.showOpenDialogEx) {
-    const res = g.cep.fs.showOpenDialogEx(allowMulti, false, title, 'C:\\', fileTypes);
-    if (res.err === 0 && Array.isArray(res.data)) {
-      return res.data.filter(Boolean);
+    try {
+      const res = g.cep.fs.showOpenDialogEx(allowMulti, false, title, 'C:\\', fileTypes);
+      if (res && res.err === 0 && Array.isArray(res.data)) {
+        return res.data.map(normalizeCepDialogPath).filter(Boolean);
+      }
+    } catch {
+      return [];
     }
     return [];
+  }
+  return [];
+}
+
+export async function pickLocalFilesDialogAsync(
+  optsOrTitle: PickLocalFilesOptions | string,
+  fileTypesArg?: string[],
+  allowMultiArg?: boolean,
+): Promise<string[]> {
+  const title = typeof optsOrTitle === 'string' ? optsOrTitle : optsOrTitle.title;
+  const fileTypes = typeof optsOrTitle === 'string' ? fileTypesArg : optsOrTitle.fileTypes;
+  const allowMultiple =
+    typeof optsOrTitle === 'string' ? Boolean(allowMultiArg) : Boolean(optsOrTitle.allowMultiple);
+  const initialPath =
+    typeof optsOrTitle === 'string' || !optsOrTitle.initialPath ? 'C:\\' : optsOrTitle.initialPath;
+
+  const g = globalThis as unknown as CepFsApi;
+  if (g.cep?.fs?.showOpenDialogEx) {
+    try {
+      const res = g.cep.fs.showOpenDialogEx(
+        allowMultiple,
+        false,
+        title,
+        initialPath,
+        fileTypes,
+      );
+      if (res && res.err === 0) {
+        return Array.isArray(res.data) ? res.data.map(normalizeCepDialogPath).filter(Boolean) : [];
+      }
+    } catch {
+      // Fall through to ExtendScript File.openDialog fallback
+    }
+  }
+  if (isRunningInCep()) {
+    try {
+      const res = await callJsx<{ path?: string | null; paths?: string[] }>('pickFileDialog', {
+        title,
+        filter: buildExtendScriptFileFilter(fileTypes),
+        initialPath: initialPath !== 'C:\\' ? initialPath : undefined,
+        allowMultiple,
+      });
+      if (Array.isArray(res?.paths) && res.paths.length > 0) {
+        return res.paths.map(normalizeCepDialogPath).filter(Boolean);
+      }
+      if (res?.path) {
+        const norm = normalizeCepDialogPath(res.path);
+        return norm ? [norm] : [];
+      }
+    } catch {
+      return [];
+    }
   }
   return [];
 }
@@ -567,26 +851,107 @@ export interface TrayInsertHostPayload {
   profileName?: string;
   syntheticPathsByKey?: Record<string, string>;
   packagedMogrtPathsByKey?: Record<string, string>;
+  prePlacedByClipKey?: Record<string, TrayPrePlacedClipInfo>;
+  forcedAnchorTicks?: number;
+  forcedDropTracks?: { videoTrack?: number; audioTrack?: number };
+  isDropContext?: boolean;
+  isDrop?: boolean;
+  uxpWarnings?: string[];
   exactCurve?: boolean;
+  allowPendingAdjustmentLayer?: boolean;
 }
 
-async function callTrayHostWithTempFallback<T extends TrayInsertHostResult>(
-  method: 'insertTraySelection' | 'dropBricksTray',
+const MAX_INLINE_EVALSCRIPT_ARG_CHARS = 24576;
+
+function makeTempOutputPath(prefix: string, ext: string): string {
+  const os = getNodeModule('os');
+  const path = getNodeModule('path');
+  return path.join(
+    os.tmpdir(),
+    `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2)}${ext}`,
+  );
+}
+
+function makeTempJsonOutputPath(prefix: string): string {
+  return makeTempOutputPath(prefix, '.json');
+}
+
+async function callTrayHostWithTempFallback<T>(
+  method: 'insertTraySelection' | 'dropBricksTray' | 'resolveTrayPlacementPlan',
   payload: TrayInsertHostPayload,
 ): Promise<T> {
   if (payload.tray && !payload.trayFilePath && isNodeAvailable()) {
-    const serializedTray = JSON.stringify(payload.tray);
-    if (serializedTray.length > 32768) {
-      return withTempJsonPayloadFile('albert-tray', serializedTray, (tmpFile) =>
-        callJsx<T>(method, {
-          trayFilePath: tmpFile,
-          deleteTempFile: true,
-          options: payload.options,
-          profileName: payload.profileName,
-          syntheticPathsByKey: payload.syntheticPathsByKey,
-          packagedMogrtPathsByKey: payload.packagedMogrtPathsByKey,
-          exactCurve: payload.exactCurve,
-        }),
+    const fullSerializedLen = serializeEvalScriptArg(payload).length;
+    if (fullSerializedLen > MAX_INLINE_EVALSCRIPT_ARG_CHARS) {
+      const spilledPayload: TrayInsertHostPayload = {
+        trayFilePath: '',
+        deleteTempFile: true,
+        options: payload.options,
+        profileName: payload.profileName,
+        syntheticPathsByKey: payload.syntheticPathsByKey,
+        packagedMogrtPathsByKey: payload.packagedMogrtPathsByKey,
+        prePlacedByClipKey: payload.prePlacedByClipKey,
+        forcedAnchorTicks: payload.forcedAnchorTicks,
+        forcedDropTracks: payload.forcedDropTracks,
+        isDropContext: payload.isDropContext,
+        isDrop: payload.isDrop,
+        uxpWarnings: payload.uxpWarnings,
+        exactCurve: payload.exactCurve,
+        allowPendingAdjustmentLayer: payload.allowPendingAdjustmentLayer,
+      };
+      const spillCheckSample = serializeEvalScriptArg({
+        ...spilledPayload,
+        trayFilePath: 'C:\\Temp\\albert-tray-placeholder-path.json',
+      }).length;
+      const exceedsSpilled = spillCheckSample > MAX_INLINE_EVALSCRIPT_ARG_CHARS;
+      const contentToWrite = exceedsSpilled
+        ? JSON.stringify({
+            tray: payload.tray,
+            options: payload.options,
+            profileName: payload.profileName,
+            syntheticPathsByKey: payload.syntheticPathsByKey,
+            packagedMogrtPathsByKey: payload.packagedMogrtPathsByKey,
+            prePlacedByClipKey: payload.prePlacedByClipKey,
+            forcedAnchorTicks: payload.forcedAnchorTicks,
+            forcedDropTracks: payload.forcedDropTracks,
+            isDropContext: payload.isDropContext,
+            isDrop: payload.isDrop,
+            uxpWarnings: payload.uxpWarnings,
+            exactCurve: payload.exactCurve,
+            allowPendingAdjustmentLayer: payload.allowPendingAdjustmentLayer,
+          })
+        : JSON.stringify(payload.tray);
+      return withTempJsonPayloadFile('albert-tray', contentToWrite, (tmpFile) =>
+        callJsx<T>(
+          method,
+          exceedsSpilled
+            ? {
+                trayFilePath: tmpFile,
+                deleteTempFile: true,
+                forcedAnchorTicks: payload.forcedAnchorTicks,
+                forcedDropTracks: payload.forcedDropTracks,
+                isDropContext: payload.isDropContext,
+                isDrop: payload.isDrop,
+                exactCurve: payload.exactCurve,
+                allowPendingAdjustmentLayer: payload.allowPendingAdjustmentLayer,
+              }
+            : {
+                trayFilePath: tmpFile,
+                deleteTempFile: true,
+                options: payload.options,
+                profileName: payload.profileName,
+                syntheticPathsByKey: payload.syntheticPathsByKey,
+                packagedMogrtPathsByKey: payload.packagedMogrtPathsByKey,
+                prePlacedByClipKey: payload.prePlacedByClipKey,
+                forcedAnchorTicks: payload.forcedAnchorTicks,
+                forcedDropTracks: payload.forcedDropTracks,
+                isDropContext: payload.isDropContext,
+                isDrop: payload.isDrop,
+                uxpWarnings: payload.uxpWarnings,
+                exactCurve: payload.exactCurve,
+                allowPendingAdjustmentLayer: payload.allowPendingAdjustmentLayer,
+              },
+        ),
       );
     }
   }
@@ -637,6 +1002,7 @@ export const hostApi = {
     rangeStartTicks: string;
     rangeEndTicks: string;
     samples: Array<{ ticks: string; value: unknown }>;
+    keyInterps?: Array<{ ticks: string; interp: number }>;
   }) =>
     callJsx<{
       ok: boolean;
@@ -692,6 +1058,7 @@ export const hostApi = {
     oldTicks: string;
     newOffsetRatio: number;
     newValue?: unknown;
+    interp?: number;
   }) =>
     callJsx<{ ok: boolean; ticks: string; offsetRatio: number }>(
       'moveClipEffectKeyframe',
@@ -736,10 +1103,58 @@ export const hostApi = {
     callJsx<{ ok: boolean; resetCount: number }>('resetClipEffectComponent', payload),
   removeClipEffect: (payload: { clipNodeId?: string; componentIndex: number }) =>
     callJsx<{ ok: boolean; removedName: string }>('removeClipEffect', payload),
-  reorderClipEffects: (payload: { clipNodeId?: string; orderedComponentIndices: number[] }) =>
-    callJsx<{ ok: boolean; reorderedCount: number }>('reorderClipEffects', payload),
-  captureClipEffectsPreset: (payload: { clipNodeId?: string; componentIndices: number[] }) =>
-    callJsx<{ components: EffectPresetComponentSnapshot[] }>('captureClipEffectsPreset', payload),
+  reorderClipEffects: (payload: {
+    clipNodeId?: string;
+    orderedComponentIndices: number[];
+    cachedInterps?: Record<string, Array<{ ticks: string; interp: number }>>;
+  }) => callJsx<{ ok: boolean; reorderedCount: number }>('reorderClipEffects', payload),
+  captureClipEffectsPreset: async (payload: {
+    clipNodeId?: string;
+    componentIndices: number[];
+    outputFilePath?: string;
+  }): Promise<{
+    components: EffectPresetComponentSnapshot[];
+    outputFilePath?: string;
+    componentCount?: number;
+  }> => {
+    if (!payload.outputFilePath && isNodeAvailable()) {
+      const fs = getNodeModule('fs');
+      const tmpOutFile = makeTempJsonOutputPath('albert-fx-cap');
+      let writtenPath = tmpOutFile;
+      try {
+        const res = await callJsx<{
+          components?: EffectPresetComponentSnapshot[];
+          outputFilePath?: string;
+          componentCount?: number;
+        }>('captureClipEffectsPreset', {
+          ...payload,
+          outputFilePath: tmpOutFile,
+        });
+        if (Array.isArray(res?.components)) {
+          return { components: res.components };
+        }
+        writtenPath = res?.outputFilePath || tmpOutFile;
+        if (fs.existsSync(writtenPath)) {
+          const raw = fs.readFileSync(writtenPath, 'utf8').replace(/^\uFEFF/, '');
+          const parsed = JSON.parse(raw) as { components?: EffectPresetComponentSnapshot[] };
+          return { components: Array.isArray(parsed?.components) ? parsed.components : [] };
+        }
+        return { components: [] };
+      } finally {
+        try {
+          if (writtenPath && fs.existsSync(writtenPath)) fs.unlinkSync(writtenPath);
+          if (tmpOutFile !== writtenPath && fs.existsSync(tmpOutFile)) fs.unlinkSync(tmpOutFile);
+        } catch {
+          // Ignore temp cleanup errors
+        }
+      }
+    }
+    return callJsx<{
+      components: EffectPresetComponentSnapshot[];
+      outputFilePath?: string;
+      componentCount?: number;
+    }>('captureClipEffectsPreset', payload);
+  },
   applyEffectStackPreset: async (payload: {
     components: EffectStackPreset['components'];
     transitionEdge?: TransitionPlacement;
@@ -749,14 +1164,21 @@ export const hostApi = {
     appliedComponents: number;
     skippedComponents: string[];
     updatedParams: number;
+    warnings?: string[];
   }> => {
     const serialized = JSON.stringify({ action: 'applyEffectStackPreset', opts: payload });
-    if (serialized.length > 32768 && isNodeAvailable()) {
+    const inlineArgLen = serializeEvalScriptArg(payload).length;
+    if (
+      (inlineArgLen > MAX_INLINE_EVALSCRIPT_ARG_CHARS ||
+        serialized.length > MAX_INLINE_EVALSCRIPT_ARG_CHARS) &&
+      isNodeAvailable()
+    ) {
       return withTempJsonPayloadFile('albert-payload', serialized, (tmpFile) =>
         callJsx<{
           appliedComponents: number;
           skippedComponents: string[];
           updatedParams: number;
+          warnings?: string[];
         }>('applyEffectPayloadFile', { filePath: tmpFile }),
       );
     }
@@ -764,6 +1186,7 @@ export const hostApi = {
       appliedComponents: number;
       skippedComponents: string[];
       updatedParams: number;
+      warnings?: string[];
     }>('applyEffectStackPreset', payload);
   },
   applyEffectPayloadFile: (filePath: string) =>
@@ -825,6 +1248,103 @@ export const hostApi = {
       payload,
     ),
   getSequenceSnapshotInfo: () => callJsx<SequenceSnapshotInfo>('getSequenceSnapshotInfo'),
+  captureSequenceFramePreview: async (payload?: {
+    stepFrames?: number;
+  }): Promise<SequenceFramePreviewResult> => {
+    if (!isNodeAvailable()) {
+      return {
+        ok: false,
+        errorCode: 'NO_NODE',
+        message: pickLocale(
+          activeCepBridgeLanguage,
+          'Premiere frame capture requires CEP runtime.',
+          'Captura de frame do Premiere requer ambiente CEP.',
+        ),
+      };
+    }
+    const fs = getNodeModule('fs');
+    const tmpPng = makeTempOutputPath('albert-frame-pick', '.png');
+    let writtenPath = tmpPng;
+    try {
+      const res = await callJsx<{
+        ok?: boolean;
+        outputPath?: string;
+        width?: number;
+        height?: number;
+        timecode?: string;
+        errorCode?: string;
+        message?: string;
+      }>('captureSequenceFramePreview', {
+        outputPath: tmpPng,
+        ...(typeof payload?.stepFrames === 'number' && Number.isFinite(payload.stepFrames)
+          ? { stepFrames: Math.round(payload.stepFrames) }
+          : {}),
+      });
+      if (!res || !res.ok) {
+        return {
+          ok: false,
+          errorCode: res?.errorCode || 'CAPTURE_FAILED',
+          message:
+            res?.message ||
+            pickLocale(
+              activeCepBridgeLanguage,
+              'Could not capture sequence frame.',
+              'Não foi possível capturar o frame da sequência.',
+            ),
+        };
+      }
+      writtenPath = res.outputPath || tmpPng;
+      const targetPath = fs.existsSync(writtenPath)
+        ? writtenPath
+        : fs.existsSync(`${tmpPng}.png`)
+          ? `${tmpPng}.png`
+          : '';
+      if (!targetPath) {
+        return {
+          ok: false,
+          errorCode: 'PNG_MISSING',
+          message: pickLocale(
+            activeCepBridgeLanguage,
+            'Captured frame PNG file was not found.',
+            'Arquivo PNG do frame capturado não foi encontrado.',
+          ),
+        };
+      }
+      const buf = fs.readFileSync(targetPath);
+      if (!buf || buf.length === 0) {
+        return {
+          ok: false,
+          errorCode: 'PNG_EMPTY',
+          message: pickLocale(
+            activeCepBridgeLanguage,
+            'Captured frame PNG file is empty.',
+            'Arquivo PNG do frame capturado está vazio.',
+          ),
+        };
+      }
+      return {
+        ok: true,
+        dataUrl: `data:image/png;base64,${buf.toString('base64')}`,
+        width: res.width,
+        height: res.height,
+        timecode: res.timecode,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        errorCode: 'CAPTURE_ERROR',
+        message: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      for (const candidate of [writtenPath, tmpPng, `${tmpPng}.png`]) {
+        try {
+          if (candidate && fs.existsSync(candidate)) fs.unlinkSync(candidate);
+        } catch {
+          // Ignore temp cleanup errors
+        }
+      }
+    }
+  },
   executeValetTool: (payload: {
     toolId: ValetToolId;
     variant?: 'default' | 'alt' | 'shift';
@@ -848,13 +1368,46 @@ export const hostApi = {
     anchorType?: string;
     usePlayheadFallback?: boolean;
   }) => callJsx<ValetToolExecResult>('executeValetTool', payload),
-  captureTraySelection: (payload?: {
+  captureTraySelection: async (payload?: {
     outputFilePath?: string;
     name?: string;
     folder?: string;
     includeEffects?: boolean;
     defaultInsertOptions?: Partial<TrayInsertOptions>;
-  }) => callJsx<TrayCaptureHostResult>('captureTraySelection', payload),
+  }): Promise<TrayCaptureHostResult> => {
+    if (!payload?.outputFilePath && isNodeAvailable()) {
+      const fs = getNodeModule('fs');
+      const tmpOutFile = makeTempJsonOutputPath('albert-tray-cap');
+      let writtenPath = tmpOutFile;
+      try {
+        const res = await callJsx<TrayCaptureHostResult>('captureTraySelection', {
+          ...(payload || {}),
+          outputFilePath: tmpOutFile,
+        });
+        if (!res || !res.ok || res.capture) {
+          return res;
+        }
+        writtenPath = res.outputFilePath || tmpOutFile;
+        if (writtenPath && fs.existsSync(writtenPath)) {
+          const raw = fs.readFileSync(writtenPath, 'utf8').replace(/^\uFEFF/, '');
+          const capture = JSON.parse(raw) as TrayItem;
+          return {
+            ok: true,
+            capture,
+          };
+        }
+        return res;
+      } finally {
+        try {
+          if (writtenPath && fs.existsSync(writtenPath)) fs.unlinkSync(writtenPath);
+          if (tmpOutFile !== writtenPath && fs.existsSync(tmpOutFile)) fs.unlinkSync(tmpOutFile);
+        } catch {
+          // Ignore temp cleanup errors
+        }
+      }
+    }
+    return callJsx<TrayCaptureHostResult>('captureTraySelection', payload);
+  },
   exportTrayPayloadToFile: (payload: {
     outputFilePath: string;
     name?: string;
@@ -862,6 +1415,10 @@ export const hostApi = {
     includeEffects?: boolean;
     defaultInsertOptions?: Partial<TrayInsertOptions>;
   }) => callJsx<TrayCaptureHostResult>('exportTrayPayloadToFile', payload),
+  resolveTrayPlacementPlan: async (
+    payload: TrayInsertHostPayload & { isDrop?: boolean },
+  ): Promise<TrayPlacementPlanResult> =>
+    callTrayHostWithTempFallback<TrayPlacementPlanResult>('resolveTrayPlacementPlan', payload),
   insertTraySelection: async (payload: TrayInsertHostPayload): Promise<TrayInsertHostResult> =>
     callTrayHostWithTempFallback<TrayInsertHostResult>('insertTraySelection', payload),
   dropBricksTray: async (
@@ -871,4 +1428,22 @@ export const hostApi = {
       'dropBricksTray',
       payload,
     ),
+  selectTrayAdjustmentTarget: (payload: {
+    trackType?: 'video' | 'audio';
+    trackIndex: number;
+    startTicks: string;
+    nodeId?: string;
+    clipName?: string;
+  }) => callJsx<SelectTrayAdjustmentTargetResult>('selectTrayAdjustmentTarget', payload),
+  finalizeTrayAdjustmentTarget: (payload: {
+    trackType?: 'video' | 'audio';
+    trackIndex: number;
+    startTicks: string;
+    nodeId?: string;
+    clipName?: string;
+    commandOk?: boolean;
+    commandError?: string;
+    removeOnFailure?: boolean;
+    restoreClipLocators?: TrayPlacedClipLocator[];
+  }) => callJsx<FinalizeTrayAdjustmentTargetResult>('finalizeTrayAdjustmentTarget', payload),
 };

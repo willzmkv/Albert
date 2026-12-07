@@ -1,17 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
+  Download,
   Edit3,
   Grid,
   Pencil,
   Plus,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import type { ValetButtonDef, ValetModifierPage } from '../../shared/types';
+import { isNodeAvailable } from '../../node/fsBridge';
 import { useAlbertStore } from '../state/useAlbertStore';
 import { TraysSubView } from './TraysSubView';
 import { getValetSlotTitle, renderValetSlotVisual } from './valetIcons';
+import { useI18n } from '../useI18n';
 
 const blockHtml5DragProps = {
   draggable: false as const,
@@ -24,12 +28,14 @@ const blockHtml5DragProps = {
 export const ValetPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
   isVisibleInWorkspace = true,
 }) => {
+  const { lang, tx } = useI18n();
   const valetProfiles = useAlbertStore((s) => s.valetProfiles);
   const activeProfileId = useAlbertStore((s) => s.activeValetProfileId);
   const subView = useAlbertStore((s) => s.valetSubView);
   const editMode = useAlbertStore((s) => s.valetEditMode);
   const valetBusy = useAlbertStore((s) => s.valetBusy);
   const valetStatus = useAlbertStore((s) => s.valetStatus);
+  const valetWarning = useAlbertStore((s) => s.valetWarning);
   const valetError = useAlbertStore((s) => s.valetError);
 
   const setValetSubView = useAlbertStore((s) => s.setValetSubView);
@@ -41,6 +47,8 @@ export const ValetPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
   const removeValetButton = useAlbertStore((s) => s.removeValetButton);
   const reorderValetButtons = useAlbertStore((s) => s.reorderValetButtons);
   const importValetProfileFromFile = useAlbertStore((s) => s.importValetProfileFromFile);
+  const exportValetProfileToFile = useAlbertStore((s) => s.exportValetProfileToFile);
+  const clearValetFeedback = useAlbertStore((s) => s.clearValetFeedback);
   const openValetSlotEditor = useAlbertStore((s) => s.openValetSlotEditor);
   const runValetSlotAction = useAlbertStore((s) => s.runValetSlotAction);
   const refreshTrays = useAlbertStore((s) => s.refreshTrays);
@@ -48,11 +56,15 @@ export const ValetPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
   const [modifier, setModifier] = useState<ValetModifierPage>('normal');
   const [creatingProfile, setCreatingProfile] = useState(false);
   const [newProfileName, setNewProfileName] = useState('');
-  const [isRibbon, setIsRibbon] = useState(false);
+  const [panelSize, setPanelSize] = useState<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
 
-  const gridHostRef = useRef<HTMLDivElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
   const tileElsRef = useRef<Map<string, HTMLElement>>(new Map());
   const dragCleanupRef = useRef<(() => void) | null>(null);
 
@@ -83,21 +95,26 @@ export const ValetPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
   }, []);
 
   useEffect(() => {
-    const el = gridHostRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    const updateLayout = (width: number, height: number) => {
-      setIsRibbon(height < 96 || width < 110);
+    const el = panelRef.current;
+    if (!el) return;
+    const syncSize = (w?: number, h?: number) => {
+      const rect = el.getBoundingClientRect();
+      const nextW = Math.round(w ?? (el.clientWidth || rect.width));
+      const nextH = Math.round(h ?? (el.clientHeight || rect.height));
+      setPanelSize((prev) =>
+        prev.width === nextW && prev.height === nextH ? prev : { width: nextW, height: nextH },
+      );
     };
-    const rect = el.getBoundingClientRect();
-    updateLayout(rect.width, rect.height);
+    syncSize();
+    if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        updateLayout(entry.contentRect.width, entry.contentRect.height);
+        syncSize(entry.contentRect.width, entry.contentRect.height);
       }
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [subView]);
+  }, [isVisibleInWorkspace]);
 
   useEffect(() => () => dragCleanupRef.current?.(), []);
 
@@ -191,13 +208,109 @@ export const ValetPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
     window.addEventListener('pointercancel', onUp);
   };
 
+  const isRibbon = panelSize.height > 0 && panelSize.height <= 115;
+  const isNarrow = panelSize.width > 0 && panelSize.width < 440;
+  const isCompact = panelSize.width > 0 && panelSize.width < 310;
+
+  const savedColumns = activeProfile?.columns ?? 0;
+  const minComfortTilePx = 56;
+  const gridGapPx = 6;
+  const bodyPadPx = 16;
+  const effectiveColumns =
+    !isRibbon && savedColumns > 0
+      ? panelSize.width > 0 &&
+        panelSize.width < savedColumns * (minComfortTilePx + gridGapPx) + bodyPadPx - gridGapPx
+        ? Math.min(
+            savedColumns,
+            Math.max(
+              1,
+              Math.floor(
+                (panelSize.width - bodyPadPx + gridGapPx) / (minComfortTilePx + gridGapPx),
+              ),
+            ),
+          )
+        : savedColumns
+      : 0;
+
   const gridStyle: React.CSSProperties | undefined =
-    !isRibbon && activeProfile?.columns && activeProfile.columns > 0
-      ? { gridTemplateColumns: `repeat(${activeProfile.columns}, minmax(0, 1fr))` }
+    !isRibbon && effectiveColumns > 0
+      ? { gridTemplateColumns: `repeat(${effectiveColumns}, minmax(0, 1fr))` }
       : undefined;
 
+  const handleImportProfileClick = () => {
+    const g =
+      typeof globalThis !== 'undefined'
+        ? (globalThis as unknown as {
+            cep?: { fs?: { showOpenDialogEx?: unknown } };
+            __adobe_cep__?: unknown;
+          })
+        : undefined;
+    const canUseNativeDialog = Boolean(g?.cep?.fs?.showOpenDialogEx || g?.__adobe_cep__);
+    if (isNodeAvailable() && canUseNativeDialog) {
+      void importValetProfileFromFile();
+      return;
+    }
+    if (importFileInputRef.current) {
+      importFileInputRef.current.value = '';
+      importFileInputRef.current.click();
+    }
+  };
+
+  const handleBrowserFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const inputEl = e.currentTarget;
+    const file = inputEl.files?.[0];
+    inputEl.value = '';
+    if (!file) return;
+    if (typeof FileReader === 'undefined') {
+      void importValetProfileFromFile(undefined, '');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === 'string' ? reader.result : '';
+      void importValetProfileFromFile(undefined, text);
+    };
+    reader.onerror = () => {
+      useAlbertStore.setState({
+        valetError: tx(
+          'Failed to read the selected .json file in the browser.',
+          'Falha ao ler o arquivo .json selecionado no navegador.',
+        ),
+        valetStatus: null,
+        valetWarning: null,
+      });
+    };
+    reader.readAsText(file);
+  };
+
+  const handleCreateProfileSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newProfileName.trim()) return;
+    createValetProfile(newProfileName.trim(), {
+      copyFromProfileId: activeProfile?.id,
+    });
+    setNewProfileName('');
+    setCreatingProfile(false);
+  };
+
+  const panelClasses = [
+    'valet-panel',
+    isRibbon ? 'is-ribbon' : '',
+    isNarrow ? 'is-narrow' : '',
+    isCompact ? 'is-compact' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
   return (
-    <div className={`valet-panel ${isRibbon ? 'is-ribbon' : ''}`} {...blockHtml5DragProps}>
+    <div ref={panelRef} className={panelClasses} {...blockHtml5DragProps}>
+      <input
+        ref={importFileInputRef}
+        type="file"
+        accept=".json,application/json"
+        style={{ display: 'none' }}
+        onChange={handleBrowserFileSelected}
+      />
       <header className="valet-toolbar">
         <div className="valet-subview-tabs" role="tablist">
           <button
@@ -206,9 +319,10 @@ export const ValetPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
             aria-selected={subView === 'buttons'}
             className={`valet-subtab ${subView === 'buttons' ? 'active' : ''}`}
             onClick={() => setValetSubView('buttons')}
+            {...blockHtml5DragProps}
           >
             <Grid size={12} />
-            <span>Botões</span>
+            <span>{tx('Buttons', 'Botões')}</span>
           </button>
           <button
             type="button"
@@ -216,6 +330,7 @@ export const ValetPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
             aria-selected={subView === 'trays'}
             className={`valet-subtab ${subView === 'trays' ? 'active' : ''}`}
             onClick={() => setValetSubView('trays')}
+            {...blockHtml5DragProps}
           >
             <Archive size={12} />
             <span>Trays</span>
@@ -232,9 +347,10 @@ export const ValetPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
 
             <select
               className="valet-select valet-profile-select"
-              aria-label="Perfil do Valet"
+              aria-label={tx('Valet profile', 'Perfil do Valet')}
               value={activeProfile?.id ?? ''}
               onChange={(e) => setActiveValetProfile(e.target.value)}
+              {...blockHtml5DragProps}
             >
               {valetProfiles.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -245,13 +361,14 @@ export const ValetPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
 
             <select
               className="valet-select valet-cols-select"
-              title="Colunas da grade"
-              aria-label="Colunas da grade"
+              title={tx('Grid columns', 'Colunas da grade')}
+              aria-label={tx('Grid columns', 'Colunas da grade')}
               value={activeProfile?.columns ?? 0}
               onChange={(e) => {
                 if (!activeProfile) return;
                 setValetProfileColumns(activeProfile.id, Number(e.target.value) || 0);
               }}
+              {...blockHtml5DragProps}
             >
               <option value={0}>Auto</option>
               {[2, 3, 4, 5, 6, 8].map((n) => (
@@ -264,8 +381,10 @@ export const ValetPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
             <button
               type="button"
               className="icon-btn"
-              title="Novo Perfil Valet"
+              title={tx('New Valet Profile', 'Novo Perfil Valet')}
+              aria-label={tx('New Valet Profile', 'Novo Perfil Valet')}
               onClick={() => setCreatingProfile((v) => !v)}
+              {...blockHtml5DragProps}
             >
               <Plus size={12} />
             </button>
@@ -273,26 +392,45 @@ export const ValetPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
             <button
               type="button"
               className="icon-btn"
-              title="Importar Perfil (.json)"
-              onClick={() => void importValetProfileFromFile()}
+              title={tx('Import Valet Profile (.json)', 'Importar Perfil Valet (.json)')}
+              aria-label={tx('Import Valet Profile (.json)', 'Importar Perfil Valet (.json)')}
+              onClick={handleImportProfileClick}
+              {...blockHtml5DragProps}
             >
               <Upload size={12} />
             </button>
 
             <button
               type="button"
+              className="icon-btn"
+              title={tx('Export Valet Profile (.json)', 'Exportar Perfil Valet (.json)')}
+              aria-label={tx('Export Valet Profile (.json)', 'Exportar Perfil Valet (.json)')}
+              disabled={!activeProfile}
+              onClick={() => {
+                if (activeProfile) exportValetProfileToFile(activeProfile.id);
+              }}
+              {...blockHtml5DragProps}
+            >
+              <Download size={12} />
+            </button>
+
+            <button
+              type="button"
               className="valet-btn-secondary"
               onClick={() => openValetSlotEditor()}
+              {...blockHtml5DragProps}
             >
               <Plus size={12} />
-              <span>Botão</span>
+              <span>{tx('Button', 'Botão')}</span>
             </button>
 
             <button
               type="button"
               className={`icon-btn ${editMode ? 'active' : ''}`}
-              title="Modo Editar / Reordenar botões"
+              title={tx('Edit / Reorder buttons mode', 'Modo Editar / Reordenar botões')}
+              aria-label={tx('Edit / Reorder buttons mode', 'Modo Editar / Reordenar botões')}
               onClick={() => setValetEditMode(!editMode)}
+              {...blockHtml5DragProps}
             >
               <Edit3 size={12} />
             </button>
@@ -301,36 +439,122 @@ export const ValetPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
       </header>
 
       {subView === 'buttons' && creatingProfile && (
-        <div className="trays-inline-form">
+        <form className="trays-inline-form" onSubmit={handleCreateProfileSubmit} style={{ padding: '6px 8px 0' }}>
           <input
             type="text"
             className="valet-input"
-            placeholder="Nome do novo perfil Valet..."
+            placeholder={tx('New Valet profile name...', 'Nome do novo perfil Valet...')}
             value={newProfileName}
             onChange={(e) => setNewProfileName(e.target.value)}
+            {...blockHtml5DragProps}
           />
           <button
-            type="button"
+            type="submit"
             className="valet-btn-primary"
-            onClick={() => {
-              if (!newProfileName.trim()) return;
-              createValetProfile(newProfileName.trim(), {
-                copyFromProfileId: activeProfile?.id,
-              });
-              setNewProfileName('');
-              setCreatingProfile(false);
-            }}
+            disabled={!newProfileName.trim()}
+            {...blockHtml5DragProps}
           >
-            Criar
+            {tx('Create', 'Criar')}
           </button>
+        </form>
+      )}
+
+      {subView === 'trays' && (valetError || valetWarning || valetStatus) && (
+        <div style={{ padding: '6px 8px 0', display: 'flex', flexDirection: 'column', gap: 4, flexShrink: 0 }}>
+          {valetError && (
+            <div className="valet-feedback error" role="alert">
+              <span className="valet-feedback-text">{valetError}</span>
+              <button
+                type="button"
+                className="valet-feedback-close"
+                onClick={clearValetFeedback}
+                aria-label={tx('Close error', 'Fechar erro')}
+                title={tx('Close', 'Fechar')}
+                {...blockHtml5DragProps}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          )}
+          {valetWarning && !valetError && (
+            <div className="valet-feedback warn" role="status">
+              <span className="valet-feedback-text">{valetWarning}</span>
+              <button
+                type="button"
+                className="valet-feedback-close"
+                onClick={clearValetFeedback}
+                aria-label={tx('Close warning', 'Fechar aviso')}
+                title={tx('Close', 'Fechar')}
+                {...blockHtml5DragProps}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          )}
+          {valetStatus && !valetError && (
+            <div className="valet-feedback ok">
+              <span className="valet-feedback-text">{valetStatus}</span>
+              <button
+                type="button"
+                className="valet-feedback-close"
+                onClick={clearValetFeedback}
+                aria-label={tx('Close warning', 'Fechar aviso')}
+                title={tx('Close', 'Fechar')}
+                {...blockHtml5DragProps}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          )}
         </div>
       )}
 
       {subView === 'buttons' ? (
-        <div className="valet-buttons-body" ref={gridHostRef}>
-          {valetError && <div className="valet-feedback error">{valetError}</div>}
+        <div className="valet-buttons-body">
+          {valetError && (
+            <div className="valet-feedback error" role="alert">
+              <span className="valet-feedback-text">{valetError}</span>
+              <button
+                type="button"
+                className="valet-feedback-close"
+                onClick={clearValetFeedback}
+                aria-label={tx('Close error', 'Fechar erro')}
+                title={tx('Close', 'Fechar')}
+                {...blockHtml5DragProps}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          )}
+          {valetWarning && !valetError && (
+            <div className="valet-feedback warn" role="status">
+              <span className="valet-feedback-text">{valetWarning}</span>
+              <button
+                type="button"
+                className="valet-feedback-close"
+                onClick={clearValetFeedback}
+                aria-label={tx('Close warning', 'Fechar aviso')}
+                title={tx('Close', 'Fechar')}
+                {...blockHtml5DragProps}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          )}
           {valetStatus && !valetError && !isRibbon && (
-            <div className="valet-feedback ok">{valetStatus}</div>
+            <div className="valet-feedback ok">
+              <span className="valet-feedback-text">{valetStatus}</span>
+              <button
+                type="button"
+                className="valet-feedback-close"
+                onClick={clearValetFeedback}
+                aria-label={tx('Close status', 'Fechar status')}
+                title={tx('Close', 'Fechar')}
+                {...blockHtml5DragProps}
+              >
+                <X size={12} />
+              </button>
+            </div>
           )}
 
           <div
@@ -339,11 +563,11 @@ export const ValetPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
           >
             {buttons.map((btn) => {
               const { slot, pageUsed } = resolveDisplaySlot(btn);
-              const titleText = getValetSlotTitle(slot);
+              const titleText = getValetSlotTitle(slot, lang);
               const tooltip = [
                 titleText,
-                btn.alt ? `Alt: ${getValetSlotTitle(btn.alt)}` : '',
-                btn.shift ? `Shift: ${getValetSlotTitle(btn.shift)}` : '',
+                btn.alt ? `Alt: ${getValetSlotTitle(btn.alt, lang)}` : '',
+                btn.shift ? `Shift: ${getValetSlotTitle(btn.shift, lang)}` : '',
               ]
                 .filter(Boolean)
                 .join(' · ');
@@ -403,7 +627,8 @@ export const ValetPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
                       <button
                         type="button"
                         className="valet-mini-edit"
-                        title="Editar botão"
+                        title={tx('Edit button', 'Editar botão')}
+                        aria-label={tx('Edit button', 'Editar botão')}
                         onClick={() => openValetSlotEditor({ button: btn })}
                       >
                         <Pencil size={10} />
@@ -411,7 +636,8 @@ export const ValetPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
                       <button
                         type="button"
                         className="valet-mini-del"
-                        title="Remover botão"
+                        title={tx('Remove button', 'Remover botão')}
+                        aria-label={tx('Remove button', 'Remover botão')}
                         onClick={() => removeValetButton(btn.id)}
                       >
                         <Trash2 size={10} />
@@ -424,7 +650,7 @@ export const ValetPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
           </div>
         </div>
       ) : (
-        <TraysSubView />
+        <TraysSubView isVisibleInWorkspace={isVisibleInWorkspace} />
       )}
     </div>
   );

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   createFolioNote,
   importFolioImageFromUrlOrData,
+  importFolioMarkdownFiles,
   listFolioNotes,
   readFolioNote,
   renameFolioNote,
@@ -89,5 +90,31 @@ describe('folioStore', () => {
     const savedImg = await importFolioImageFromUrlOrData(nbDir, pngBase64, 'frame');
     expect(savedImg.relativePath).toMatch(/^imagens\/img-\d{8}-\d{6}-frame\.png$/);
     expect(fs.existsSync(savedImg.fullPath)).toBe(true);
+  });
+
+  it('strips UTF-8 BOM, preserves intentionally empty markdown files, and isolates import failures', () => {
+    const nbDir = path.join(tmpDir, 'Folio', 'ImportTest');
+    const srcDir = path.join(tmpDir, 'src');
+    fs.mkdirSync(srcDir, { recursive: true });
+
+    const bomMd = path.join(srcDir, 'WithBom.md');
+    const emptyMd = path.join(srcDir, 'EmptyNote.md');
+    const dirAsFile = path.join(srcDir, 'NotAFile.md');
+    fs.writeFileSync(bomMd, '\uFEFF# Bom Header\nContent\n', 'utf8');
+    fs.writeFileSync(emptyMd, '', 'utf8');
+    fs.mkdirSync(dirAsFile);
+
+    const imported = importFolioMarkdownFiles(nbDir, [bomMd, emptyMd, dirAsFile]);
+    expect(imported).toHaveLength(2);
+    expect(imported[0].markdown.startsWith('# Bom Header')).toBe(true);
+    expect(imported[1].markdown).toBe('');
+
+    // toggleFolioTaskInFile strips UTF-8 BOM cleanly on line-0 task without spurious conflict
+    const bomTaskNote = path.join(nbDir, 'BomTask.md');
+    fs.writeFileSync(bomTaskNote, '\uFEFF- [ ] Line zero task\n', 'utf8');
+    const toggledBom = toggleFolioTaskInFile(nbDir, 'BomTask.md', 0, true);
+    expect(toggledBom.todoDoneCount).toBe(1);
+    expect(readFolioNote(nbDir, 'BomTask.md').markdown).toBe('- [x] Line zero task\n');
+    expect(fs.readdirSync(nbDir).some((f) => f.includes('versao de fora'))).toBe(false);
   });
 });

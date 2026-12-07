@@ -1,4 +1,5 @@
 import { jsonParse } from './jsonPolyfill';
+import { ensureSequenceTracks, resolveActiveQeSequence } from './hostUtils';
 
 declare var app: any;
 declare var qe: any;
@@ -131,6 +132,191 @@ function etqParseArgObj(rawArg: unknown): Record<string, any> {
   return {};
 }
 
+function etqReadTimeSecondsSafe(tObj: any): number | null {
+  if (tObj === null || tObj === undefined) return null;
+  if (typeof tObj === 'number') {
+    return isFinite(tObj) ? tObj : null;
+  }
+  if (typeof tObj === 'string') {
+    var trimmed = tObj.replace(/^\s+|\s+$/g, '');
+    if (!trimmed) return null;
+    var num = Number(trimmed);
+    return isFinite(num) ? num : null;
+  }
+  if (typeof tObj === 'object') {
+    if (typeof tObj.seconds === 'number' && isFinite(tObj.seconds)) {
+      return tObj.seconds;
+    }
+    if (tObj.ticks !== undefined && tObj.ticks !== null && String(tObj.ticks) !== '') {
+      var tk = Number(tObj.ticks);
+      if (isFinite(tk)) return tk / ETIQUETTE_TICKS_PER_SEC;
+    }
+  }
+  return null;
+}
+
+function etqBuildSelectionLookup(seq: any): { ids: Record<string, boolean>; refs: any[] } {
+  var ids: Record<string, boolean> = {};
+  var refs: any[] = [];
+  try {
+    var sel = seq && typeof seq.getSelection === 'function' ? seq.getSelection() || [] : [];
+    var n = 0;
+    if (sel && typeof sel.length === 'number') {
+      n = sel.length;
+    } else if (sel && typeof sel.numItems === 'number') {
+      n = sel.numItems;
+    }
+    for (var i = 0; i < n; i++) {
+      var sClip = sel[i];
+      if (!sClip) continue;
+      refs.push(sClip);
+      try {
+        if (sClip.nodeId !== undefined && sClip.nodeId !== null && String(sClip.nodeId) !== '') {
+          ids[String(sClip.nodeId)] = true;
+        }
+      } catch (eNid) {}
+    }
+  } catch (eSel) {}
+  return { ids: ids, refs: refs };
+}
+
+function etqIsClipSelected(clip: any, selLookup: { ids: Record<string, boolean>; refs: any[] }): boolean {
+  if (!clip) return false;
+  try {
+    if (typeof clip.isSelected === 'function' && clip.isSelected()) return true;
+    if (clip.selected) return true;
+  } catch (eIso) {}
+  try {
+    if (clip.nodeId !== undefined && clip.nodeId !== null && selLookup.ids[String(clip.nodeId)] === true) {
+      return true;
+    }
+  } catch (eId) {}
+  for (var i = 0; i < selLookup.refs.length; i++) {
+    if (selLookup.refs[i] === clip) return true;
+  }
+  return false;
+}
+
+function etqReadSeqInOutSaved(seq: any, asTimeFn: string, rawFn: string): { valid: boolean; restoreSec: number } {
+  try {
+    if (typeof seq[asTimeFn] === 'function') {
+      var sc = etqReadTimeSecondsSafe(seq[asTimeFn]());
+      if (sc !== null && sc >= 0 && sc < 86400000) {
+        return { valid: true, restoreSec: sc };
+      }
+      if (sc !== null) {
+        return { valid: false, restoreSec: -1 };
+      }
+    }
+  } catch (eAsTime) {}
+  try {
+    if (typeof seq[rawFn] === 'function') {
+      var raw = seq[rawFn]();
+      var scRaw = etqReadTimeSecondsSafe(raw);
+      if (scRaw !== null && scRaw >= 0 && scRaw < 86400000) {
+        // Premiere's getInPoint() returns seconds; huge mock values like 10*TICKS convert from ticks
+        var normalized = scRaw > 1000000 ? scRaw / ETIQUETTE_TICKS_PER_SEC : scRaw;
+        return { valid: normalized >= 0, restoreSec: normalized };
+      }
+    }
+  } catch (eRaw) {}
+  return { valid: false, restoreSec: -1 };
+}
+
+function etqResolveSequenceEndSec(seq: any): number {
+  var seqEnd = etqReadTimeSecondsSafe(seq ? seq.end : null);
+  if (seqEnd !== null && isFinite(seqEnd) && seqEnd > 0) {
+    return seqEnd;
+  }
+  var tracks = seq ? seq.audioTracks : null;
+  var n = etqTrackCount(tracks);
+  var maxEnd = 0;
+  for (var i = 0; i < n; i++) {
+    var tr = tracks[i];
+    if (!tr || !tr.clips) continue;
+    var cLen = typeof tr.clips.numItems === 'number' ? tr.clips.numItems : 0;
+    for (var c = 0; c < cLen; c++) {
+      var cl = tr.clips[c];
+      if (!cl) continue;
+      var e = etqReadTimeSecondsSafe(cl.end);
+      if (e !== null && isFinite(e) && e > maxEnd) maxEnd = e;
+    }
+  }
+  return maxEnd > 0 ? maxEnd : 10;
+}
+
+function etqRestoreSeqInOut(
+  seq: any,
+  savedIn: { valid: boolean; restoreSec: number },
+  savedOut: { valid: boolean; restoreSec: number },
+): void {
+  var qeSeq = resolveActiveQeSequence();
+  if (!savedIn.valid && !savedOut.valid) {
+    try {
+      if (qeSeq && typeof qeSeq.clearInAndOutPoints === 'function') {
+        qeSeq.clearInAndOutPoints();
+        return;
+      }
+    } catch (eQeClr) {}
+    var clearedNative = false;
+    try {
+      if (typeof seq.clearInPoint === 'function' && typeof seq.clearOutPoint === 'function') {
+        seq.clearInPoint();
+        seq.clearOutPoint();
+        clearedNative = true;
+      }
+    } catch (eNativeClr) {}
+    if (clearedNative) return;
+    try {
+      if (
+        qeSeq &&
+        typeof qeSeq.clearInPoint === 'function' &&
+        typeof qeSeq.clearOutPoint === 'function'
+      ) {
+        qeSeq.clearInPoint();
+        qeSeq.clearOutPoint();
+        return;
+      }
+    } catch (eQePair) {}
+    // Never pass -1 to seq.setInPoint/setOutPoint (corrupts Premiere sequence In/Out tick bounds)
+    var fullEnd = etqResolveSequenceEndSec(seq);
+    try {
+      if (typeof seq.setInPoint === 'function') seq.setInPoint(0);
+      if (typeof seq.setOutPoint === 'function') seq.setOutPoint(fullEnd);
+    } catch (eRangeClr) {}
+    return;
+  }
+
+  var safeSeqEnd = etqResolveSequenceEndSec(seq);
+  var resolvedInSec = savedIn.valid ? Math.max(0, savedIn.restoreSec) : 0;
+  try {
+    if (typeof seq.setInPoint === 'function') {
+      if (savedIn.valid) {
+        seq.setInPoint(resolvedInSec);
+      } else if (typeof seq.clearInPoint === 'function') {
+        seq.clearInPoint();
+      } else if (qeSeq && typeof qeSeq.clearInPoint === 'function') {
+        qeSeq.clearInPoint();
+      } else {
+        seq.setInPoint(0);
+      }
+    }
+  } catch (eIn) {}
+  try {
+    if (typeof seq.setOutPoint === 'function') {
+      if (savedOut.valid) {
+        seq.setOutPoint(savedOut.restoreSec);
+      } else if (typeof seq.clearOutPoint === 'function') {
+        seq.clearOutPoint();
+      } else if (qeSeq && typeof qeSeq.clearOutPoint === 'function') {
+        qeSeq.clearOutPoint();
+      } else {
+        seq.setOutPoint(Math.max(safeSeqEnd, resolvedInSec + 1));
+      }
+    }
+  } catch (eOut) {}
+}
+
 export function getEtiquetteStateAction(): Record<string, unknown> {
   var proj = typeof app !== 'undefined' && app && app.project ? app.project : null;
   var projPath = proj && proj.path ? String(proj.path) : null;
@@ -151,6 +337,7 @@ export function getEtiquetteStateAction(): Record<string, unknown> {
   var tracksOut: Array<Record<string, unknown>> = [];
   var selectedCount = 0;
   var selectedLocked = 0;
+  var selLookup = etqBuildSelectionLookup(seq);
   var audioTracks = seq.audioTracks;
   var trackLen = etqTrackCount(audioTracks);
 
@@ -168,12 +355,7 @@ export function getEtiquetteStateAction(): Record<string, unknown> {
       var clip = clips[ci];
       if (!clip) continue;
       clipCount++;
-      var isSel = false;
-      try {
-        isSel = typeof clip.isSelected === 'function' ? !!clip.isSelected() : !!clip.selected;
-      } catch (eSel) {
-        isSel = false;
-      }
+      var isSel = etqIsClipSelected(clip, selLookup);
       if (isSel) {
         selectedCount++;
         if (isLocked) selectedLocked++;
@@ -216,6 +398,7 @@ export function planEtiquetteTargetsAction(rawArg?: unknown): Record<string, unk
   var targets: Array<Record<string, unknown>> = [];
 
   if (scope === 'selection') {
+    var planSelLookup = etqBuildSelectionLookup(seq);
     for (var ti = 0; ti < trackLen; ti++) {
       var tr = audioTracks[ti];
       if (!tr || !tr.clips) continue;
@@ -226,12 +409,7 @@ export function planEtiquetteTargetsAction(rawArg?: unknown): Record<string, unk
       for (var ci = 0; ci < cLen; ci++) {
         var clip = tr.clips[ci];
         if (!clip) continue;
-        var isSel = false;
-        try {
-          isSel = typeof clip.isSelected === 'function' ? !!clip.isSelected() : !!clip.selected;
-        } catch (eSel) {
-          isSel = false;
-        }
+        var isSel = etqIsClipSelected(clip, planSelLookup);
         if (isSel) {
           if (trLocked) {
             throw new Error('A trilha "' + String(tr.name || 'A' + String(ti + 1)) + '" est\u00e1 bloqueada.');
@@ -379,8 +557,8 @@ export function renderEtiquetteTracksAction(rawArg?: unknown): Record<string, un
 
   var origTrackMutes: Array<{ track: any; name: string; muted: boolean }> = [];
   var origClipDisabled: Array<{ clip: any; label: string; disabled: boolean }> = [];
-  var origInPoint: string = typeof seq.getInPoint === 'function' ? String(seq.getInPoint()) : '';
-  var origOutPoint: string = typeof seq.getOutPoint === 'function' ? String(seq.getOutPoint()) : '';
+  var savedOrigIn = etqReadSeqInOutSaved(seq, 'getInPointAsTime', 'getInPoint');
+  var savedOrigOut = etqReadSeqInOutSaved(seq, 'getOutPointAsTime', 'getOutPoint');
 
   for (var ti = 0; ti < trackLen; ti++) {
     var tr = audioTracks[ti];
@@ -445,8 +623,13 @@ export function renderEtiquetteTracksAction(rawArg?: unknown): Record<string, un
         }
       }
 
-      if (typeof seq.setInPoint === 'function') seq.setInPoint(String(target.startTicks));
-      if (typeof seq.setOutPoint === 'function') seq.setOutPoint(String(target.endTicks));
+      var inSec = Number(target.startTicks) / ETIQUETTE_TICKS_PER_SEC;
+      var outSec = Number(target.endTicks) / ETIQUETTE_TICKS_PER_SEC;
+      if (!isFinite(inSec) || !isFinite(outSec) || outSec <= inSec) {
+        throw new Error('Intervalo de tempo inv\u00e1lido para exporta\u00e7\u00e3o Etiquette.');
+      }
+      if (typeof seq.setInPoint === 'function') seq.setInPoint(inSec);
+      if (typeof seq.setOutPoint === 'function') seq.setOutPoint(outSec);
 
       var outPath = String(target.wavPath || '');
       if (!outPath) {
@@ -454,14 +637,31 @@ export function renderEtiquetteTracksAction(rawArg?: unknown): Record<string, un
       }
       etqEnsureParentDir(outPath);
 
+      var outFile = new File(outPath);
+      try {
+        if (outFile.exists && typeof outFile.remove === 'function') {
+          outFile.remove();
+        }
+      } catch (eRmOld) {}
+
       var okExport = false;
-      if (typeof seq.exportDirect === 'function') {
+      if (typeof seq.exportAsMediaDirect === 'function') {
+        var expRes = seq.exportAsMediaDirect(outPath, presetPath, 1);
+        outFile = new File(outPath);
+        okExport =
+          expRes === 0 ||
+          expRes === '0' ||
+          expRes === true ||
+          expRes === 'No Error' ||
+          expRes === undefined ||
+          (outFile.exists && Number(outFile.length || 0) > 44);
+      } else if (typeof seq.exportDirect === 'function') {
         okExport = !!seq.exportDirect(outPath, presetPath, 1, 1);
+        outFile = new File(outPath);
       } else {
-        throw new Error('seq.exportDirect indispon\u00edvel nesta vers\u00e3o do Premiere.');
+        throw new Error('seq.exportAsMediaDirect indispon\u00edvel nesta vers\u00e3o do Premiere.');
       }
 
-      var outFile = new File(outPath);
       if (!okExport || !outFile.exists || Number(outFile.length || 0) <= 44) {
         throw new Error('Falha ao exportar WAV tempor\u00e1rio para "' + String(target.label || 'Alvo') + '".');
       }
@@ -493,10 +693,7 @@ export function renderEtiquetteTracksAction(rawArg?: unknown): Record<string, un
     }
   }
 
-  try {
-    if (origInPoint && typeof seq.setInPoint === 'function') seq.setInPoint(origInPoint);
-    if (origOutPoint && typeof seq.setOutPoint === 'function') seq.setOutPoint(origOutPoint);
-  } catch (eInOut) {}
+  etqRestoreSeqInOut(seq, savedOrigIn, savedOrigOut);
 
   if (exportErr) {
     var suffix = notRestored.length > 0 ? ' (N\u00e3o restaurado: ' + notRestored.join(', ') + ')' : '';
@@ -587,20 +784,17 @@ export function placeEtiquetteLeveledAction(rawArg?: unknown): Record<string, un
     if (destTrackIndex < 0) {
       var prevCount = trackLen;
       try {
-        if (typeof qe !== 'undefined' && qe && qe.project) {
-          var qeSeq = qe.project.getActiveSequence();
-          if (qeSeq && typeof qeSeq.addTracks === 'function') {
-            qeSeq.addTracks(0, 0, 1);
-          }
-        }
+        // Append 1 Standard (stereo-capable) audio track at the end without shifting existing indices
+        ensureSequenceTracks(seq, 0, 1);
       } catch (eAdd) {}
       audioTracks = seq.audioTracks;
       trackLen = etqTrackCount(audioTracks);
       if (trackLen > prevCount) {
         destTrackIndex = trackLen - 1;
-      } else {
-        destTrackIndex = trackLen - 1;
       }
+    }
+    if (destTrackIndex < 0 || destTrackIndex >= trackLen) {
+      throw new Error('Falha ao criar trilha de destino para o Etiquette.');
     }
   }
 
@@ -616,7 +810,21 @@ export function placeEtiquetteLeveledAction(rawArg?: unknown): Record<string, un
     if (!seenPath[norm]) {
       seenPath[norm] = true;
       if (!etqFindProjectItemByPath(proj.rootItem, outPath)) {
-        importList.push(outPath);
+        var etqImportTarget = outPath;
+        var etqMissing = false;
+        try {
+          if (typeof File !== 'undefined') {
+            var ef = new File(outPath);
+            if (!ef || !ef.exists) {
+              etqMissing = true;
+            } else if (ef.fsName) {
+              etqImportTarget = String(ef.fsName);
+            }
+          }
+        } catch (eEtqFile) {}
+        if (!etqMissing) {
+          importList.push(etqImportTarget);
+        }
       }
     }
   }
@@ -692,10 +900,22 @@ export function placeEtiquetteLeveledAction(rawArg?: unknown): Record<string, un
     }
 
     var durTicks = Math.max(1, endN - startN);
-    var durSec = durTicks / ETIQUETTE_TICKS_PER_SEC;
     try {
-      if (typeof projItem.setInPoint === 'function') projItem.setInPoint(0, 4);
-      if (typeof projItem.setOutPoint === 'function') projItem.setOutPoint(durSec, 4);
+      if (typeof projItem.clearInPoint === 'function') projItem.clearInPoint();
+      if (typeof projItem.clearOutPoint === 'function') projItem.clearOutPoint();
+    } catch (eClrTrim) {}
+    try {
+      if (typeof projItem.getOutPoint === 'function') {
+        var mediaOutTk = etqTicksNum(projItem.getOutPoint(4));
+        if (mediaOutTk > 0 && durTicks > mediaOutTk) {
+          durTicks = Math.max(1, Math.floor(mediaOutTk));
+        }
+      }
+    } catch (eMediaDur) {}
+    var durTicksStr = String(Math.round(durTicks));
+    try {
+      if (typeof projItem.setInPoint === 'function') projItem.setInPoint('0', 4);
+      if (typeof projItem.setOutPoint === 'function') projItem.setOutPoint(durTicksStr, 4);
     } catch (eTrim) {}
 
     if (typeof targetTrack.overwriteClip === 'function') {

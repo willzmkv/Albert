@@ -41,6 +41,7 @@ import { EffectsPanel } from './EffectsPanel';
 import { EtiquettePanel } from './EtiquettePanel';
 import { FolioPanel } from './FolioPanel';
 import { ValetPanel } from './ValetPanel';
+import { useI18n } from '../useI18n';
 
 const blockHtml5DragProps = {
   draggable: false as const,
@@ -118,6 +119,7 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
   onTabDragStart,
   onPaneSwapDragStart,
 }) => {
+  const { lang, tx } = useI18n();
   const setWorkspace = useAlbertStore((s) => s.setWorkspace);
   const [menuOpen, setMenuOpen] = useState(false);
   const [paneWidthTier, setPaneWidthTier] = useState<'wide' | 'narrow' | 'compact'>('wide');
@@ -277,7 +279,7 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
             const spec = workspace.tabsById[tabId];
             if (!spec) return null;
             const active = tabId === group.activeTabId;
-            const title = getPaneTitleForTab(workspace, tabId);
+            const title = getPaneTitleForTab(workspace, tabId, lang);
             const canClose = totalTabsCount > 1;
             return (
               <div
@@ -286,7 +288,10 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
                 aria-selected={active}
                 data-tab-id={tabId}
                 className={`ws-tab ${active ? 'active' : ''}`}
-                title={`${title} — clique para ativar ou arraste para acoplar em outro painel`}
+                title={tx(
+                  `${title} — click to activate or drag to dock into another pane`,
+                  `${title} — clique para ativar ou arraste para acoplar em outro painel`,
+                )}
                 onPointerDown={(e) => onTabDragStart(e, group.id, tabId, title)}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -307,8 +312,8 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
                   <button
                     type="button"
                     className="ws-tab-close"
-                    title={`Fechar ${title} (Alt+W)`}
-                    aria-label={`Fechar ${title}`}
+                    title={tx(`Close ${title} (Alt+W)`, `Fechar ${title} (Alt+W)`)}
+                    aria-label={tx(`Close ${title}`, `Fechar ${title}`)}
                     onClick={(e) => {
                       e.stopPropagation();
                       onCloseTab(group.id, tabId);
@@ -325,12 +330,15 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
         {hasMultipleGroups && (
           <div
             className="ws-pane-grip-spacer"
-            title="Arraste sobre outro painel para Trocar posições (Swap) ou dividir na borda"
+            title={tx(
+              'Drag over another pane to Swap positions or split at the edge',
+              'Arraste sobre outro painel para Trocar posições (Swap) ou dividir na borda',
+            )}
             onPointerDown={(e) =>
               onPaneSwapDragStart(
                 e,
                 group.id,
-                activeSpec ? getPaneTitleForTab(workspace, activeSpec.id) : 'Painel',
+                activeSpec ? getPaneTitleForTab(workspace, activeSpec.id, lang) : tx('Pane', 'Painel'),
               )
             }
             {...blockHtml5DragProps}
@@ -342,8 +350,11 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
             <button
               type="button"
               className={`ws-pane-btn ${menuOpen ? 'active' : ''}`}
-              title="Abrir aba ou dividir painel com outro módulo"
-              aria-label="Menu de split e nova aba"
+              title={tx(
+                'Open tab or split pane with another module',
+                'Abrir aba ou dividir painel com outro módulo',
+              )}
+              aria-label={tx('Split and new tab menu', 'Menu de split e nova aba')}
               onClick={(e) => {
                 e.stopPropagation();
                 setMenuOpen((v) => !v);
@@ -353,7 +364,9 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
             </button>
             {menuOpen && (
               <div className="ws-add-popover" role="menu" onClick={(e) => e.stopPropagation()}>
-                <div className="ws-add-section-label">Auto-Tile (Maior Painel · Alt+T)</div>
+                <div className="ws-add-section-label">
+                  {tx('Auto-Tile (Largest Pane · Alt+T)', 'Auto-Tile (Maior Painel · Alt+T)')}
+                </div>
                 <div className="ws-add-row">
                   {MODULE_CHOICES.map((m) => (
                     <button
@@ -366,7 +379,7 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
                     </button>
                   ))}
                 </div>
-                <div className="ws-add-section-label">Split Direito →</div>
+                <div className="ws-add-section-label">{tx('Split Right →', 'Split Direito →')}</div>
                 <div className="ws-add-row">
                   {MODULE_CHOICES.map((m) => (
                     <button
@@ -379,7 +392,7 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
                     </button>
                   ))}
                 </div>
-                <div className="ws-add-section-label">Split Abaixo ↓</div>
+                <div className="ws-add-section-label">{tx('Split Down ↓', 'Split Abaixo ↓')}</div>
                 <div className="ws-add-row">
                   {MODULE_CHOICES.map((m) => (
                     <button
@@ -392,7 +405,9 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
                     </button>
                   ))}
                 </div>
-                <div className="ws-add-section-label">Empilhar Aba Neste Quadro</div>
+                <div className="ws-add-section-label">
+                  {tx('Stack Tab in This Frame', 'Empilhar Aba Neste Quadro')}
+                </div>
                 <div className="ws-add-row">
                   {MODULE_CHOICES.map((m) => (
                     <button
@@ -412,8 +427,8 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
           <button
             type="button"
             className="ws-pane-btn"
-            title="Split Direito (Alt+\\)"
-            aria-label="Dividir painel horizontalmente"
+            title={tx('Split Right (Alt+\\)', 'Split Direito (Alt+\\)')}
+            aria-label={tx('Split pane horizontally', 'Dividir painel horizontalmente')}
             onClick={(e) => {
               e.stopPropagation();
               handleQuickSplit('horizontal');
@@ -425,8 +440,8 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
           <button
             type="button"
             className="ws-pane-btn"
-            title="Split Abaixo (Alt+-)"
-            aria-label="Dividir painel verticalmente"
+            title={tx('Split Down (Alt+-)', 'Split Abaixo (Alt+-)')}
+            aria-label={tx('Split pane vertically', 'Dividir painel verticalmente')}
             onClick={(e) => {
               e.stopPropagation();
               handleQuickSplit('vertical');
@@ -439,8 +454,11 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
             <button
               type="button"
               className="ws-pane-btn"
-              title="Rotacionar Split (Horizontal ↔ Vertical · Alt+O)"
-              aria-label="Rotacionar orientação do split"
+              title={tx(
+                'Rotate Split (Horizontal ↔ Vertical · Alt+O)',
+                'Rotacionar Split (Horizontal ↔ Vertical · Alt+O)',
+              )}
+              aria-label={tx('Rotate split orientation', 'Rotacionar orientação do split')}
               onClick={(e) => {
                 e.stopPropagation();
                 handleRotateParent();
@@ -454,8 +472,11 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
             <button
               type="button"
               className="ws-pane-btn"
-              title="Desacoplar aba ativa para novo painel ao lado"
-              aria-label="Desacoplar aba ativa"
+              title={tx(
+                'Unstack active tab into a new side pane',
+                'Desacoplar aba ativa para novo painel ao lado',
+              )}
+              aria-label={tx('Unstack active tab', 'Desacoplar aba ativa')}
               onClick={(e) => {
                 e.stopPropagation();
                 handleUnstackActive();
@@ -468,8 +489,16 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
           <button
             type="button"
             className={`ws-pane-btn ${isMaximized ? 'active' : ''}`}
-            title={isMaximized ? 'Restaurar painéis (Alt+Z)' : 'Maximizar painel (Alt+Z)'}
-            aria-label={isMaximized ? 'Restaurar zoom do painel' : 'Maximizar painel'}
+            title={
+              isMaximized
+                ? tx('Restore panes (Alt+Z)', 'Restaurar painéis (Alt+Z)')
+                : tx('Maximize pane (Alt+Z)', 'Maximizar painel (Alt+Z)')
+            }
+            aria-label={
+              isMaximized
+                ? tx('Restore pane zoom', 'Restaurar zoom do painel')
+                : tx('Maximize pane', 'Maximizar painel')
+            }
             onClick={(e) => {
               e.stopPropagation();
               onToggleZoom(group.id);
@@ -525,7 +554,9 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
             <div className="ws-drop-highlight">
               {hoverDropZone === 'center' && (
                 <span className="ws-drop-badge">
-                  {hoverDragKind === 'swap' ? 'Trocar posições (Swap)' : 'Empilhar aba'}
+                  {hoverDragKind === 'swap'
+                    ? tx('Swap panes', 'Trocar posições (Swap)')
+                    : tx('Stack tab', 'Empilhar aba')}
                 </span>
               )}
             </div>

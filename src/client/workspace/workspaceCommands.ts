@@ -1,3 +1,5 @@
+import { pickLocale } from '../../shared/i18n';
+import type { AlbertLanguage } from '../../shared/types';
 import type {
   EffectsSubViewMode,
   SplitDirection,
@@ -43,152 +45,207 @@ export interface CommandPaletteSuggestion {
   hint: string;
 }
 
-export const BUILTIN_WORKSPACE_COMMANDS: readonly CommandPaletteSuggestion[] = [
-  {
-    id: 'cmd-auto-tile',
-    label: 'Auto-Tile BSP (Divide maior painel)',
-    commandText: 'auto curves',
-    hint: 'Alt+T',
-  },
-  {
-    id: 'cmd-rotate',
-    label: 'Rotacionar Split (Horizontal ↔ Vertical)',
-    commandText: 'rotate',
-    hint: 'Alt+O',
-  },
-  {
-    id: 'cmd-split-r-controls',
-    label: 'Split Direito → Effect Controls',
-    commandText: 'split r controls',
-    hint: 'vs controls',
-  },
-  {
-    id: 'cmd-split-d-controls',
-    label: 'Split Abaixo ↓ Effect Controls',
-    commandText: 'split d controls',
-    hint: 'hs controls',
-  },
-  {
-    id: 'cmd-split-r-curves',
-    label: 'Split Direito → Curves',
-    commandText: 'split r curves',
-    hint: 'Alt+\\',
-  },
-  {
-    id: 'cmd-split-r-effects',
-    label: 'Split Direito → Effects',
-    commandText: 'split r effects:presets',
-    hint: 'vs effects',
-  },
-  {
-    id: 'cmd-split-d-curves',
-    label: 'Split Abaixo ↓ Curves',
-    commandText: 'split d curves',
-    hint: 'Alt+-',
-  },
-  {
-    id: 'cmd-split-d-browse',
-    label: 'Split Abaixo ↓ Browse',
-    commandText: 'split d browse',
-    hint: 'hs browse',
-  },
-  {
-    id: 'cmd-split-r-browse',
-    label: 'Split Direito → Browse #2',
-    commandText: 'split r browse',
-    hint: '2x Browse',
-  },
-  {
-    id: 'cmd-split-r-edit',
-    label: 'Split Direito → Edit',
-    commandText: 'split r edit',
-    hint: 'vs edit',
-  },
-  {
-    id: 'cmd-preset-controls-curves',
-    label: 'Layout: Effect Controls + Curves',
-    commandText: 'preset controls+curves',
-    hint: 'EC + Curves',
-  },
-  {
-    id: 'cmd-preset-fx-controls',
-    label: 'Layout: Effects + Effect Controls',
-    commandText: 'preset effects+controls',
-    hint: 'FX + EC',
-  },
-  {
-    id: 'cmd-preset-fx-curves',
-    label: 'Layout: Effects + Curves',
-    commandText: 'preset effects+curves',
-    hint: '2 painéis',
-  },
-  {
-    id: 'cmd-preset-studio',
-    label: 'Layout: Estúdio (Browse | Effects / Curves)',
-    commandText: 'preset studio',
-    hint: '3 painéis',
-  },
-  {
-    id: 'cmd-preset-edit-curves',
-    label: 'Layout: Edit + Curves',
-    commandText: 'preset edit+curves',
-    hint: 'MOGRT',
-  },
-  {
-    id: 'cmd-preset-single',
-    label: 'Layout: Painel Único (Browse)',
-    commandText: 'preset single',
-    hint: '1 painel',
-  },
-  {
-    id: 'cmd-split-etiquette',
-    label: 'Abrir Etiquette à direita (Nivelador WAV)',
-    commandText: 'split r etiquette',
-    hint: 'áudio',
-  },
-  {
-    id: 'cmd-split-folio',
-    label: 'Abrir Folio à direita (Notas & Timecodes)',
-    commandText: 'split r folio',
-    hint: 'notas',
-  },
-  {
-    id: 'cmd-split-valet',
-    label: 'Abrir Valet à direita (Ferramentas & Trays)',
-    commandText: 'split r valet',
-    hint: 'barra',
-  },
-  {
-    id: 'cmd-preset-etq-folio',
-    label: 'Layout: Etiquette + Folio',
-    commandText: 'preset etiquette+folio',
-    hint: '2 painéis',
-  },
-  {
-    id: 'cmd-unstack',
-    label: 'Desacoplar aba ativa para Split',
-    commandText: 'unstack',
-    hint: 'separar',
-  },
-  {
-    id: 'cmd-zoom',
-    label: 'Maximizar / Restaurar painel focado',
-    commandText: 'zoom',
-    hint: 'Alt+Z',
-  },
-  {
-    id: 'cmd-swap',
-    label: 'Trocar posição com painel vizinho',
-    commandText: 'swap',
-    hint: 'inverter',
-  },
-  {
-    id: 'cmd-close',
-    label: 'Fechar aba/painel focado',
-    commandText: 'close',
-    hint: 'Alt+W',
-  },
-];
+export function getBuiltinWorkspaceCommands(
+  language?: AlbertLanguage,
+): CommandPaletteSuggestion[] {
+  return [
+    {
+      id: 'cmd-auto-tile',
+      label: pickLocale(
+        language,
+        'Auto-Tile BSP (Split largest pane)',
+        'Auto-Tile BSP (Divide maior painel)',
+      ),
+      commandText: 'auto curves',
+      hint: 'Alt+T',
+    },
+    {
+      id: 'cmd-rotate',
+      label: pickLocale(
+        language,
+        'Rotate Split (Horizontal ↔ Vertical)',
+        'Rotacionar Split (Horizontal ↔ Vertical)',
+      ),
+      commandText: 'rotate',
+      hint: 'Alt+O',
+    },
+    {
+      id: 'cmd-split-r-controls',
+      label: pickLocale(
+        language,
+        'Split Right → Effect Controls',
+        'Split Direito → Effect Controls',
+      ),
+      commandText: 'split r controls',
+      hint: 'vs controls',
+    },
+    {
+      id: 'cmd-split-d-controls',
+      label: pickLocale(
+        language,
+        'Split Down ↓ Effect Controls',
+        'Split Abaixo ↓ Effect Controls',
+      ),
+      commandText: 'split d controls',
+      hint: 'hs controls',
+    },
+    {
+      id: 'cmd-split-r-curves',
+      label: pickLocale(language, 'Split Right → Curves', 'Split Direito → Curves'),
+      commandText: 'split r curves',
+      hint: 'Alt+\\',
+    },
+    {
+      id: 'cmd-split-r-effects',
+      label: pickLocale(language, 'Split Right → Effects', 'Split Direito → Effects'),
+      commandText: 'split r effects:presets',
+      hint: 'vs effects',
+    },
+    {
+      id: 'cmd-split-d-curves',
+      label: pickLocale(language, 'Split Down ↓ Curves', 'Split Abaixo ↓ Curves'),
+      commandText: 'split d curves',
+      hint: 'Alt+-',
+    },
+    {
+      id: 'cmd-split-d-browse',
+      label: pickLocale(language, 'Split Down ↓ Browse', 'Split Abaixo ↓ Browse'),
+      commandText: 'split d browse',
+      hint: 'hs browse',
+    },
+    {
+      id: 'cmd-split-r-browse',
+      label: pickLocale(language, 'Split Right → Browse #2', 'Split Direito → Browse #2'),
+      commandText: 'split r browse',
+      hint: '2x Browse',
+    },
+    {
+      id: 'cmd-split-r-edit',
+      label: pickLocale(language, 'Split Right → Edit', 'Split Direito → Edit'),
+      commandText: 'split r edit',
+      hint: 'vs edit',
+    },
+    {
+      id: 'cmd-preset-controls-curves',
+      label: 'Layout: Effect Controls + Curves',
+      commandText: 'preset controls+curves',
+      hint: 'EC + Curves',
+    },
+    {
+      id: 'cmd-preset-fx-controls',
+      label: 'Layout: Effects + Effect Controls',
+      commandText: 'preset effects+controls',
+      hint: 'FX + EC',
+    },
+    {
+      id: 'cmd-preset-fx-curves',
+      label: 'Layout: Effects + Curves',
+      commandText: 'preset effects+curves',
+      hint: pickLocale(language, '2 panes', '2 painéis'),
+    },
+    {
+      id: 'cmd-preset-studio',
+      label: pickLocale(
+        language,
+        'Layout: Studio (Browse | Effects / Curves)',
+        'Layout: Estúdio (Browse | Effects / Curves)',
+      ),
+      commandText: 'preset studio',
+      hint: pickLocale(language, '3 panes', '3 painéis'),
+    },
+    {
+      id: 'cmd-preset-edit-curves',
+      label: 'Layout: Edit + Curves',
+      commandText: 'preset edit+curves',
+      hint: 'MOGRT',
+    },
+    {
+      id: 'cmd-preset-single',
+      label: pickLocale(
+        language,
+        'Layout: Single Pane (Browse)',
+        'Layout: Painel Único (Browse)',
+      ),
+      commandText: 'preset single',
+      hint: pickLocale(language, '1 pane', '1 painel'),
+    },
+    {
+      id: 'cmd-split-etiquette',
+      label: pickLocale(
+        language,
+        'Open Etiquette on right (WAV Leveler)',
+        'Abrir Etiquette à direita (Nivelador WAV)',
+      ),
+      commandText: 'split r etiquette',
+      hint: pickLocale(language, 'audio', 'áudio'),
+    },
+    {
+      id: 'cmd-split-folio',
+      label: pickLocale(
+        language,
+        'Open Folio on right (Notes & Timecodes)',
+        'Abrir Folio à direita (Notas & Timecodes)',
+      ),
+      commandText: 'split r folio',
+      hint: pickLocale(language, 'notes', 'notas'),
+    },
+    {
+      id: 'cmd-split-valet',
+      label: pickLocale(
+        language,
+        'Open Valet on right (Tools & Trays)',
+        'Abrir Valet à direita (Ferramentas & Trays)',
+      ),
+      commandText: 'split r valet',
+      hint: pickLocale(language, 'bar', 'barra'),
+    },
+    {
+      id: 'cmd-preset-etq-folio',
+      label: 'Layout: Etiquette + Folio',
+      commandText: 'preset etiquette+folio',
+      hint: pickLocale(language, '2 panes', '2 painéis'),
+    },
+    {
+      id: 'cmd-unstack',
+      label: pickLocale(
+        language,
+        'Unstack active tab to Split',
+        'Desacoplar aba ativa para Split',
+      ),
+      commandText: 'unstack',
+      hint: pickLocale(language, 'detach', 'separar'),
+    },
+    {
+      id: 'cmd-zoom',
+      label: pickLocale(
+        language,
+        'Maximize / Restore focused pane',
+        'Maximizar / Restaurar painel focado',
+      ),
+      commandText: 'zoom',
+      hint: 'Alt+Z',
+    },
+    {
+      id: 'cmd-swap',
+      label: pickLocale(
+        language,
+        'Swap position with adjacent pane',
+        'Trocar posição com painel vizinho',
+      ),
+      commandText: 'swap',
+      hint: pickLocale(language, 'swap', 'inverter'),
+    },
+    {
+      id: 'cmd-close',
+      label: pickLocale(language, 'Close focused tab/pane', 'Fechar aba/painel focado'),
+      commandText: 'close',
+      hint: 'Alt+W',
+    },
+  ];
+}
+
+export const BUILTIN_WORKSPACE_COMMANDS: readonly CommandPaletteSuggestion[] =
+  getBuiltinWorkspaceCommands('en');
 
 function parseModuleToken(raw?: string): {
   module: WorkspaceModuleId;
@@ -248,7 +305,10 @@ function parseModuleToken(raw?: string): {
   if (mod === 'effects' && subPart === 'controls') {
     return { module: 'controls' };
   }
-  if (mod === 'effects' && (subPart === 'presets' || subPart === 'catalog')) {
+  if (
+    mod === 'effects' &&
+    (subPart === 'presets' || subPart === 'catalog' || subPart === 'plates')
+  ) {
     return { module: mod, effectsSubView: subPart };
   }
   return { module: mod };

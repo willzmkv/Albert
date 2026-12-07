@@ -27,6 +27,7 @@ import {
 } from '../../shared/folioMarkdown';
 import { useAlbertStore } from '../state/useAlbertStore';
 import { FolioRichEditor } from './FolioRichEditor';
+import { useI18n } from '../useI18n';
 
 const blockHtml5DragProps = {
   draggable: false as const,
@@ -39,6 +40,7 @@ const blockHtml5DragProps = {
 export const FolioPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
   isVisibleInWorkspace = true,
 }) => {
+  const { isPt, tx } = useI18n();
   const scope = useAlbertStore((s) => s.folioScope);
   const unsavedProject = useAlbertStore((s) => s.folioUnsavedProject);
   const projectState = useAlbertStore((s) => s.folioProjectState);
@@ -101,7 +103,7 @@ export const FolioPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
 
   const queueInsertMarkdownSnippet = (text: string) => {
     if (!activeNote) {
-      createFolioNote('Nova nota');
+      createFolioNote(tx('New note', 'Nova nota'));
     }
     const nextId = insertCounter + 1;
     setInsertCounter(nextId);
@@ -133,7 +135,7 @@ export const FolioPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
   const handleInsertImage = async () => {
     const rel = await importFolioImageFromDialog();
     if (rel) {
-      queueInsertMarkdownSnippet(`![Imagem](${rel})`);
+      queueInsertMarkdownSnippet(`![${tx('Image', 'Imagem')}](${rel})`);
     }
   };
 
@@ -233,19 +235,20 @@ export const FolioPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
             className={`folio-scope-btn ${scope === 'project' ? 'active' : ''}`}
             onClick={() => setFolioScope('project')}
           >
-            Projeto
+            {tx('Project', 'Projeto')}
           </button>
           <button
             type="button"
             className={`folio-scope-btn ${scope === 'general' ? 'active' : ''}`}
             onClick={() => setFolioScope('general')}
           >
-            Geral
+            {tx('General', 'Geral')}
           </button>
           <button
             type="button"
             className="icon-btn"
-            title={drawerOpen ? 'Recolher barra lateral' : 'Expandir barra lateral'}
+            title={drawerOpen ? tx('Collapse sidebar', 'Recolher barra lateral') : tx('Expand sidebar', 'Expandir barra lateral')}
+            aria-label={drawerOpen ? tx('Collapse sidebar', 'Recolher barra lateral') : tx('Expand sidebar', 'Expandir barra lateral')}
             onClick={() => setDrawerOpen((v) => !v)}
           >
             <FileText size={12} />
@@ -254,7 +257,8 @@ export const FolioPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
             <button
               type="button"
               className="icon-btn"
-              title="Abrir pasta do Folio no Explorer"
+              title={tx('Open Folio folder in Explorer', 'Abrir pasta do Folio no Explorer')}
+              aria-label={tx('Open Folio folder in Explorer', 'Abrir pasta do Folio no Explorer')}
               onClick={() => openFolioFolderInExplorer()}
             >
               <FolderOpen size={12} />
@@ -269,11 +273,20 @@ export const FolioPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
       {unsavedProject && scope === 'project' ? (
         <div className="folio-unsaved-box">
           <p>
-            Salve o projeto (.prproj) no Premiere para criar a pasta portátil{' '}
-            <strong>Folio</strong> ao lado do projeto — ou use a aba Geral.
+            {isPt ? (
+              <>
+                Salve o projeto (.prproj) no Premiere para criar a pasta portátil{' '}
+                <strong>Folio</strong> ao lado do projeto — ou use a aba Geral.
+              </>
+            ) : (
+              <>
+                Save your project (.prproj) in Premiere to create the portable{' '}
+                <strong>Folio</strong> folder alongside the project — or use the General tab.
+              </>
+            )}
           </p>
           <button type="button" className="btn-primary" onClick={() => setFolioScope('general')}>
-            Abrir caderno Geral
+            {tx('Open General notebook', 'Abrir caderno Geral')}
           </button>
         </div>
       ) : (
@@ -286,14 +299,14 @@ export const FolioPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
                   className={drawerView === 'notes' ? 'active' : ''}
                   onClick={() => setDrawerView('notes')}
                 >
-                  Notas ({notes.length})
+                  {tx('Notes', 'Notas')} ({notes.length})
                 </button>
                 <button
                   type="button"
                   className={drawerView === 'tasks' ? 'active' : ''}
                   onClick={() => setDrawerView('tasks')}
                 >
-                  Tarefas ({aggregatedTasks.filter((t) => !t.checked).length})
+                  {tx('Tasks', 'Tarefas')} ({aggregatedTasks.filter((t) => !t.checked).length})
                 </button>
                 <button
                   type="button"
@@ -309,21 +322,23 @@ export const FolioPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
                 <input
                   type="text"
                   value={searchText}
-                  placeholder="Filtrar notas..."
+                  placeholder={tx('Filter notes...', 'Filtrar notas...')}
                   onChange={(e) => setSearchText(e.target.value)}
                 />
                 <button
                   type="button"
                   className="icon-btn"
-                  title="Nova nota"
-                  onClick={() => createFolioNote('Nova nota')}
+                  title={tx('New note', 'Nova nota')}
+                  aria-label={tx('New note', 'Nova nota')}
+                  onClick={() => createFolioNote(tx('New note', 'Nova nota'))}
                 >
                   <Plus size={12} />
                 </button>
                 <button
                   type="button"
                   className="icon-btn"
-                  title="Importar .md"
+                  title={tx('Import .md', 'Importar .md')}
+                  aria-label={tx('Import .md', 'Importar .md')}
                   onClick={() => importFolioNotesFromDialog()}
                 >
                   <Upload size={11} />
@@ -350,14 +365,16 @@ export const FolioPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
                           )}
                           {(note.todoOpenCount > 0 || note.todoDoneCount > 0) && (
                             <div className="folio-note-counts">
-                              {note.todoDoneCount}/{note.todoOpenCount + note.todoDoneCount} tarefas
+                              {note.todoDoneCount}/{note.todoOpenCount + note.todoDoneCount}{' '}
+                              {tx('tasks', 'tarefas')}
                             </div>
                           )}
                         </button>
                         <button
                           type="button"
                           className="folio-note-trash-btn"
-                          title="Mover para lixeira"
+                          title={tx('Move to trash', 'Mover para lixeira')}
+                          aria-label={tx(`Move ${note.title} to trash`, `Mover ${note.title} para lixeira`)}
                           onClick={() => trashFolioNote(note.file)}
                         >
                           <Trash2 size={11} />
@@ -403,27 +420,29 @@ export const FolioPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
               <button
                 type="button"
                 className="folio-tool-btn accent"
-                title="Inserir chip com Timecode atual da timeline"
+                title={tx('Insert current timeline Timecode chip', 'Inserir chip com Timecode atual da timeline')}
                 onClick={() => void handleInsertTimeChip()}
               >
                 <Clock size={11} />
-                <span>Tempo</span>
+                <span>{tx('Time', 'Tempo')}</span>
               </button>
 
               <div className="folio-seq-picker-wrap">
                 <button
                   type="button"
                   className="folio-tool-btn"
-                  title="Inserir chip de Sequência"
+                  title={tx('Insert Sequence chip', 'Inserir chip de Sequência')}
                   onClick={() => void handleOpenSequencePicker()}
                 >
                   <Film size={11} />
-                  <span>Sequência</span>
+                  <span>{tx('Sequence', 'Sequência')}</span>
                 </button>
                 {seqMenuOpen && (
                   <div className="folio-seq-popover">
                     {sequences.length === 0 ? (
-                      <div className="folio-seq-empty">Nenhuma sequência encontrada</div>
+                      <div className="folio-seq-empty">
+                        {tx('No sequence found', 'Nenhuma sequência encontrada')}
+                      </div>
                     ) : (
                       sequences.map((s) => (
                         <button
@@ -443,7 +462,8 @@ export const FolioPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
               <button
                 type="button"
                 className="icon-btn"
-                title="Lista de tarefas (- [ ])"
+                title={tx('Task list (- [ ])', 'Lista de tarefas (- [ ])')}
+                aria-label={tx('Task list', 'Lista de tarefas')}
                 onClick={() => queueInsertMarkdownSnippet('- [ ] ')}
               >
                 <CheckSquare size={11} />
@@ -451,7 +471,8 @@ export const FolioPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
               <button
                 type="button"
                 className="icon-btn"
-                title="Lista simples"
+                title={tx('Bullet list', 'Lista simples')}
+                aria-label={tx('Bullet list', 'Lista simples')}
                 onClick={() => queueInsertMarkdownSnippet('- ')}
               >
                 <List size={11} />
@@ -459,23 +480,26 @@ export const FolioPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
               <button
                 type="button"
                 className="icon-btn"
-                title="Negrito (**texto**)"
-                onClick={() => queueInsertMarkdownSnippet('**texto**')}
+                title={tx('Bold (**text**)', 'Negrito (**texto**)')}
+                aria-label={tx('Bold', 'Negrito')}
+                onClick={() => queueInsertMarkdownSnippet(tx('**text**', '**texto**'))}
               >
                 <Bold size={11} />
               </button>
               <button
                 type="button"
                 className="icon-btn"
-                title="Itálico (*texto*)"
-                onClick={() => queueInsertMarkdownSnippet('*texto*')}
+                title={tx('Italic (*text*)', 'Itálico (*texto*)')}
+                aria-label={tx('Italic', 'Itálico')}
+                onClick={() => queueInsertMarkdownSnippet(tx('*text*', '*texto*'))}
               >
                 <Italic size={11} />
               </button>
               <button
                 type="button"
                 className="icon-btn"
-                title="Link Markdown"
+                title={tx('Markdown link', 'Link Markdown')}
+                aria-label={tx('Markdown link', 'Link Markdown')}
                 onClick={() => queueInsertMarkdownSnippet('[link](https://)')}
               >
                 <Link2 size={11} />
@@ -483,7 +507,8 @@ export const FolioPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
               <button
                 type="button"
                 className="icon-btn"
-                title="Inserir imagem em imagens/"
+                title={tx('Insert image into images/', 'Inserir imagem em imagens/')}
+                aria-label={tx('Insert image', 'Inserir imagem')}
                 onClick={() => void handleInsertImage()}
               >
                 <ImagePlus size={11} />
@@ -491,7 +516,7 @@ export const FolioPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
               <button
                 type="button"
                 className={`folio-tool-btn ${rawMode ? 'active' : ''}`}
-                title="Alternar editor visual / Markdown bruto (.md)"
+                title={tx('Toggle visual editor / raw Markdown (.md)', 'Alternar editor visual / Markdown bruto (.md)')}
                 onClick={() => setRawMode((v) => !v)}
               >
                 <Code2 size={11} />
@@ -525,7 +550,7 @@ export const FolioPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
                     <button
                       type="button"
                       className="folio-note-file-btn"
-                      title="Clique para renomear arquivo .md"
+                      title={tx('Click to rename .md file', 'Clique para renomear arquivo .md')}
                       onClick={() => {
                         setRenameValue(activeNote.file.replace(/\.md$/i, ''));
                         setRenaming(true);
@@ -550,13 +575,13 @@ export const FolioPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
               </>
             ) : (
               <div className="folio-empty-editor">
-                <p>Nenhuma nota aberta.</p>
+                <p>{tx('No note open.', 'Nenhuma nota aberta.')}</p>
                 <button
                   type="button"
                   className="btn-primary"
-                  onClick={() => createFolioNote('Notas de Edição')}
+                  onClick={() => createFolioNote(tx('Editing Notes', 'Notas de Edição'))}
                 >
-                  <Plus size={12} /> Criar primeira nota
+                  <Plus size={12} /> {tx('Create first note', 'Criar primeira nota')}
                 </button>
               </div>
             )}
@@ -566,11 +591,16 @@ export const FolioPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
 
       {trashToast && (
         <div className="folio-trash-toast">
-          <span>&ldquo;{trashToast.title}&rdquo; movida para .lixeira.</span>
+          <span>
+            {tx(
+              `“${trashToast.title}” moved to .lixeira.`,
+              `“${trashToast.title}” movida para .lixeira.`,
+            )}
+          </span>
           <button type="button" onClick={() => undoFolioTrash()}>
-            <Undo2 size={11} /> Desfazer
+            <Undo2 size={11} /> {tx('Undo', 'Desfazer')}
           </button>
-          <button type="button" onClick={() => dismissFolioTrashToast()}>
+          <button type="button" onClick={() => dismissFolioTrashToast()} aria-label={tx('Dismiss', 'Dispensar')}>
             ×
           </button>
         </div>

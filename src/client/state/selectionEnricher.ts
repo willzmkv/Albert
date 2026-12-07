@@ -1,5 +1,6 @@
 import {
   MogrtControlType,
+  type AlbertLanguage,
   type EnrichedPropertyNode,
   type MogrtControlDef,
   type MogrtDefinition,
@@ -8,6 +9,7 @@ import {
   type RawSelectionState,
   type TextPropertyValue,
 } from '../../shared/types';
+import { pickLocale } from '../../shared/i18n';
 import {
   decodeTextParamJson,
   dropdownToUi,
@@ -256,6 +258,7 @@ function filterTreeByAllowedNames(
 export function buildEnrichedPropertyTree(
   raw: RawSelectionState,
   resolveDef: (clip: RawSelectedClipInfo) => MogrtDefinition | null,
+  language?: AlbertLanguage,
 ): EnrichedPropertyNode[] {
   if (raw.editableClips.length === 0) return [];
 
@@ -272,7 +275,7 @@ export function buildEnrichedPropertyTree(
   return [
     {
       id: 'section-controls',
-      name: 'Template Controls',
+      name: pickLocale(language, 'Template Controls', 'Controles do Template'),
       kind: 'section',
       children: nodes,
     },

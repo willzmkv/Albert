@@ -1,4 +1,5 @@
-import type { ClipEffectKeyframeSpec, ClipEffectParamKind } from '../../shared/types';
+import type { AlbertLanguage, ClipEffectKeyframeSpec, ClipEffectParamKind } from '../../shared/types';
+import { pickLocale } from '../../shared/i18n';
 
 export const DEFAULT_CURVE_WIDTH = 220;
 export const DEFAULT_CURVE_HEIGHT = 44;
@@ -184,6 +185,7 @@ export function buildEffectCurveGeometry(opts: {
   height?: number;
   padX?: number;
   padY?: number;
+  language?: AlbertLanguage;
 }): EffectCurveGeometry {
   const width = Math.max(40, opts.width ?? DEFAULT_CURVE_WIDTH);
   const height = Math.max(24, opts.height ?? DEFAULT_CURVE_HEIGHT);
@@ -274,7 +276,7 @@ export function buildEffectCurveGeometry(opts: {
     channels: [
       buildChannel({
         id: 'value',
-        label: 'Valor',
+        label: pickLocale(opts.language, 'Value', 'Valor'),
         color: '#4c9dff',
         sorted,
         values: scalars,

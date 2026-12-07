@@ -115,7 +115,9 @@ export class PreviewGenerator {
     const metaPath = path.join(dir, 'meta.json');
     if (!fs.existsSync(metaPath)) return null;
     try {
-      const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as PreviewAssets;
+      const parsed = JSON.parse(
+        fs.readFileSync(metaPath, 'utf8').replace(/^\uFEFF/, ''),
+      ) as PreviewAssets;
       if (parsed.schemaVersion !== PREVIEW_SCHEMA_VERSION) return null;
       if (parsed.posterPath && !fs.existsSync(parsed.posterPath)) return null;
       return parsed;
@@ -861,7 +863,7 @@ export class PreviewGenerator {
         filePath,
       ]);
       if (res.code !== 0) return { durationSeconds: null, width: null, height: null };
-      const parsed = JSON.parse(res.stdout.toString('utf8')) as {
+      const parsed = JSON.parse(res.stdout.toString('utf8').replace(/^\uFEFF/, '')) as {
         format?: { duration?: string };
         streams?: Array<{ width?: number; height?: number; codec_type?: string }>;
       };

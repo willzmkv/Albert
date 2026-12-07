@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  captureSequenceFramePreviewAction,
   computeAnchorCompensation,
   computeCloseGapsMovements,
   computeFillFrameScale,
@@ -15,9 +17,12 @@ import {
   captureTraySelectionAction,
   dropBricksTrayAction,
   exportTrayPayloadToFileAction,
+  finalizeTrayAdjustmentTargetAction,
   insertTraySelectionAction,
   planTrayTrackPlacementEs3,
   resolveTransitionCutAnchorTicks,
+  resolveTrayPlacementPlanAction,
+  selectTrayAdjustmentTargetAction,
 } from '../src/jsx/traysHost';
 import * as cepBridge from '../src/client/cepBridge';
 
@@ -82,7 +87,7 @@ function withNumTracks<T>(arr: T[]): T[] & { numTracks: number } {
 }
 
 const savedGlobals: Record<string, unknown> = {};
-const GLOBAL_KEYS = ['app', 'qe', 'Time', 'ProjectItemType', 'File', 'Folder', '$'] as const;
+const GLOBAL_KEYS = ['app', 'qe', 'Time', 'ProjectItemType', 'File', 'Folder', '$', 'exo', 'Command', 'UIF'] as const;
 
 function installMockGlobals(env: Record<string, unknown>) {
   for (const key of GLOBAL_KEYS) {
@@ -2413,9 +2418,14 @@ describe('traysHost pure helpers and Premiere host actions', () => {
         },
       },
       File: function (p: string) {
+        const extraExisting =
+          p === 'D:\\Media\\NewBroll.mp4' ||
+          p === 'C:\\Cache\\adjustment-1920x1080-30-adj.prproj' ||
+          p === 'D:\\Mogrts\\Title.mogrt';
         return {
+          fsName: p,
           get exists() {
-            return tempFiles.has(p);
+            return tempFiles.has(p) || extraExisting;
           },
           encoding: '',
           open: () => true,
@@ -4089,6 +4099,7 @@ describe('traysHost pure helpers and Premiere host actions', () => {
     const existingAdjAeItem = {
       name: 'Map - Random Rotating Stripes (ae64f693)',
       type: 1,
+      isAdjustmentLayer: true,
       getMediaPath: () => 'G:\\Assets\\Map - Random Rotating Stripes.aegraphic',
       setInPoint: vi.fn(),
       setOutPoint: vi.fn(),
@@ -4301,9 +4312,13 @@ describe('traysHost pure helpers and Premiere host actions', () => {
       },
       qe: { project: { getActiveSequence: () => qeSeq } },
       File: function (p: string) {
+        const extraExisting =
+          p === 'C:\\Cache\\mogrts\\simple-shapes.mogrt' ||
+          p === 'C:\\Cache\\synthetic\\adj-map.prproj';
         return {
+          fsName: p,
           get exists() {
-            return virtualFiles.has(p);
+            return virtualFiles.has(p) || extraExisting;
           },
           encoding: '',
           open: () => true,
@@ -4431,7 +4446,7 @@ describe('traysHost pure helpers and Premiere host actions', () => {
       ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
     });
 
-    // 1. Synthetic .prproj fails, packaged .mogrt fallback succeeds -> insertedCount: 1, skippedClips: [], clear fallback warning
+    // 1. Round 7 (.mogrt-first): packaged .mogrt is tried first and succeeds cleanly when not marked non-adjustment
     const okFb = insertTraySelectionAction({
       syntheticPathsByKey: { 'adj-mgt': 'C:\\Cache\\synthetic\\map.prproj' },
       packagedMogrtPathsByKey: { 'adj-mgt': 'C:\\Cache\\mogrts\\map.mogrt' },
@@ -4462,7 +4477,7 @@ describe('traysHost pure helpers and Premiere host actions', () => {
     expect(okFb.skippedClips).toEqual([]);
     expect(importedMogrts).toEqual(['C:\\Cache\\mogrts\\map.mogrt']);
     expect(mgtScale.getValue()).toBe(100);
-    expect((okFb.warnings as string[]).some((w) => /fallback/i.test(w))).toBe(true);
+    expect(okFb.warnings).toEqual([]);
 
     // 2. Both synthetic .prproj and MOGRT fallback fail -> skippedClips contains entry ONCE (never duplicated!)
     const bothFail = insertTraySelectionAction({
@@ -4743,8 +4758,9 @@ describe('traysHost pure helpers and Premiere host actions', () => {
     const prevFileCtor = (globalThis as Record<string, unknown>).File;
     (globalThis as Record<string, unknown>).File = function (p: string) {
       return {
+        fsName: p,
         get exists() {
-          return p === dropFilePath;
+          return p === dropFilePath || p === 'C:\\Cache\\mogrts\\from-file-map.mogrt';
         },
         encoding: '',
         open: () => true,
@@ -4773,8 +4789,8 @@ describe('traysHost pure helpers and Premiere host actions', () => {
       }
     }
 
-    // 5. Verify cepBridge v26 version alignment and >32KB temp-file forwarding of packagedMogrtPathsByKey
-    expect(cepBridge.EXPECTED_HOST_VERSION).toBe('2026-12-05-v26');
+    // 5. Verify cepBridge v41 version alignment and >24KB temp-file forwarding of packagedMogrtPathsByKey
+    expect(cepBridge.EXPECTED_HOST_VERSION).toBe('2026-12-07-v41');
     const prevCep = (globalThis as Record<string, unknown>).__adobe_cep__;
     try {
       const sentScripts: string[] = [];
@@ -4813,5 +4829,4556 @@ describe('traysHost pure helpers and Premiere host actions', () => {
     } finally {
       (globalThis as Record<string, unknown>).__adobe_cep__ = prevCep;
     }
+  });
+
+  it('generates unique capture IDs, aligns NTSC 29.97fps transition-cuts with lower-track preference and signed offsets, and supports bidirectional MOGRT -> .prproj fallback', () => {
+    const TPF_2997 = 8475667200; // 254016000000 * 1001 / 30000 (29.97fps exact ticks/frame)
+    function framesToTicks(f: number): number {
+      return f * TPF_2997;
+    }
+
+    // 1. Unique capture ID when opts.id is omitted
+    const capSeq: any = {
+      sequenceID: 'seq-uniq',
+      getPlayerPosition: () => ({ ticks: String(framesToTicks(60)), seconds: framesToTicks(60) / TICKS_PER_SEC }),
+      getSettings: () => ({
+        videoFrameWidth: 1920,
+        videoFrameHeight: 1080,
+        videoFrameRate: { ticks: String(TPF_2997), seconds: TPF_2997 / TICKS_PER_SEC },
+      }),
+      getSelection: () => [
+        {
+          nodeId: 'u-clip',
+          name: 'BG.mp4',
+          mediaType: 'Video',
+          start: { ticks: String(framesToTicks(30)), seconds: framesToTicks(30) / TICKS_PER_SEC },
+          end: { ticks: String(framesToTicks(90)), seconds: framesToTicks(90) / TICKS_PER_SEC },
+          inPoint: { ticks: '0', seconds: 0 },
+          outPoint: { ticks: String(framesToTicks(60)), seconds: framesToTicks(60) / TICKS_PER_SEC },
+          projectItem: { getMediaPath: () => 'D:\\Media\\BG.mp4' },
+          components: withNumItems<any>([]),
+        },
+      ],
+      videoTracks: withNumTracks<any>([{ clips: withNumItems<any>([]) }]),
+      audioTracks: withNumTracks<any>([]),
+    };
+    capSeq.videoTracks[0].clips.push(capSeq.getSelection()[0]);
+
+    const cap1 = buildTrayCaptureFromSequence(capSeq, null, { name: 'One' });
+    const cap2 = buildTrayCaptureFromSequence(capSeq, null, { name: 'Two' });
+    expect(cap1.id).not.toBe('tray-capture');
+    expect(cap2.id).not.toBe('tray-capture');
+    expect(cap1.id).toMatch(/^tray-/);
+    expect(cap2.id).toMatch(/^tray-/);
+    expect(cap1.id).not.toBe(cap2.id);
+
+    // 2. transition-cut NTSC 29.97fps 30-frame radius + V1 priority over V2 overlay + negative signed offset
+    const cutFrame = 395; // ~00;00;13;05
+    const playheadFrame = cutFrame + 30; // 254,270,016,000 ticks (> 254,016,000,000 = 1.000s!)
+    const ntscSeq: any = {
+      sequenceID: 'seq-ntsc',
+      timebase: String(TPF_2997),
+      getSettings: () => ({
+        videoFrameWidth: 1920,
+        videoFrameHeight: 1080,
+        videoFrameRate: { ticks: String(TPF_2997), seconds: TPF_2997 / TICKS_PER_SEC },
+      }),
+      getPlayerPosition: () => ({ ticks: String(framesToTicks(playheadFrame)), seconds: framesToTicks(playheadFrame) / TICKS_PER_SEC }),
+      getSelection: () => [],
+      videoTracks: withNumTracks<any>([
+        {
+          // V1 real cut at cutFrame (395)
+          clips: withNumItems<any>([
+            { start: { ticks: '0' }, end: { ticks: String(framesToTicks(cutFrame)) } },
+            { start: { ticks: String(framesToTicks(cutFrame)) }, end: { ticks: String(framesToTicks(cutFrame + 120)) } },
+          ]),
+        },
+        {
+          // V2 overlay cut 500 ticks away (within 2000-tick tolerance -> V1 must win!)
+          clips: withNumItems<any>([
+            { start: { ticks: '0' }, end: { ticks: String(framesToTicks(cutFrame) + 500) } },
+            { start: { ticks: String(framesToTicks(cutFrame) + 500) }, end: { ticks: String(framesToTicks(cutFrame + 90)) } },
+          ]),
+        },
+      ]),
+      audioTracks: withNumTracks<any>([]),
+    };
+
+    const snapDefaultClick = resolveTransitionCutAnchorTicks(
+      ntscSeq,
+      framesToTicks(playheadFrame),
+      3 * TPF_2997,
+      15 * TPF_2997, // 0.50s totalDuration < 1.05s default radius!
+    );
+    expect(snapDefaultClick.snapped).toBe(true);
+    expect(snapDefaultClick.anchorTicks).toBe(framesToTicks(cutFrame - 3));
+    expect(snapDefaultClick.anchorTicks % TPF_2997).toBe(0);
+
+    // Signed negative transitionCutOffsetTicks (-3 frames -> shifts right to cutFrame + 3!)
+    const signedRes = resolveTransitionCutAnchorTicks(
+      ntscSeq,
+      framesToTicks(playheadFrame),
+      -3 * TPF_2997,
+      15 * TPF_2997,
+    );
+    expect(signedRes.snapped).toBe(true);
+    expect(signedRes.anchorTicks).toBe(framesToTicks(cutFrame + 3));
+
+    // 3. Bidirectional MOGRT -> .prproj fallback for non-adjustment MOGRT + scratch retry + FILE_NOT_FOUND
+    const v0 = withNumItems<any>([]);
+    const v1 = withNumItems<any>([]);
+    const existingSynthBinItems: any[] = [];
+    const synthScaleProp = makeProp(66.6667);
+    const mgtRetryScaleProp = makeProp(75);
+    const audioTracksFb = withNumTracks<any>([]);
+    const removeAudioCalls: number[] = [];
+    const fallbackImportMgtPaths: string[] = [];
+    let addTracksCallCount = 0;
+
+    const fbSeq: any = {
+      sequenceID: 'seq-fb',
+      getPlayerPosition: () => makeMockTime(5),
+      getSelection: () => [],
+      setSelection: () => {},
+      getSettings: () => ({ videoFrameWidth: 1920, videoFrameHeight: 1080 }),
+      videoTracks: withNumTracks<any>([{ clips: v0 }, { clips: v1 }]),
+      audioTracks: audioTracksFb,
+      importMGT: (mPath: string, sTicks: string, vIdx: number, _aIdx: number) => {
+        fallbackImportMgtPaths.push(mPath);
+        if (mPath.includes('fallback-to-prproj')) {
+          throw new Error('Unknown error exception');
+        }
+        const cl = {
+          nodeId: `mgt-ok-${fallbackImportMgtPaths.length}`,
+          name: 'Retry Title',
+          start: { ticks: sTicks, seconds: Number(sTicks) / TICKS_PER_SEC },
+          end: makeMockTime(Number(sTicks) / TICKS_PER_SEC + 2),
+          getMGTComponent: () => ({
+            matchName: 'AE.ADBE Capsule',
+            properties: withNumItems<any>([]),
+          }),
+          components: withNumItems<any>([
+            {
+              matchName: 'AE.ADBE Motion',
+              displayName: 'Motion',
+              properties: withNumItems<any>([
+                { displayName: 'Position', getValue: () => [960, 540] },
+                { displayName: 'Scale', getValue: () => mgtRetryScaleProp.getValue(), setValue: (v: unknown) => mgtRetryScaleProp.setValue(v) },
+              ]),
+            },
+          ]),
+        };
+        v1.push(cl);
+        return cl;
+      },
+      overwriteClip: (item: any, timeObj: any, vIdx: number) => {
+        const cl = {
+          nodeId: 'synth-ae-placed',
+          name: item.name,
+          start: { ticks: timeObj.ticks, seconds: timeObj.seconds },
+          end: makeMockTime(timeObj.seconds + 2),
+          components: withNumItems<any>([
+            {
+              matchName: 'AE.ADBE Motion',
+              displayName: 'Motion',
+              properties: withNumItems<any>([
+                { displayName: 'Position', getValue: () => [960, 540] },
+                { displayName: 'Scale', getValue: () => synthScaleProp.getValue(), setValue: (v: unknown) => synthScaleProp.setValue(v) },
+              ]),
+            },
+          ]),
+        };
+        v0.push(cl);
+        return cl;
+      },
+    };
+    const fbQeSeq: any = {
+      addTracks: (_v: number, _vi: number, a: number) => {
+        addTracksCallCount += 1;
+        // 3rd scratch call (mgt-retry) fails BEFORE importMGT runs -> safe direct fallback once!
+        if (addTracksCallCount === 3) {
+          throw new Error('QE scratch track creation failed');
+        }
+        for (let i = 0; i < a; i++) audioTracksFb.push({ clips: withNumItems<any>([]) });
+      },
+      removeAudioTrack: (idx: number) => {
+        removeAudioCalls.push(idx);
+        audioTracksFb.splice(idx, 1);
+      },
+    };
+    const importFilesLog: string[][] = [];
+    const rootFb = {
+      name: 'Root',
+      type: 2,
+      children: withNumItems<any>(existingSynthBinItems),
+    };
+
+    const existingMockFiles = new Set([
+      'C:\\Cache\\mogrts\\fallback-to-prproj.mogrt',
+      'C:\\Cache\\mogrts\\scratch-retry.mogrt',
+      'C:\\Cache\\synthetic\\ae-simple.prproj',
+    ]);
+
+    installMockGlobals({
+      app: {
+        enableQE: () => {},
+        project: {
+          rootItem: rootFb,
+          activeSequence: fbSeq,
+          importFiles: (paths: string[], _sup: boolean, bin: any) => {
+            importFilesLog.push(paths);
+            for (const p of paths) {
+              const item = {
+                name: 'Simple Shapes 1',
+                type: 1,
+                getMediaPath: () => 'G:\\Assets\\Simple Shapes 1.aegraphic',
+              };
+              bin.children.push(item);
+            }
+            return true;
+          },
+        },
+      },
+      qe: { project: { getActiveSequence: () => fbQeSeq } },
+      File: function (p: string) {
+        return {
+          fsName: p,
+          get exists() {
+            return existingMockFiles.has(p);
+          },
+        };
+      },
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    });
+
+    const fbInsertRes = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'stack-up', trackPlacement: 'relative' },
+      packagedMogrtPathsByKey: {
+        'ae-fb': 'C:\\Cache\\mogrts\\fallback-to-prproj.mogrt',
+        'mgt-retry': 'C:\\Cache\\mogrts\\scratch-retry.mogrt',
+        'mgt-missing': 'C:\\Cache\\mogrts\\does-not-exist.mogrt',
+      },
+      syntheticPathsByKey: {
+        'ae-fb': 'C:\\Cache\\synthetic\\ae-simple.prproj',
+      },
+      tray: {
+        id: 'tray-fb',
+        name: 'Fallback Tray',
+        clips: [
+          {
+            id: 'ae-fb',
+            clipName: 'Simple Shapes 1',
+            kind: 'mogrt',
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\Simple Shapes 1.aegraphic',
+            effects: [
+              {
+                displayName: 'Graphic Parameters',
+                matchName: 'AE.ADBE Capsule',
+                mediaType: 'video',
+                params: [],
+              },
+            ],
+          },
+          {
+            id: 'mgt-retry',
+            clipName: 'Retry Title',
+            kind: 'mogrt',
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 1,
+            audioTrackOffset: 0,
+            mogrtPath: 'C:\\Cache\\mogrts\\scratch-retry.mogrt',
+            effects: [],
+          },
+          {
+            id: 'mgt-missing',
+            clipName: 'Missing Mogrt',
+            kind: 'mogrt',
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 1,
+            audioTrackOffset: 0,
+            mogrtPath: 'C:\\Cache\\mogrts\\does-not-exist.mogrt',
+            effects: [],
+          },
+        ],
+      },
+    });
+
+    expect(fbInsertRes.ok).toBe(true);
+    expect(fbInsertRes.insertedCount).toBe(2);
+    // ae-fb succeeded via .prproj fallback -> NOT in skippedClips! mgt-missing failed once cleanly.
+    expect(fbInsertRes.skippedClips).toEqual(['Missing Mogrt']);
+    expect((fbInsertRes.warnings as string[]).some((w) => w.includes('empacotado nativo'))).toBe(true);
+    expect((fbInsertRes.warnings as string[]).some((w) => w.includes('n\u00e3o encontrado'))).toBe(true);
+    expect(synthScaleProp.getValue()).toBe(100);
+    expect(mgtRetryScaleProp.getValue()).toBe(100);
+    // Zero double modal retry: fallback-to-prproj.mogrt called importMGT ONCE, scratch-retry called importMGT ONCE after addTracks failure!
+    expect(fallbackImportMgtPaths).toEqual([
+      'C:\\Cache\\mogrts\\fallback-to-prproj.mogrt',
+      'C:\\Cache\\mogrts\\scratch-retry.mogrt',
+    ]);
+    // Scratch track removed once for ae-fb MOGRT + once for ae-fb .prproj overwriteClip (mgt-retry threw before adding scratch track)!
+    expect(removeAudioCalls).toHaveLength(2);
+    expect(importFilesLog).toEqual([['C:\\Cache\\synthetic\\ae-simple.prproj']]);
+
+    // 4. Flat synthetic bin collision & FILE_NOT_FOUND validation in valetToolsHost
+    const itemsBinChildren: any[] = [
+      // Pre-existing flat Black Video with FourCC '1112293707' must NOT match adj-layer 1920x1080!
+      { name: 'Black Video', type: 1, getMediaPath: () => '1112293707' },
+      // Pre-existing flat Albert Adjustment 1280x720 must NOT match 1920x1080!
+      { name: 'Albert Adjustment 1280x720', type: 1, getMediaPath: () => '1112293707' },
+    ];
+    const flatSynthImportCalls: string[][] = [];
+    const valetPlaced: any[] = [];
+    const flatSeq: any = {
+      sequenceID: 'seq-valet-synth',
+      getPlayerPosition: () => makeMockTime(0),
+      getSelection: () => [],
+      getSettings: () => ({ videoFrameWidth: 1920, videoFrameHeight: 1080 }),
+      videoTracks: withNumTracks<any>([
+        {
+          clips: withNumItems<any>([]),
+          overwriteClip: (item: any) => {
+            valetPlaced.push(item);
+            return true;
+          },
+        },
+      ]),
+      audioTracks: withNumTracks<any>([]),
+    };
+    const valetSynthFiles = new Set([
+      'C:\\Cache\\adjustment-1920x1080-30-adj.prproj',
+      'C:\\Cache\\solid-1920x1080-30-ff0000.prproj',
+      'C:\\Cache\\solid-1920x1080-30-00ff00.prproj',
+    ]);
+    installMockGlobals({
+      app: {
+        enableQE: () => {},
+        project: {
+          rootItem: {
+            name: 'Root',
+            type: 2,
+            children: withNumItems<any>([
+              {
+                name: 'Albert',
+                type: 2,
+                children: withNumItems<any>([
+                  { name: 'Itens', type: 2, children: withNumItems<any>(itemsBinChildren) },
+                ]),
+              },
+            ]),
+          },
+          activeSequence: flatSeq,
+          importFiles: (paths: string[], _sup: boolean, bin: any) => {
+            flatSynthImportCalls.push(paths);
+            for (const p of paths) {
+              if (p.includes('adjustment')) {
+                bin.children.push({
+                  name: 'Adjustment Layer',
+                  type: 1,
+                  tagPath: p,
+                  getMediaPath: () => '1112293707',
+                });
+              } else {
+                // Simulate Premiere naming BOTH solids identically 'Color Matte' + FourCC '1129270354' directly in bin!
+                bin.children.push({
+                  name: 'Color Matte',
+                  type: 1,
+                  tagPath: p,
+                  getMediaPath: () => '1129270354',
+                });
+              }
+            }
+            return true;
+          },
+        },
+      },
+      qe: { project: { getActiveSequence: () => null } },
+      File: function (p: string) {
+        return {
+          fsName: p,
+          get exists() {
+            return valetSynthFiles.has(p);
+          },
+        };
+      },
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    });
+
+    // Missing synthetic .prproj file must fail with FILE_NOT_FOUND without calling importFiles
+    const missingSynth = executeValetToolAction({
+      toolId: 'adj-layer',
+      syntheticPrprojPath: 'C:\\Cache\\missing-adj.prproj',
+      itemName: 'Adjustment Layer',
+    });
+    expect(missingSynth).toMatchObject({ ok: false, code: 'FILE_NOT_FOUND' });
+    expect(flatSynthImportCalls).toHaveLength(0);
+
+    // Import 1920x1080 Adj Layer -> does NOT collide with Black Video or 1280x720 Adj Layer
+    const adj1 = executeValetToolAction({
+      toolId: 'adj-layer',
+      syntheticPrprojPath: 'C:\\Cache\\adjustment-1920x1080-30-adj.prproj',
+      itemName: 'Adjustment Layer',
+      width: 1920,
+      height: 1080,
+    });
+    expect(adj1.ok).toBe(true);
+    // Import Red solid -> does NOT collide with Adj Layer (1112293707)
+    const solidRed = executeValetToolAction({
+      toolId: 'solid',
+      syntheticPrprojPath: 'C:\\Cache\\solid-1920x1080-30-ff0000.prproj',
+      itemName: 'Color Matte',
+      width: 1920,
+      height: 1080,
+      colorHex: '#FF0000',
+    });
+    expect(solidRed.ok).toBe(true);
+    // Import Green solid -> does NOT collide with Red solid even with identical 'Color Matte' + '1129270354'!
+    const solidGreen = executeValetToolAction({
+      toolId: 'solid',
+      syntheticPrprojPath: 'C:\\Cache\\solid-1920x1080-30-00ff00.prproj',
+      itemName: 'Color Matte',
+      width: 1920,
+      height: 1080,
+      colorHex: '#00FF00',
+    });
+    expect(solidGreen.ok).toBe(true);
+    // Re-inserting Red solid reuses Red solid from syntheticPrprojRegistry without re-importing!
+    const solidRedAgain = executeValetToolAction({
+      toolId: 'solid',
+      syntheticPrprojPath: 'C:\\Cache\\solid-1920x1080-30-ff0000.prproj',
+      itemName: 'Color Matte',
+      width: 1920,
+      height: 1080,
+      colorHex: '#FF0000',
+    });
+    expect(solidRedAgain.ok).toBe(true);
+
+    expect(flatSynthImportCalls).toEqual([
+      ['C:\\Cache\\adjustment-1920x1080-30-adj.prproj'],
+      ['C:\\Cache\\solid-1920x1080-30-ff0000.prproj'],
+      ['C:\\Cache\\solid-1920x1080-30-00ff00.prproj'],
+    ]);
+    expect(valetPlaced.map((x) => x.tagPath)).toEqual([
+      'C:\\Cache\\adjustment-1920x1080-30-adj.prproj',
+      'C:\\Cache\\solid-1920x1080-30-ff0000.prproj',
+      'C:\\Cache\\solid-1920x1080-30-00ff00.prproj',
+      'C:\\Cache\\solid-1920x1080-30-ff0000.prproj',
+    ]);
+
+    // 5. Shared ProjectItem In/Out restore, 1080p vs 4K isolation, Schwarzvideo/aeg guard, and MOGRT->prproj warning
+    let sharedIn = String(5 * TICKS_PER_SEC);
+    let sharedOut = String(9 * TICKS_PER_SEC);
+    const sharedClipItem: any = {
+      name: 'SharedClip.mp4',
+      type: 1,
+      getMediaPath: () => 'D:\\Media\\SharedClip.mp4',
+      getInPoint: () => ({ ticks: sharedIn }),
+      getOutPoint: () => ({ ticks: sharedOut }),
+      clearInPoint: () => {
+        sharedIn = '';
+      },
+      clearOutPoint: () => {
+        sharedOut = '';
+      },
+      setInPoint: (tk: string) => {
+        sharedIn = String(tk);
+      },
+      setOutPoint: (tk: string) => {
+        sharedOut = String(tk);
+      },
+    };
+    const aegRescuedLog: string[] = [];
+    const bin4kTest: any[] = [
+      { name: 'Schwarzvideo', type: 1, getMediaPath: () => '1112293707' },
+      { name: 'Albert Adjustment 1920x1080', type: 1, getMediaPath: () => '1112293707' },
+      sharedClipItem,
+    ];
+    const sharedOverwriteInOutSnapshot: Array<{ inTk: string; outTk: string }> = [];
+    const v0Shared = withNumItems<any>([]);
+    const v1Shared = withNumItems<any>([]);
+    const seqShared: any = {
+      sequenceID: 'seq-shared-io',
+      getPlayerPosition: () => makeMockTime(10),
+      getSelection: () => [],
+      setSelection: () => {},
+      getSettings: () => ({ videoFrameWidth: 3840, videoFrameHeight: 2160 }),
+      videoTracks: withNumTracks<any>([{ clips: v0Shared }, { clips: v1Shared }]),
+      audioTracks: withNumTracks<any>([]),
+      importMGT: () => {
+        throw new Error('Unknown error exception');
+      },
+      overwriteClip: (item: any, timeObj: any, vIdx: number) => {
+        if (item === sharedClipItem) {
+          sharedOverwriteInOutSnapshot.push({ inTk: sharedIn, outTk: sharedOut });
+        }
+        const targetClips = seqShared.videoTracks[vIdx]?.clips ?? v0Shared;
+        const cl = {
+          nodeId: `sh-${vIdx}-${targetClips.length}`,
+          name: item.name,
+          start: { ticks: timeObj.ticks, seconds: timeObj.seconds },
+          end: makeMockTime(timeObj.seconds + 2),
+          components: withNumItems<any>([]),
+        };
+        targetClips.push(cl);
+        return cl;
+      },
+    };
+    const test5Files = new Set([
+      'D:\\Media\\SharedClip.mp4',
+      'C:\\Cache\\adjustment-3840x2160-30-adj.prproj',
+      'C:\\Cache\\mogrts\\broken.mogrt',
+      'C:\\Cache\\synthetic\\adjustment-3840x2160-30-adj-aeg1234567890ab.prproj',
+    ]);
+    installMockGlobals({
+      app: {
+        enableQE: () => {},
+        project: {
+          rootItem: { name: 'Root', type: 2, children: withNumItems<any>(bin4kTest) },
+          activeSequence: seqShared,
+          importFiles: (paths: string[], _sup: boolean, bin: any) => {
+            for (const p of paths) {
+              aegRescuedLog.push(p);
+              bin.children.push({
+                name: p.includes('aeg1234567890ab') ? 'AE Template 4K' : 'Albert Adjustment 3840x2160',
+                type: 1,
+                getMediaPath: () => p,
+              });
+            }
+            return true;
+          },
+        },
+      },
+      qe: {
+        project: {
+          getActiveSequence: () => ({
+            addTracks: (v: number) => {
+              for (let i = 0; i < v; i++) {
+                seqShared.videoTracks.push({ clips: withNumItems<any>([]) });
+              }
+            },
+          }),
+        },
+      },
+      File: function (p: string) {
+        return {
+          fsName: p,
+          get exists() {
+            return test5Files.has(p);
+          },
+        };
+      },
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    });
+
+    const sharedRes = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'stack-up', trackPlacement: 'relative' },
+      packagedMogrtPathsByKey: { m1: 'C:\\Cache\\mogrts\\broken.mogrt' },
+      syntheticPathsByKey: { m1: 'C:\\Cache\\synthetic\\adjustment-3840x2160-30-adj-aeg1234567890ab.prproj' },
+      tray: {
+        id: 't-shared',
+        name: 'Shared & 4K',
+        clips: [
+          {
+            id: 'v1',
+            clipName: 'SharedClip.mp4',
+            kind: 'video',
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: String(1 * TICKS_PER_SEC),
+            outPointTicks: String(3 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mediaPath: 'D:\\Media\\SharedClip.mp4',
+            effects: [],
+          },
+          {
+            id: 'm1',
+            clipName: 'AE Template',
+            kind: 'mogrt',
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 1,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\AE Template.aegraphic',
+            effects: [],
+          },
+        ],
+      },
+    });
+    expect(sharedRes).toEqual({
+      ok: true,
+      mode: 'insert',
+      insertedCount: 2,
+      skippedClips: [],
+      warnings: expect.any(Array),
+    });
+    // While overwriteClip ran, trim [1s..3s] was active; afterwards original [5s..9s] was restored!
+    expect(sharedOverwriteInOutSnapshot).toEqual([
+      { inTk: String(1 * TICKS_PER_SEC), outTk: String(3 * TICKS_PER_SEC) },
+    ]);
+    expect(sharedIn).toBe(String(5 * TICKS_PER_SEC));
+    expect(sharedOut).toBe(String(9 * TICKS_PER_SEC));
+    // Schwarzvideo & 1080p items were NOT falsely reused for 4K aegraphic .prproj!
+    expect(aegRescuedLog).toEqual(['C:\\Cache\\synthetic\\adjustment-3840x2160-30-adj-aeg1234567890ab.prproj']);
+    expect((sharedRes.warnings as string[]).some((w) => w.includes('Unknown error exception'))).toBe(true);
+
+    // Executing 4K solid/adj tool MUST NOT collide with 1920x1080 Adjustment Layer
+    const valet4k = executeValetToolAction({
+      toolId: 'adj-layer',
+      syntheticPrprojPath: 'C:\\Cache\\adjustment-3840x2160-30-adj.prproj',
+      itemName: 'Adjustment Layer',
+      width: 3840,
+      height: 2160,
+    });
+    expect(valet4k.ok).toBe(true);
+    expect(aegRescuedLog).toContain('C:\\Cache\\adjustment-3840x2160-30-adj.prproj');
+  });
+
+  it('rejects dead importMGT sentinel stubs without double modal retry, blocks empty-path Black Video reuse while reusing native .aegraphic across bins, and prioritizes V1 adjacent cut over V2 isolated edge at 32 frames @ 29.97fps', () => {
+    const TPF_2997 = 8475667200;
+    const framesToTicks = (f: number) => f * TPF_2997;
+
+    // 1. Dead sentinel { nodeId: '00000000', projectItem: null } -> single importMGT attempt, .prproj fallback w/ viaPrprojFallback suffix, honest insertedCount!
+    const preExistingAtAnchor = {
+      nodeId: 'existing-clip-v1',
+      name: 'PreExisting',
+      start: { ticks: String(10 * TICKS_PER_SEC), seconds: 10 },
+      end: makeMockTime(12),
+      components: withNumItems<any>([]),
+    };
+    const v0 = withNumItems<any>([preExistingAtAnchor]);
+    const v1 = withNumItems<any>([]);
+    const audioTracks = withNumTracks<any>([]);
+    const mgtCalls: Array<{ path: string; vIdx: number; aIdx: number }> = [];
+    const mockSynthFiles = new Set([
+      'C:\\Cache\\mogrts\\dead-stub.mogrt',
+      'C:\\Cache\\synthetic\\simple-shapes-aeg.prproj',
+    ]);
+    const stubRoot = {
+      name: 'Root',
+      type: 2,
+      children: withNumItems<any>([]),
+      createBin: (name: string) => {
+        const b: any = {
+          name,
+          type: 2,
+          children: withNumItems<any>([]),
+          createBin: (sub: string) => {
+            const sb: any = { name: sub, type: 2, children: withNumItems<any>([]) };
+            b.children.push(sb);
+            return sb;
+          },
+        };
+        stubRoot.children.push(b);
+        return b;
+      },
+    };
+
+    const stubSeq: any = {
+      sequenceID: 'seq-dead-stub',
+      getPlayerPosition: () => makeMockTime(10),
+      getSelection: () => [],
+      setSelection: () => {},
+      getSettings: () => ({ videoFrameWidth: 3840, videoFrameHeight: 2160 }),
+      videoTracks: withNumTracks<any>([{ clips: v0 }, { clips: v1 }]),
+      audioTracks,
+      importMGT: (mPath: string, _ticks: string, vIdx: number, aIdx: number) => {
+        mgtCalls.push({ path: mPath, vIdx, aIdx });
+        // Premiere Pro 27 native failure sentinel: truthy object with zero nodeId & null projectItem, nothing added to track
+        return { nodeId: '00000000', projectItem: null };
+      },
+      overwriteClip: (item: any, timeObj: any, vIdx: number) => {
+        const placed = {
+          nodeId: `prproj-fb-${vIdx}-${stubSeq.videoTracks[vIdx].clips.length}`,
+          name: item.name,
+          start: { ticks: timeObj.ticks, seconds: timeObj.seconds },
+          end: makeMockTime(timeObj.seconds + 2),
+          components: withNumItems<any>([]),
+        };
+        stubSeq.videoTracks[vIdx].clips.push(placed);
+        return placed;
+      },
+    };
+
+    const stubQeSeq = {
+      addTracks: (_v: number, _vi: number, a: number) => {
+        for (let i = 0; i < a; i++) audioTracks.push({ clips: withNumItems<any>([]) });
+      },
+      removeAudioTrack: (idx: number) => {
+        audioTracks.splice(idx, 1);
+      },
+    };
+
+    installMockGlobals({
+      app: {
+        enableQE: () => {},
+        project: {
+          rootItem: stubRoot,
+          activeSequence: stubSeq,
+          importFiles: (paths: string[], _sup: boolean, bin: any) => {
+            for (const p of paths) {
+              bin.children.push({
+                name: 'Simple Shapes 1 (4004ab0a)',
+                type: 1,
+                getMediaPath: () => p,
+              });
+            }
+            return true;
+          },
+        },
+      },
+      qe: { project: { getActiveSequence: () => stubQeSeq } },
+      File: function (p: string) {
+        return {
+          fsName: p,
+          get exists() {
+            return mockSynthFiles.has(p);
+          },
+        };
+      },
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    });
+
+    const stubRes = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'overwrite', trackPlacement: 'relative' },
+      packagedMogrtPathsByKey: { ss1: 'C:\\Cache\\mogrts\\dead-stub.mogrt' },
+      syntheticPathsByKey: { ss1: 'C:\\Cache\\synthetic\\simple-shapes-aeg.prproj' },
+      tray: {
+        id: 'tray-stub',
+        name: 'Stub Test',
+        clips: [
+          {
+            id: 'ss1',
+            clipName: 'Simple Shapes 1 (4004ab0a)',
+            kind: 'mogrt',
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\Simple Shapes 1 (4004ab0a).aegraphic',
+            effects: [
+              {
+                displayName: 'Graphic Parameters',
+                matchName: 'AE.ADBE Capsule',
+                mediaType: 'video',
+                params: [],
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    // Zero retry of importMGT on dead stub! Fallback .prproj succeeds once with both full explanatory messages!
+    expect(mgtCalls).toHaveLength(1);
+    expect(stubRes.ok).toBe(true);
+    expect(stubRes.insertedCount).toBe(1);
+    expect(stubRes.skippedClips).toEqual([]);
+    expect((stubRes.warnings as string[]).some((w) => w.includes('MOGRT falhou (falha ao importar MOGRT.); inserido via fallback .prproj.'))).toBe(true);
+    expect((stubRes.warnings as string[]).some((w) => w.includes('(inserido via .prproj; par\u00e2metros Capsule de .aegraphic exigem .mogrt empacotado nativo)'))).toBe(true);
+
+    // Without .prproj fallback, dead sentinel must fail cleanly with insertedCount: 0 and skippedClips: ['Simple Shapes 1 (4004ab0a)']
+    const noFbRes = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'overwrite', trackPlacement: 'relative' },
+      packagedMogrtPathsByKey: { ssNoFb: 'C:\\Cache\\mogrts\\dead-stub.mogrt' },
+      tray: {
+        id: 'tray-stub-no-fb',
+        name: 'Stub No FB',
+        clips: [
+          {
+            id: 'ssNoFb',
+            clipName: 'Simple Shapes 1 (4004ab0a)',
+            kind: 'mogrt',
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            effects: [
+              {
+                displayName: 'Graphic Parameters',
+                matchName: 'AE.ADBE Capsule',
+                mediaType: 'video',
+                params: [],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(mgtCalls).toHaveLength(2); // Exactly +1 call, zero duplicate retries!
+    expect(noFbRes.ok).toBe(true);
+    expect(noFbRes.insertedCount).toBe(0);
+    expect(noFbRes.skippedClips).toEqual(['Simple Shapes 1 (4004ab0a)']);
+
+    // 2. Round 3:
+    //   (a) Non-adjustment .aegraphic STILL reuses global Animation Composer > Packs > Assets while rejecting empty Black Video;
+    //   (b) External non-adjustment acAssetItem (even with DOM undefined isAdjustmentLayer) is BLOCKED for isAdjustmentLayer:true;
+    //   (c) .aegraphic .prproj with placed.isAdjustmentLayer() === true succeeds without fallback;
+    //   (d) .aegraphic .prproj with placed.isAdjustmentLayer() === false is removed (remove(false,false)), replaced with adjfallback:<id> (1112293707), applies AE.ADBE Geometry2, and suppresses Graphic Parameters warning!
+    const acNonAdjItem = {
+      name: 'Simple Shapes 1 (4004ab0a)',
+      type: 1,
+      getMediaPath: () => 'G:\\Assets\\Simple Shapes 1 (4004ab0a).aegraphic',
+    };
+    const acAssetItem = {
+      name: 'Map - Random Rotating Stripes (ae64f693)',
+      type: 1,
+      // Real Premiere ClipProjectItem lacks boolean isAdjustmentLayer -> undefined!
+      getMediaPath: () => 'G:\\Assets\\Map - Random Rotating Stripes (ae64f693).aegraphic',
+    };
+    const fakeEmptyBlackVideo = {
+      name: 'Map - Random Rotating Stripes (ae64f693)',
+      type: 1,
+      isAdjustmentLayer: true,
+      getMediaPath: () => '',
+    };
+    const traysBinMock = { name: 'Trays', type: 2, children: withNumItems<any>([fakeEmptyBlackVideo]) };
+    const assetsRootMock = {
+      name: 'Root',
+      type: 2,
+      children: withNumItems<any>([
+        traysBinMock,
+        {
+          name: 'Animation Composer',
+          type: 2,
+          children: withNumItems<any>([
+            {
+              name: 'Packs',
+              type: 2,
+              children: withNumItems<any>([
+                { name: 'Assets', type: 2, children: withNumItems<any>([acNonAdjItem, acAssetItem]) },
+              ]),
+            },
+          ]),
+        },
+      ]),
+    };
+
+    const usedItemsLog: any[] = [];
+    const removedClipIds: string[] = [];
+    const removeCallsArgs: Array<[boolean, boolean]> = [];
+    const globalImportCalls: string[][] = [];
+    const vTrack0Clips = withNumItems<any>([]);
+    let nextTrackPlacedSeq = 0;
+    let currentPlayerPosSec = 5;
+    let returnFalseAdjForAegraphic = false;
+    const transformScaleHeightProps: any[] = [];
+
+    const globalReuseSeq: any = {
+      sequenceID: 'seq-global-ae',
+      getPlayerPosition: () => makeMockTime(currentPlayerPosSec),
+      getSelection: () => [],
+      setSelection: () => {},
+      getSettings: () => ({ videoFrameWidth: 3840, videoFrameHeight: 2160 }),
+      videoTracks: withNumTracks<any>([{ clips: vTrack0Clips }]),
+      audioTracks: withNumTracks<any>([]),
+      importMGT: () => {
+        throw new Error('force-prproj-fallback');
+      },
+      overwriteClip: (item: any, timeObj: any, vIdx: number) => {
+        usedItemsLog.push(item);
+        nextTrackPlacedSeq += 1;
+        const clipComps = withNumItems<any>([]);
+        const isPure1112 = item.getMediaPath && item.getMediaPath() === '1112293707';
+        const isAdjFlag = isPure1112 ? true : !returnFalseAdjForAegraphic;
+        const placedId = `ae-placed-${nextTrackPlacedSeq}`;
+        const placed: any = {
+          nodeId: placedId,
+          name: item.name,
+          projectItem: item,
+          start: { ticks: timeObj.ticks, seconds: timeObj.seconds },
+          end: makeMockTime(timeObj.seconds + 2),
+          isAdjustmentLayer: () => isAdjFlag,
+          components: clipComps,
+          remove: (ripple: boolean, align: boolean) => {
+            removedClipIds.push(placedId);
+            removeCallsArgs.push([ripple, align]);
+            const idx = globalReuseSeq.videoTracks[vIdx].clips.indexOf(placed);
+            if (idx >= 0) globalReuseSeq.videoTracks[vIdx].clips.splice(idx, 1);
+          },
+        };
+        globalReuseSeq.videoTracks[vIdx].clips.push(placed);
+        return placed;
+      },
+    };
+    const globalQeSeq: any = {
+      getVideoTrackAt: (vIdx: number) => ({
+        numItems: globalReuseSeq.videoTracks[vIdx].clips.length,
+        getItemAt: (idx: number) => {
+          const dc = globalReuseSeq.videoTracks[vIdx].clips[idx];
+          if (!dc) return null;
+          return {
+            name: dc.name,
+            start: dc.start,
+            addVideoEffect: (fx: { name: string; matchName: string }) => {
+              const scaleHProp = Object.assign(makeProp(100), { displayName: 'Scale Height' });
+              transformScaleHeightProps.push(scaleHProp);
+              dc.components.push({
+                displayName: fx.name,
+                matchName: fx.matchName,
+                properties: withNumItems([scaleHProp]),
+              });
+            },
+          };
+        },
+      }),
+    };
+
+    const nonAdjAePrprojPath = 'C:\\Cache\\synthetic\\aegraphic-3840x2160-simple-shapes.prproj';
+    const globalPrprojPath = 'C:\\Cache\\synthetic\\map-3840x2160-adj-aegabcdef12.prproj';
+    const globalPureAdjPrprojPath = 'C:\\Cache\\synthetic\\adjustment-3840x2160-29_97-000000.prproj';
+    const rejectedAePrprojPath = 'C:\\Cache\\synthetic\\map-3840x2160-adj-aegdead1111.prproj';
+    const globalMockFiles = new Set([
+      nonAdjAePrprojPath,
+      globalPrprojPath,
+      globalPureAdjPrprojPath,
+      rejectedAePrprojPath,
+    ]);
+
+    installMockGlobals({
+      app: {
+        enableQE: () => {},
+        project: {
+          rootItem: assetsRootMock,
+          activeSequence: globalReuseSeq,
+          importFiles: (paths: string[], _sup: boolean, bin: any) => {
+            globalImportCalls.push(paths);
+            for (const p of paths) {
+              const isPure = p === globalPureAdjPrprojPath;
+              bin.children.push({
+                name: isPure ? 'Albert Adjustment 3840x2160' : 'Imported AE Synthetic',
+                type: 1,
+                getMediaPath: () =>
+                  isPure
+                    ? '1112293707'
+                    : p === globalPrprojPath
+                      ? 'G:\\Assets\\Map - Random Rotating Stripes (ae64f693).aegraphic'
+                      : p === rejectedAePrprojPath
+                        ? 'G:\\Assets\\Map 2 - Dead Adj (dead1111).aegraphic'
+                        : p,
+              });
+            }
+            return true;
+          },
+        },
+      },
+      qe: {
+        project: {
+          getActiveSequence: () => globalQeSeq,
+          getVideoEffectByName: (name: string) =>
+            name === 'AE.ADBE Geometry2' || name === 'Transform'
+              ? { name: 'Transform', matchName: 'AE.ADBE Geometry2' }
+              : null,
+        },
+      },
+      File: function (p: string) {
+        return {
+          fsName: p,
+          get exists() {
+            return globalMockFiles.has(p);
+          },
+        };
+      },
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    });
+
+    // (a) Non-adjustment .aegraphic STILL reuses global acNonAdjItem without calling importFiles
+    const nonAdjReuseRes = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'overwrite', trackPlacement: 'relative' },
+      packagedMogrtPathsByKey: { ssNonAdj: 'C:\\Cache\\mogrts\\missing-or-fail.mogrt' },
+      syntheticPathsByKey: { ssNonAdj: nonAdjAePrprojPath },
+      tray: {
+        id: 'tray-non-adj-global',
+        name: 'NonAdj Global',
+        clips: [
+          {
+            id: 'ssNonAdj',
+            clipName: 'Simple Shapes 1 (4004ab0a)',
+            kind: 'mogrt',
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\Simple Shapes 1 (4004ab0a).aegraphic',
+            effects: [],
+          },
+        ],
+      },
+    });
+    expect(nonAdjReuseRes.ok).toBe(true);
+    expect(nonAdjReuseRes.insertedCount).toBe(1);
+    expect(usedItemsLog[0]).toBe(acNonAdjItem);
+    expect(globalImportCalls).toHaveLength(0);
+
+    // (b) + (c) External non-adjustment acAssetItem MUST BE BLOCKED for isAdjustmentLayer:true -> imports globalPrprojPath;
+    //     when placed.isAdjustmentLayer() returns true, accepted cleanly WITHOUT touching adjfallback:<id>!
+    currentPlayerPosSec = 10;
+    const reuseRes = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'overwrite', trackPlacement: 'relative' },
+      syntheticPathsByKey: {
+        map1: globalPrprojPath,
+        'adjfallback:map1': globalPureAdjPrprojPath,
+      },
+      tray: {
+        id: 'tray-global-ae',
+        name: 'Map Global',
+        clips: [
+          {
+            id: 'map1',
+            clipName: 'Map - Random Rotating Stripes (ae64f693)',
+            kind: 'mogrt',
+            isAudio: false,
+            isAdjustmentLayer: true,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\Map - Random Rotating Stripes (ae64f693).aegraphic',
+            syntheticSpec: { kind: 'adjustment', width: 3840, height: 2160 },
+            effects: [],
+          },
+        ],
+      },
+    });
+    expect(reuseRes.ok).toBe(true);
+    expect(reuseRes.insertedCount).toBe(1);
+    expect(usedItemsLog[1]).not.toBe(acAssetItem);
+    expect(usedItemsLog[1]).not.toBe(fakeEmptyBlackVideo);
+    expect(globalImportCalls).toEqual([[globalPrprojPath]]);
+    expect(removedClipIds).toEqual([]);
+
+    // (d) When Premiere ignores IsAdjustmentLayer on .aegraphic MasterClip and placed.isAdjustmentLayer() returns false:
+    //     removes opaque clip via remove(false, false), falls back to adjfallback:map2 (1112293707), applies AE.ADBE Geometry2, suppresses Graphic Parameters warning!
+    currentPlayerPosSec = 15;
+    returnFalseAdjForAegraphic = true;
+    const prevClipCountBeforeD = vTrack0Clips.length;
+    const pureAdjFbRes = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'overwrite', trackPlacement: 'relative' },
+      syntheticPathsByKey: {
+        map2: rejectedAePrprojPath,
+        'adjfallback:map2': globalPureAdjPrprojPath,
+      },
+      tray: {
+        id: 'tray-adj-fallback',
+        name: 'Map Pure Adj Fallback',
+        clips: [
+          {
+            id: 'map2',
+            clipName: 'Map 2 - Dead Adj (dead1111)',
+            kind: 'mogrt',
+            isAudio: false,
+            isAdjustmentLayer: true,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\Map 2 - Dead Adj (dead1111).aegraphic',
+            syntheticSpec: { kind: 'adjustment', width: 3840, height: 2160 },
+            effects: [
+              {
+                effectName: 'Graphic Parameters',
+                matchName: 'AE.ADBE Capsule',
+                isAudio: false,
+                properties: [],
+              },
+              {
+                effectName: 'Transform',
+                matchName: 'AE.ADBE Geometry2',
+                isAudio: false,
+                properties: [
+                  {
+                    paramIndex: 0,
+                    displayName: 'Scale Height',
+                    kind: 'number',
+                    value: 130,
+                    isTimeVarying: false,
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(pureAdjFbRes.ok).toBe(true);
+    expect(pureAdjFbRes.insertedCount).toBe(1);
+    expect(pureAdjFbRes.skippedClips).toEqual([]);
+    expect(removeCallsArgs).toEqual([[false, false]]);
+    expect(removedClipIds).toHaveLength(1);
+    // Opaque .aegraphic clip was removed and replaced by pure 1112293707 Adjustment Layer on track
+    expect(vTrack0Clips).toHaveLength(prevClipCountBeforeD + 1);
+    const finalPlacedAdj = vTrack0Clips[vTrack0Clips.length - 1];
+    expect(finalPlacedAdj.projectItem.getMediaPath()).toBe('1112293707');
+    expect(finalPlacedAdj.isAdjustmentLayer()).toBe(true);
+    expect(transformScaleHeightProps[0].getValue()).toBe(130);
+    // Honest warning explaining fallback 1112293707 omits AE.ADBE Capsule and includes cmdDiag
+    expect(
+      (pureAdjFbRes.warnings as string[]).some(
+        (w) =>
+          /Graphic Parameters/i.test(w) &&
+          /1112293707/.test(w) &&
+          /AE\.ADBE\s*Capsule/i.test(w) &&
+          /exo=undef/.test(w),
+      ),
+    ).toBe(true);
+    expect(globalImportCalls).toEqual([
+      [globalPrprojPath],
+      [rejectedAePrprojPath],
+      [globalPureAdjPrprojPath],
+    ]);
+
+    // Repeat insert in the same project skips re-importing rejectedAePrprojPath directly to cached pure Adjustment Layer!
+    currentPlayerPosSec = 20;
+    const repeatFbRes = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'overwrite', trackPlacement: 'relative' },
+      syntheticPathsByKey: {
+        map2: rejectedAePrprojPath,
+        'adjfallback:map2': globalPureAdjPrprojPath,
+      },
+      tray: {
+        id: 'tray-adj-fallback-repeat',
+        name: 'Map Pure Adj Fallback Repeat',
+        clips: [
+          {
+            id: 'map2',
+            clipName: 'Map 2 - Dead Adj (dead1111)',
+            kind: 'mogrt',
+            isAudio: false,
+            isAdjustmentLayer: true,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\Map 2 - Dead Adj (dead1111).aegraphic',
+            syntheticSpec: { kind: 'adjustment', width: 3840, height: 2160 },
+            effects: [],
+          },
+        ],
+      },
+    });
+    expect(repeatFbRes.ok).toBe(true);
+    expect(repeatFbRes.insertedCount).toBe(1);
+    expect(globalImportCalls).toHaveLength(3);
+    expect(removedClipIds).toHaveLength(1);
+    returnFalseAdjForAegraphic = false;
+
+    // When NO native .aegraphic exists in project, fake empty-path Black Video MUST still be rejected -> forces importFiles!
+    currentPlayerPosSec = 25;
+    const missingNativeAePrproj = 'C:\\Cache\\synthetic\\other-3840x2160-adj-aeg00001111.prproj';
+    globalMockFiles.add(missingNativeAePrproj);
+    const noMatchRes = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'overwrite', trackPlacement: 'relative' },
+      syntheticPathsByKey: { other1: missingNativeAePrproj },
+      tray: {
+        id: 'tray-reject-empty-mp',
+        name: 'Reject Empty',
+        clips: [
+          {
+            id: 'other1',
+            clipName: 'Map - Random Rotating Stripes (ae64f693)', // Collides by nameHint with fakeEmptyBlackVideo!
+            kind: 'mogrt',
+            isAudio: false,
+            isAdjustmentLayer: true,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\Brand New Unloaded.aegraphic',
+            syntheticSpec: { kind: 'adjustment', width: 3840, height: 2160 },
+            effects: [],
+          },
+        ],
+      },
+    });
+    expect(noMatchRes.ok).toBe(true);
+    expect(globalImportCalls[globalImportCalls.length - 1]).toEqual([missingNativeAePrproj]);
+    expect(usedItemsLog[usedItemsLog.length - 1]).not.toBe(fakeEmptyBlackVideo);
+
+    // 3. V1 real adjacent cut (frame 393) 32 frames (1.0677s) before CTI (frame 425) MUST win over isolated V2 clip end edge (frame 404, 0.70s from CTI)!
+    const realCutSeq: any = {
+      sequenceID: 'seq-cut-32f',
+      timebase: String(TPF_2997),
+      getSettings: () => ({
+        videoFrameWidth: 3840,
+        videoFrameHeight: 2160,
+        videoFrameRate: { ticks: String(TPF_2997), seconds: TPF_2997 / TICKS_PER_SEC },
+      }),
+      getPlayerPosition: () => ({ ticks: String(framesToTicks(425)), seconds: framesToTicks(425) / TICKS_PER_SEC }),
+      getSelection: () => [],
+      setSelection: () => {},
+      videoTracks: withNumTracks<any>([
+        {
+          clips: withNumItems<any>([
+            { nodeId: 'v1-a', start: { ticks: '0' }, end: { ticks: String(framesToTicks(393)) } },
+            { nodeId: 'v1-b', start: { ticks: String(framesToTicks(393)) }, end: { ticks: String(framesToTicks(500)) } },
+          ]),
+        },
+        {
+          // Isolated overlay clip whose end (404f) is closer to CTI (425f = 21f = 0.70s) than V1 cut (393f = 32f = 1.0677s)
+          clips: withNumItems<any>([
+            { nodeId: 'v2-iso', start: { ticks: String(framesToTicks(389)) }, end: { ticks: String(framesToTicks(404)) } },
+          ]),
+        },
+      ]),
+      audioTracks: withNumTracks<any>([]),
+    };
+
+    const snap32f = resolveTransitionCutAnchorTicks(
+      realCutSeq,
+      framesToTicks(425),
+      4 * TPF_2997,
+      15 * TPF_2997,
+    );
+    expect(snap32f.snapped).toBe(true);
+    expect(snap32f.anchorTicks).toBe(framesToTicks(389));
+  });
+
+  it('retries immediately with adjfallback (1112293707) when importFiles returns false on aegraphic-adj1.prproj, omits opaque MOGRT, and caches import failure across repeats', () => {
+    const legacyTrayAdjItem = {
+      name: 'Legacy Map (ae64f693)',
+      type: 1,
+      getMediaPath: () => '1112293707',
+    };
+    const traysBin = { name: 'Trays', type: 2, children: withNumItems<any>([legacyTrayAdjItem]) };
+    const assetsRoot = { name: 'Root', type: 2, children: withNumItems<any>([traysBin]) };
+
+    const brokenAePrproj = 'C:\\Cache\\synthetic\\aegraphic-3840x2160-29.97-n11223344-aegdeadc0de12-adj1.prproj';
+    const pureAdjFallbackPrproj = 'C:\\Cache\\synthetic\\adjustment-3840x2160-29.97-r4pure01.prproj';
+    const packagedMapMogrt = 'C:\\Cache\\mogrts\\map-r4-opaque.mogrt';
+    const promoAdj1Mp4 = 'G:\\Media\\promo-adj1.mp4';
+    const mockExistingFiles = new Set([
+      brokenAePrproj,
+      pureAdjFallbackPrproj,
+      packagedMapMogrt,
+      promoAdj1Mp4,
+    ]);
+
+    const importFilesLog: string[][] = [];
+    const importMgtCalls: string[] = [];
+    const overwriteThrowPrproj = 'C:\\Cache\\synthetic\\aegraphic-3840x2160-29.97-n55667788-aegdeadb00b34-adj1.prproj';
+    mockExistingFiles.add(overwriteThrowPrproj);
+    const brokenPureAdj = 'C:\\Cache\\synthetic\\adjustment-3840x2160-29.97-r4brokenpure.prproj';
+    const legacyPureAdjPrproj = 'C:\\Cache\\synthetic\\adjustment-3840x2160-29.97-r4legacy.prproj';
+    mockExistingFiles.add(brokenPureAdj);
+    mockExistingFiles.add(legacyPureAdjPrproj);
+
+    let curPlayheadSec = 10;
+    const vClips = withNumItems<any>([]);
+    let nextNodeSeq = 0;
+    const geomScaleHeightProps: any[] = [];
+
+    const seqMock: any = {
+      sequenceID: 'seq-r4-importfiles-false',
+      getPlayerPosition: () => makeMockTime(curPlayheadSec),
+      getSelection: () => [],
+      setSelection: () => {},
+      getSettings: () => ({ videoFrameWidth: 3840, videoFrameHeight: 2160 }),
+      videoTracks: withNumTracks<any>([{ clips: vClips }]),
+      audioTracks: withNumTracks<any>([]),
+      importMGT: (mgtPath: string) => {
+        importMgtCalls.push(mgtPath);
+        throw new Error('opaque-mogrt-should-not-run');
+      },
+      overwriteClip: (item: any, timeObj: any, vIdx: number) => {
+        if (item.name === 'Throw On Overwrite AE') {
+          throw new Error('overwrite-aegraphic-failed');
+        }
+        nextNodeSeq += 1;
+        const comps = withNumItems<any>([]);
+        const placed: any = {
+          nodeId: `r4-clip-${nextNodeSeq}`,
+          name: item.name,
+          projectItem: item,
+          start: { ticks: timeObj.ticks, seconds: timeObj.seconds },
+          end: makeMockTime(timeObj.seconds + 2),
+          isAdjustmentLayer: () => item.getMediaPath && item.getMediaPath() === '1112293707',
+          components: comps,
+          remove: vi.fn(),
+        };
+        seqMock.videoTracks[vIdx].clips.push(placed);
+        return placed;
+      },
+    };
+    const qeSeqMock: any = {
+      getVideoTrackAt: (vIdx: number) => ({
+        numItems: seqMock.videoTracks[vIdx].clips.length,
+        getItemAt: (idx: number) => {
+          const dc = seqMock.videoTracks[vIdx].clips[idx];
+          if (!dc) return null;
+          return {
+            name: dc.name,
+            start: dc.start,
+            addVideoEffect: (fx: { name: string; matchName: string }) => {
+              const prop = Object.assign(makeProp(100), { displayName: 'Scale Height' });
+              geomScaleHeightProps.push(prop);
+              dc.components.push({
+                displayName: fx.name,
+                matchName: fx.matchName,
+                properties: withNumItems([prop]),
+              });
+            },
+          };
+        },
+      }),
+    };
+
+    installMockGlobals({
+      app: {
+        enableQE: () => {},
+        project: {
+          rootItem: assetsRoot,
+          activeSequence: seqMock,
+          importFiles: (paths: string[], _sup: boolean, bin: any) => {
+            importFilesLog.push([...paths]);
+            for (const p of paths) {
+              if (p === brokenAePrproj || p === brokenPureAdj) {
+                return false;
+              }
+              if (p === overwriteThrowPrproj) {
+                bin.children.push({
+                  name: 'Throw On Overwrite AE',
+                  type: 1,
+                  getMediaPath: () => 'G:\\Assets\\ThrowAE.aegraphic',
+                });
+              } else if (p === pureAdjFallbackPrproj) {
+                bin.children.push({
+                  name: 'Map - Random Rotating Stripes (ae64f693)',
+                  type: 1,
+                  getMediaPath: () => '1112293707',
+                });
+              } else {
+                bin.children.push({
+                  name: 'Promo Adj1',
+                  type: 1,
+                  getMediaPath: () => p,
+                });
+              }
+            }
+            return true;
+          },
+        },
+      },
+      qe: {
+        project: {
+          getActiveSequence: () => qeSeqMock,
+          getVideoEffectByName: (name: string) =>
+            name === 'AE.ADBE Geometry2' || name === 'Transform'
+              ? { name: 'Transform', matchName: 'AE.ADBE Geometry2' }
+              : null,
+        },
+      },
+      File: function (p: string) {
+        return {
+          fsName: p,
+          get exists() {
+            return mockExistingFiles.has(p);
+          },
+        };
+      },
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    });
+
+    // 1. importFiles returns false for brokenAePrproj -> immediately falls back to adjfallback:map-r4 (1112293707),
+    //    never calls importMGT, sets isAdjustmentLayer() === true, applies Transform (130), zero synthetic/Capsule warnings!
+    const r4First = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'overwrite', trackPlacement: 'relative' },
+      syntheticPathsByKey: {
+        'map-r4': brokenAePrproj,
+        'adjfallback:map-r4': pureAdjFallbackPrproj,
+      },
+      packagedMogrtPathsByKey: {
+        'map-r4': packagedMapMogrt,
+      },
+      tray: {
+        id: 'tray-r4-import-false',
+        name: 'Map R4',
+        clips: [
+          {
+            id: 'map-r4',
+            clipName: 'Map - Random Rotating Stripes (ae64f693)',
+            kind: 'mogrt',
+            isAudio: false,
+            isAdjustmentLayer: true,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\Map - Random Rotating Stripes (ae64f693) #9f22ad25_3840x2160.aegraphic',
+            syntheticSpec: { kind: 'adjustment', width: 3840, height: 2160 },
+            effects: [
+              {
+                effectName: 'Graphic Parameters',
+                matchName: 'AE.ADBE Capsule',
+                isAudio: false,
+                properties: [],
+              },
+              {
+                effectName: 'Transform',
+                matchName: 'AE.ADBE Geometry2',
+                isAudio: false,
+                properties: [
+                  { paramIndex: 0, displayName: 'Scale Height', kind: 'number', value: 130, isTimeVarying: false },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    expect(r4First.ok).toBe(true);
+    expect(r4First.insertedCount).toBe(1);
+    expect(r4First.skippedClips).toEqual([]);
+    expect(importMgtCalls).toEqual([packagedMapMogrt]);
+    expect(importFilesLog).toEqual([[brokenAePrproj], [pureAdjFallbackPrproj]]);
+    expect(vClips[0].projectItem.getMediaPath()).toBe('1112293707');
+    expect(vClips[0].isAdjustmentLayer()).toBe(true);
+    expect(geomScaleHeightProps[0].getValue()).toBe(130);
+    expect(
+      (r4First.warnings as string[]).some((w) =>
+        /inser\u00e7\u00e3o via \.prproj sint\u00e9tico falhou/i.test(w),
+      ),
+    ).toBe(false);
+    expect(
+      (r4First.warnings as string[]).some(
+        (w) => /Graphic Parameters/i.test(w) && /1112293707/.test(w) && /AE\.ADBE\s*Capsule/i.test(w),
+      ),
+    ).toBe(true);
+
+    // 2. Second consecutive insert skips brokenAePrproj completely via hasConfirmedNonAdjustmentSynthPath -> 0 extra importFiles calls!
+    curPlayheadSec = 15;
+    const r4Repeat = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'overwrite', trackPlacement: 'relative' },
+      syntheticPathsByKey: {
+        'map-r4': brokenAePrproj,
+        'adjfallback:map-r4': pureAdjFallbackPrproj,
+      },
+      packagedMogrtPathsByKey: {
+        'map-r4': packagedMapMogrt,
+      },
+      tray: {
+        id: 'tray-r4-import-false-repeat',
+        name: 'Map R4 Repeat',
+        clips: [
+          {
+            id: 'map-r4',
+            clipName: 'Map - Random Rotating Stripes (ae64f693)',
+            kind: 'mogrt',
+            isAudio: false,
+            isAdjustmentLayer: true,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\Map - Random Rotating Stripes (ae64f693) #9f22ad25_3840x2160.aegraphic',
+            syntheticSpec: { kind: 'adjustment', width: 3840, height: 2160 },
+            effects: [],
+          },
+        ],
+      },
+    });
+    expect(r4Repeat.ok).toBe(true);
+    expect(r4Repeat.insertedCount).toBe(1);
+    expect(r4Repeat.skippedClips).toEqual([]);
+    expect(importFilesLog).toHaveLength(2);
+    expect(importMgtCalls).toHaveLength(2);
+    expect(vClips[1].projectItem.getMediaPath()).toBe('1112293707');
+    expect(vClips[1].isAdjustmentLayer()).toBe(true);
+
+    // 3. When overwriteClip throws on .aegraphic .prproj (case b), retries immediately on adjfallback (reusing cached 1112293707)
+    curPlayheadSec = 20;
+    const r4OverwriteThrow = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'overwrite', trackPlacement: 'relative' },
+      syntheticPathsByKey: {
+        'map-r4b': overwriteThrowPrproj,
+        'adjfallback:map-r4b': pureAdjFallbackPrproj,
+      },
+      packagedMogrtPathsByKey: {
+        'map-r4b': packagedMapMogrt,
+      },
+      tray: {
+        id: 'tray-r4-overwrite-throw',
+        name: 'Map R4 Overwrite Throw',
+        clips: [
+          {
+            id: 'map-r4b',
+            clipName: 'Map - Random Rotating Stripes (ae64f693)',
+            kind: 'mogrt',
+            isAudio: false,
+            isAdjustmentLayer: true,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\ThrowAE.aegraphic',
+            syntheticSpec: { kind: 'adjustment', width: 3840, height: 2160 },
+            effects: [],
+          },
+        ],
+      },
+    });
+    expect(r4OverwriteThrow.ok).toBe(true);
+    expect(r4OverwriteThrow.insertedCount).toBe(1);
+    expect(importMgtCalls).toHaveLength(3);
+    expect(vClips[2].projectItem.getMediaPath()).toBe('1112293707');
+    expect(vClips[2].isAdjustmentLayer()).toBe(true);
+
+    // 4. When BOTH .aegraphic and adjfallback fail, opaque MOGRT is NOT inserted (keeps video clean) and clip is reported in skippedClips
+    curPlayheadSec = 25;
+    const r4BothAdjFail = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'overwrite', trackPlacement: 'relative' },
+      syntheticPathsByKey: {
+        'map-r4c': brokenAePrproj,
+        'adjfallback:map-r4c': brokenPureAdj,
+      },
+      packagedMogrtPathsByKey: {
+        'map-r4c': packagedMapMogrt,
+      },
+      tray: {
+        id: 'tray-r4-both-adj-fail',
+        name: 'Map R4 Both Pure Fail',
+        clips: [
+          {
+            id: 'map-r4c',
+            clipName: 'Map - Pure Fail (ae64f693)',
+            kind: 'mogrt',
+            isAudio: false,
+            isAdjustmentLayer: true,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\Map - Random Rotating Stripes (ae64f693) #9f22ad25_3840x2160.aegraphic',
+            syntheticSpec: { kind: 'adjustment', width: 3840, height: 2160 },
+            effects: [],
+          },
+        ],
+      },
+    });
+    expect(r4BothAdjFail.ok).toBe(true);
+    expect(r4BothAdjFail.insertedCount).toBe(0);
+    expect(r4BothAdjFail.skippedClips).toEqual(['Map - Pure Fail (ae64f693)']);
+    expect(importMgtCalls).toHaveLength(4);
+    expect(vClips).toHaveLength(3);
+
+    // 5. Non-.prproj media filenames containing "-adj1" do NOT falsely trigger Adjustment heuristic
+    curPlayheadSec = 30;
+    const mp4Res = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'overwrite', trackPlacement: 'relative' },
+      tray: {
+        id: 'tray-mp4-adj1',
+        name: 'Normal MP4',
+        clips: [
+          {
+            id: 'mp4-1',
+            clipName: 'promo-adj1.mp4',
+            kind: 'video',
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mediaPath: promoAdj1Mp4,
+            effects: [],
+          },
+        ],
+      },
+    });
+    expect(mp4Res.ok).toBe(true);
+    expect(mp4Res.insertedCount).toBe(1);
+    expect(vClips[vClips.length - 1].projectItem.getMediaPath()).toBe(promoAdj1Mp4);
+
+    // 6. Existing legacy 1112293707 item in Trays bin (like f968080d) is reused cleanly via adjfallback without importing pureAdjFallbackPrproj
+    curPlayheadSec = 35;
+    const prevImpLen = importFilesLog.length;
+    const legacyReuseRes = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'overwrite', trackPlacement: 'relative' },
+      syntheticPathsByKey: {
+        'map-legacy': brokenAePrproj,
+        'adjfallback:map-legacy': legacyPureAdjPrproj,
+      },
+      packagedMogrtPathsByKey: {
+        'map-legacy': packagedMapMogrt,
+      },
+      tray: {
+        id: 'tray-r4-legacy-reuse',
+        name: 'Legacy Map Reuse',
+        clips: [
+          {
+            id: 'map-legacy',
+            clipName: 'Legacy Map (ae64f693)',
+            kind: 'mogrt',
+            isAudio: false,
+            isAdjustmentLayer: true,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\Legacy Map (ae64f693).aegraphic',
+            syntheticSpec: { kind: 'adjustment', width: 3840, height: 2160 },
+            effects: [],
+          },
+        ],
+      },
+    });
+    expect(legacyReuseRes.ok).toBe(true);
+    expect(legacyReuseRes.insertedCount).toBe(1);
+    expect(importFilesLog).toHaveLength(prevImpLen);
+    expect(vClips[vClips.length - 1].projectItem).toBe(legacyTrayAdjItem);
+    expect(vClips[vClips.length - 1].isAdjustmentLayer()).toBe(true);
+  });
+
+  it('uses trackObj.overwriteClip with In=0/Out=duration without scratch audio for adjfallback, reuses f968080d despite Black Video XMP, and handles returnedClip===false + failReasonOut', () => {
+    const blackLiteralItem = {
+      name: 'Black Video',
+      type: 1,
+      getMediaPath: () => '1112293707',
+      getProjectMetadata: () => '<x:xmpmeta><Column.Intrinsic.MediaType>Black Video</Column.Intrinsic.MediaType></x:xmpmeta>',
+    };
+    const f968InOutLog: Array<{ fn: string; tk: string }> = [];
+    const f968080dItem = {
+      nodeId: 'f968080d-11cb-4217-adf7-f2ddd71f6469',
+      name: 'Map - Random Rotating Stripes (ae64f693)',
+      type: 1,
+      getMediaPath: () => '1112293707',
+      // Dynamic Premiere XMP exposes "Black Video" without "Adjustment Layer"!
+      getProjectMetadata: () =>
+        '<x:xmpmeta><Column.Intrinsic.VideoInfo>3840 x 2160 (1,0)</Column.Intrinsic.VideoInfo><Column.Intrinsic.MediaType>Black Video</Column.Intrinsic.MediaType></x:xmpmeta>',
+      setInPoint: (tk: string) => f968InOutLog.push({ fn: 'in', tk: String(tk) }),
+      setOutPoint: (tk: string) => f968InOutLog.push({ fn: 'out', tk: String(tk) }),
+      clearInPoint: () => f968InOutLog.push({ fn: 'clearIn', tk: '' }),
+      clearOutPoint: () => f968InOutLog.push({ fn: 'clearOut', tk: '' }),
+    };
+    const traysBinR5 = {
+      name: 'Trays',
+      type: 2,
+      children: withNumItems<any>([blackLiteralItem, f968080dItem]),
+    };
+    const rootR5 = {
+      name: 'Root',
+      type: 2,
+      children: withNumItems<any>([traysBinR5]),
+    };
+
+    const brokenAePrproj = 'C:\\Cache\\synthetic\\aegraphic-3840x2160-29.97-n681d5467-aeg112233445566-adj1.prproj';
+    const simpleAePrproj = 'C:\\Cache\\synthetic\\aegraphic-3840x2160-29.97-n99887766-aegdeadbeef0001-adj0.prproj';
+    const pureAdjPrproj = 'C:\\Cache\\synthetic\\adjustment-3840x2160-29.97-adj-n681d5467.prproj';
+    const freshPureAdjPrproj = 'C:\\Cache\\synthetic\\adjustment-3840x2160-29.97-adj-n00998877.prproj';
+    const failPureAdjPrproj = 'C:\\Cache\\synthetic\\adjustment-3840x2160-29.97-adj-n44332211.prproj';
+    const failAePrproj = 'C:\\Cache\\synthetic\\aegraphic-3840x2160-29.97-n44332211-aegbadc0de9999-adj1.prproj';
+    const packagedFailMogrt = 'C:\\Cache\\mogrts\\map-r5-fail.mogrt';
+    const r5Files = new Set([
+      brokenAePrproj,
+      simpleAePrproj,
+      pureAdjPrproj,
+      freshPureAdjPrproj,
+      failPureAdjPrproj,
+      failAePrproj,
+      packagedFailMogrt,
+    ]);
+
+    const addTracksLog: Array<{ v: number; a: number }> = [];
+    const removeAudioLog: number[] = [];
+    const directTrackOverwrites: Array<{ track: number; item: any; startTicks: string; inDuring: string; outDuring: string }> = [];
+    const seqOverwrites: Array<{ trackV: number; trackA: number; itemName: string }> = [];
+    const importFilesR5Log: string[][] = [];
+    let forceTrackOverwriteReturnFalseWithPlacement = false;
+    let forceTrackOverwriteThrowMsg = '';
+    let scratchThrowOnSimple = false;
+    let curPosSec = 11;
+
+    const freshInOutDuringOverwrite: Array<{ inTk: string; outTk: string }> = [];
+    let freshInState = '';
+    let freshOutState = '';
+    const freshAdjItem = {
+      name: 'Fresh Adj Map (ae64f693)',
+      type: 1,
+      getMediaPath: () => '1112293707',
+      setInPoint: (tk: string) => { freshInState = String(tk); },
+      setOutPoint: (tk: string) => { freshOutState = String(tk); },
+      clearInPoint: () => { freshInState = ''; },
+      clearOutPoint: () => { freshOutState = ''; },
+    };
+
+    const failAdjItem = {
+      name: 'Throw Adj Map (ae64f693)',
+      type: 1,
+      getMediaPath: () => '1112293707',
+    };
+
+    const simpleAeItem = {
+      name: 'Simple Shapes 1 (4004ab0a)',
+      type: 1,
+      getMediaPath: () => 'G:\\Assets\\Simple Shapes 1 (4004ab0a).aegraphic',
+    };
+
+    const makeR5Track = (idx: number, initialClips: any[] = []) => {
+      const clips = withNumItems<any>(initialClips);
+      return {
+        clips,
+        overwriteClip: (item: any, startTicksStr: string) => {
+          if (forceTrackOverwriteThrowMsg && item === failAdjItem) {
+            throw new Error(forceTrackOverwriteThrowMsg);
+          }
+          let snapIn = '';
+          let snapOut = '';
+          if (item === f968080dItem) {
+            const lastIn = [...f968InOutLog].reverse().find((x) => x.fn === 'in');
+            const lastOut = [...f968InOutLog].reverse().find((x) => x.fn === 'out');
+            snapIn = lastIn ? lastIn.tk : '';
+            snapOut = lastOut ? lastOut.tk : '';
+          } else if (item === freshAdjItem) {
+            freshInOutDuringOverwrite.push({ inTk: freshInState, outTk: freshOutState });
+            snapIn = freshInState;
+            snapOut = freshOutState;
+          }
+          directTrackOverwrites.push({
+            track: idx,
+            item,
+            startTicks: startTicksStr,
+            inDuring: snapIn,
+            outDuring: snapOut,
+          });
+          const sec = Number(startTicksStr) / TICKS_PER_SEC;
+          const placed = {
+            nodeId: `r5-tr-${idx}-${clips.length + 1}`,
+            name: item.name,
+            projectItem: item,
+            start: { ticks: startTicksStr, seconds: sec },
+            end: makeMockTime(sec + 1),
+            isAdjustmentLayer: () => item.getMediaPath && item.getMediaPath() === '1112293707',
+            components: withNumItems<any>([]),
+            remove: vi.fn(),
+          };
+          clips.push(placed);
+          if (forceTrackOverwriteReturnFalseWithPlacement) {
+            return false; // Clip actually landed on track even though DOM returned false!
+          }
+          return placed;
+        },
+      };
+    };
+
+    const vTracksR5 = withNumTracks<any>([
+      makeR5Track(0, [
+        {
+          nodeId: 'v1-bg',
+          name: 'video cosmic (1).mp4',
+          start: makeMockTime(8),
+          end: makeMockTime(14),
+          components: withNumItems<any>([]),
+        },
+      ]),
+      makeR5Track(1, []),
+      // Notice: start with only 2 video tracks (V1, V2) -> V3 (idx 2) exercises ensureTargetTrackObj / extra tracks!
+    ]);
+    const aTracksR5 = withNumTracks<any>([makeR5Track(0, [])]);
+
+    const seqR5: any = {
+      sequenceID: 'seq-r5',
+      getPlayerPosition: () => makeMockTime(curPosSec),
+      getSelection: () => [],
+      setSelection: () => {},
+      getSettings: () => ({ videoFrameWidth: 3840, videoFrameHeight: 2160 }),
+      videoTracks: vTracksR5,
+      audioTracks: aTracksR5,
+      importMGT: () => {
+        throw new Error('opaque-mogrt-blocked');
+      },
+      overwriteClip: (item: any, timeObj: any, vIdx: number, aIdx: number) => {
+        seqOverwrites.push({ trackV: vIdx, trackA: aIdx, itemName: item.name });
+        if (scratchThrowOnSimple && item === simpleAeItem) {
+          throw new Error('scratch-overwrite-boom');
+        }
+        const clips = vTracksR5[vIdx].clips;
+        const pl = {
+          nodeId: `r5-seq-${vIdx}-${clips.length + 1}`,
+          name: item.name,
+          projectItem: item,
+          start: { ticks: timeObj.ticks, seconds: timeObj.seconds },
+          end: makeMockTime(timeObj.seconds + 1),
+          isAdjustmentLayer: () => item.getMediaPath && item.getMediaPath() === '1112293707',
+          components: withNumItems<any>([]),
+          remove: vi.fn(),
+        };
+        clips.push(pl);
+        return pl;
+      },
+    };
+    const qeSeqR5: any = {
+      addTracks: (v: number, _vi: number, a: number) => {
+        addTracksLog.push({ v, a });
+        for (let i = 0; i < v; i++) {
+          vTracksR5.push(makeR5Track(vTracksR5.length, []));
+        }
+        for (let i = 0; i < a; i++) {
+          aTracksR5.push(makeR5Track(aTracksR5.length, []));
+        }
+      },
+      removeAudioTrack: (idx: number) => {
+        removeAudioLog.push(idx);
+        aTracksR5.splice(idx, 1);
+      },
+      getVideoTrackAt: () => null,
+    };
+
+    installMockGlobals({
+      app: {
+        enableQE: () => {},
+        project: {
+          rootItem: rootR5,
+          activeSequence: seqR5,
+          importFiles: (paths: string[], _sup: boolean, bin: any) => {
+            importFilesR5Log.push([...paths]);
+            for (const p of paths) {
+              if (p === brokenAePrproj || p === failAePrproj) return false;
+              if (p === pureAdjPrproj) {
+                // Simulate Premiere UID deduplication when f968080d already exists in Trays bin -> 0 new items!
+                return true;
+              }
+              if (p === freshPureAdjPrproj) {
+                bin.children.push(freshAdjItem);
+              } else if (p === failPureAdjPrproj) {
+                bin.children.push(failAdjItem);
+              } else if (p === simpleAePrproj) {
+                bin.children.push(simpleAeItem);
+              }
+            }
+            return true;
+          },
+        },
+      },
+      qe: { project: { getActiveSequence: () => qeSeqR5 } },
+      File: function (p: string) {
+        return {
+          fsName: p,
+          get exists() {
+            return r5Files.has(p);
+          },
+        };
+      },
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    });
+
+    // 1. Fresh adjfallback (1112293707) with non-zero captured inPointTicks='8475667200' MUST set In=0, Out=effectiveDurationTicks
+    //    AND insert directly via trackObj.overwriteClip without touching QE audio scratch tracks (addTracks a=0)!
+    const nonZeroDuration = 67805337600;
+    const addTracksBefore1 = addTracksLog.length;
+    const resFreshNonZeroInOut = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'overwrite', trackPlacement: 'relative' },
+      syntheticPathsByKey: {
+        'map-fresh-nz': brokenAePrproj,
+        'adjfallback:map-fresh-nz': freshPureAdjPrproj,
+      },
+      packagedMogrtPathsByKey: {
+        'map-fresh-nz': packagedFailMogrt,
+      },
+      tray: {
+        id: 'tray-r5-fresh-nz',
+        name: 'Fresh NZ',
+        clips: [
+          {
+            id: 'map-fresh-nz',
+            clipName: 'Fresh Adj Map (ae64f693)',
+            kind: 'mogrt',
+            isAudio: false,
+            isAdjustmentLayer: true,
+            startOffsetTicks: '0',
+            durationTicks: String(nonZeroDuration),
+            inPointTicks: '8475667200',
+            outPointTicks: String(8475667200 + nonZeroDuration),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\Fresh Map.aegraphic',
+            syntheticSpec: { kind: 'adjustment', width: 3840, height: 2160 },
+            effects: [],
+          },
+        ],
+      },
+    });
+    expect(resFreshNonZeroInOut.ok).toBe(true);
+    expect(resFreshNonZeroInOut.insertedCount).toBe(1);
+    expect(addTracksLog.slice(addTracksBefore1)).toEqual([]); // ZERO scratch audio tracks added!
+    expect(removeAudioLog).toEqual([]);
+    expect(seqOverwrites).toEqual([]); // Used trackObj.overwriteClip directly, NOT seq.overwriteClip!
+    expect(freshInOutDuringOverwrite).toEqual([{ inTk: '0', outTk: String(nonZeroDuration) }]);
+    expect(directTrackOverwrites[0].item).toBe(freshAdjItem);
+    expect(vTracksR5[0].clips.some((c: any) => c.projectItem === freshAdjItem)).toBe(true);
+
+    // 2. Existing f968080d in Trays bin with "Black Video" inside XMP metadata MUST be reused cleanly
+    //    AND when paired with Simple Shapes 1 (V2), f968080d goes to V3 via trackObj.overwriteClip without scratch audio!
+    curPosSec = 11.27;
+    scratchThrowOnSimple = true; // Also proves non-adj .aegraphic scratch-throw falls back cleanly to trackObj.overwriteClip!
+    const addTracksBefore2 = addTracksLog.length;
+    const directLenBefore2 = directTrackOverwrites.length;
+    const impLenBefore2 = importFilesR5Log.length;
+    const resLegacyPair = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'stack-up', trackPlacement: 'relative' },
+      syntheticPathsByKey: {
+        'ss-r5': simpleAePrproj,
+        'map-f968': brokenAePrproj,
+        'adjfallback:map-f968': pureAdjPrproj,
+      },
+      packagedMogrtPathsByKey: {
+        'ss-r5': 'C:\\Cache\\mogrts\\missing-ss.mogrt',
+        'map-f968': packagedFailMogrt,
+      },
+      tray: {
+        id: 'tray-r5-f968-pair',
+        name: 'Simple Shapes + Map',
+        clips: [
+          {
+            id: 'ss-r5',
+            clipName: 'Simple Shapes 1 (4004ab0a)',
+            kind: 'mogrt',
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: String(TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\Simple Shapes 1 (4004ab0a).aegraphic',
+            effects: [],
+          },
+          {
+            id: 'map-f968',
+            clipName: 'Map - Random Rotating Stripes (ae64f693)',
+            kind: 'mogrt',
+            isAudio: false,
+            isAdjustmentLayer: true,
+            startOffsetTicks: '0',
+            durationTicks: String(nonZeroDuration),
+            inPointTicks: '8475667200',
+            outPointTicks: String(8475667200 + nonZeroDuration),
+            videoTrackOffset: 1,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\Map - Random Rotating Stripes (ae64f693).aegraphic',
+            syntheticSpec: { kind: 'adjustment', width: 3840, height: 2160 },
+            effects: [],
+          },
+        ],
+      },
+    });
+    expect(resLegacyPair.ok).toBe(true);
+    expect(resLegacyPair.insertedCount).toBe(2);
+    expect(resLegacyPair.skippedClips).toEqual([]);
+    // Extra V3 video track was created, plus 1 scratch audio attempt only for simpleAeItem (NOT for adjfallback!)
+    expect(vTracksR5.length).toBeGreaterThanOrEqual(3);
+    const directNew2 = directTrackOverwrites.slice(directLenBefore2);
+    const mapOverwrite = directNew2.find((d) => d.item === f968080dItem);
+    expect(mapOverwrite).toBeDefined();
+    expect(mapOverwrite!.track).toBe(2); // V3!
+    expect(mapOverwrite!.inDuring).toBe('0');
+    expect(mapOverwrite!.outDuring).toBe(String(nonZeroDuration));
+    expect(directNew2.some((d) => d.item === blackLiteralItem)).toBe(false);
+    expect(importFilesR5Log.slice(impLenBefore2)).not.toContainEqual([pureAdjPrproj]);
+    expect(addTracksLog.slice(addTracksBefore2).filter((t) => t.a > 0)).toHaveLength(1); // Only Simple Shapes tried scratch!
+
+    // 3. returnedClip === false when a live new clip ACTUALLY lands on track.clips MUST still find & insert it!
+    curPosSec = 22;
+    scratchThrowOnSimple = false;
+    forceTrackOverwriteReturnFalseWithPlacement = true;
+    const resFalseButPlaced = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'overwrite', trackPlacement: 'relative' },
+      syntheticPathsByKey: {
+        'map-f968-b': brokenAePrproj,
+        'adjfallback:map-f968-b': pureAdjPrproj,
+      },
+      tray: {
+        id: 'tray-r5-false-but-placed',
+        name: 'False Return Live Clip',
+        clips: [
+          {
+            id: 'map-f968-b',
+            clipName: 'Map - Random Rotating Stripes (ae64f693)',
+            kind: 'mogrt',
+            isAudio: false,
+            isAdjustmentLayer: true,
+            startOffsetTicks: '0',
+            durationTicks: String(nonZeroDuration),
+            inPointTicks: '8475667200',
+            outPointTicks: String(8475667200 + nonZeroDuration),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\Map.aegraphic',
+            syntheticSpec: { kind: 'adjustment', width: 3840, height: 2160 },
+            effects: [],
+          },
+        ],
+      },
+    });
+    forceTrackOverwriteReturnFalseWithPlacement = false;
+    expect(resFalseButPlaced.ok).toBe(true);
+    expect(resFalseButPlaced.insertedCount).toBe(1);
+    expect(resFalseButPlaced.skippedClips).toEqual([]);
+
+    // 4. When BOTH -adj1 and adjfallback fail, failReasonOut surfaces the inner failure message in the yellow warning!
+    curPosSec = 28;
+    forceTrackOverwriteThrowMsg = 'track overwrite boom';
+    const resFailWithDetail = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'overwrite', trackPlacement: 'relative' },
+      syntheticPathsByKey: {
+        'map-boom': failAePrproj,
+        'adjfallback:map-boom': failPureAdjPrproj,
+      },
+      packagedMogrtPathsByKey: {
+        'map-boom': packagedFailMogrt,
+      },
+      tray: {
+        id: 'tray-r5-fail-detail',
+        name: 'Fail Reason Out',
+        clips: [
+          {
+            id: 'map-boom',
+            clipName: 'Throw Adj Map (ae64f693)',
+            kind: 'mogrt',
+            isAudio: false,
+            isAdjustmentLayer: true,
+            startOffsetTicks: '0',
+            durationTicks: String(nonZeroDuration),
+            inPointTicks: '8475667200',
+            outPointTicks: String(8475667200 + nonZeroDuration),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\Throw Adj Map.aegraphic',
+            syntheticSpec: { kind: 'adjustment', width: 3840, height: 2160 },
+            effects: [],
+          },
+        ],
+      },
+    });
+    forceTrackOverwriteThrowMsg = '';
+    expect(resFailWithDetail.ok).toBe(true);
+    expect(resFailWithDetail.insertedCount).toBe(0);
+    expect(resFailWithDetail.skippedClips).toEqual(['Throw Adj Map (ae64f693)']);
+    expect(resFailWithDetail.warnings).toEqual([
+      `Throw Adj Map (ae64f693): inser\u00e7\u00e3o via Adjustment Layer sint\u00e9tico falhou ([prim\u00e1rio: Falha ao importar arquivo no Premiere: ${failAePrproj}; fallback: track overwrite boom]); fallback MOGRT opaco ignorado para preservar composi\u00e7\u00e3o.`,
+    ]);
+
+    // 5. Repeat call on failAePrproj hits L2350 (hasConfirmedNonAdjustmentSynthPath -> forcePureAdjustmentFallback=false, isPureAdjustmentFallback=true):
+    //    effectiveForcePureAdj keeps placement alive cleanly without 0-count fail!
+    curPosSec = 32;
+    const impCountBefore5 = importFilesR5Log.length;
+    const resRepeatPureViaL2350 = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'overwrite', trackPlacement: 'relative' },
+      syntheticPathsByKey: {
+        'map-boom': failAePrproj,
+        'adjfallback:map-boom': failPureAdjPrproj,
+      },
+      tray: {
+        id: 'tray-r5-l2350-repeat',
+        name: 'Repeat L2350',
+        clips: [
+          {
+            id: 'map-boom',
+            clipName: 'Throw Adj Map (ae64f693)',
+            kind: 'mogrt',
+            isAudio: false,
+            isAdjustmentLayer: true,
+            startOffsetTicks: '0',
+            durationTicks: String(nonZeroDuration),
+            inPointTicks: '8475667200',
+            outPointTicks: String(8475667200 + nonZeroDuration),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\Throw Adj Map.aegraphic',
+            syntheticSpec: { kind: 'adjustment', width: 3840, height: 2160 },
+            effects: [],
+          },
+        ],
+      },
+    });
+    expect(resRepeatPureViaL2350.ok).toBe(true);
+    expect(resRepeatPureViaL2350.insertedCount).toBe(1);
+    expect(importFilesR5Log).toHaveLength(impCountBefore5); // Skipped failAePrproj and reused cached failAdjItem!
+  });
+
+  it('handles Premiere Pro 27 ClipProjectItem.isAdjustmentLayer()===false across empty/1112293707 reuse, fresh imports, anchored VideoInfo dims, root/sub-bin search, and L2371 promotion', () => {
+    const blackVideoMock = {
+      name: 'Black Video',
+      type: 1,
+      isAdjustmentLayer: () => false,
+      getMediaPath: () => '1112293707',
+      getProjectMetadata: () => '<x:xmpmeta><Column.Intrinsic.MediaType>Black Video</Column.Intrinsic.MediaType></x:xmpmeta>',
+    };
+    // f968080d with getMediaPath() === '' + isAdjustmentLayer() === false + spurious 16x9 & 1920x1080 BEFORE VideoInfo!
+    const f968EmptyPath = {
+      nodeId: 'f968080d-empty',
+      name: 'Map EmptyPath (ae64f693)',
+      type: 1,
+      isAdjustmentLayer: () => false,
+      getMediaPath: () => '',
+      getProjectMetadata: () =>
+        '<x:xmpmeta><Aspect>16x9</Aspect><Thumb>1920x1080</Thumb><Column.Intrinsic.VideoInfo>3840 x 2160 (1,0)</Column.Intrinsic.VideoInfo><Column.Intrinsic.MediaType>Black Video</Column.Intrinsic.MediaType></x:xmpmeta>',
+    };
+    // External untracked .aegraphic (like dea799c1 in Animation Composer > Packs > Assets) MUST remain blocked even with isAdjustmentLayer() === false!
+    const extDea799 = {
+      nodeId: 'dea799c1-ext',
+      name: 'Map - External Untracked (ae64f693)',
+      type: 1,
+      isAdjustmentLayer: () => false,
+      getMediaPath: () => 'G:\\Assets\\Map - External Untracked (ae64f693).aegraphic',
+    };
+    const rootFallbackAdj = {
+      nodeId: 'root-adj-fallback',
+      name: 'Map RootPlaced (ae64f693)',
+      type: 1,
+      isAdjustmentLayer: () => false,
+      getMediaPath: () => '1112293707',
+    };
+    const traysBinR6 = {
+      name: 'Trays',
+      type: 2,
+      children: withNumItems<any>([blackVideoMock, f968EmptyPath]),
+    };
+    const rootR6 = {
+      name: 'Root',
+      type: 2,
+      children: withNumItems<any>([
+        traysBinR6,
+        {
+          name: 'Animation Composer',
+          type: 2,
+          children: withNumItems<any>([extDea799]),
+        },
+        rootFallbackAdj,
+      ]),
+    };
+
+    const brokenExtAePrproj = 'C:\\Cache\\synthetic\\aegraphic-3840x2160-29.97-n12121212-aegdead1212-adj1.prproj';
+    const freshAeAdj1Prproj = 'C:\\Cache\\synthetic\\aegraphic-3840x2160-29.97-n34343434-aegcafe3434-adj1.prproj';
+    const freshPureAdjPrprojR6 = 'C:\\Cache\\synthetic\\adjustment-3840x2160-29.97-adj-n56565656.prproj';
+    const reuseEmptyPureAdjPrproj = 'C:\\Cache\\synthetic\\adjustment-3840x2160-29.97-adj-n78787878.prproj';
+    const rootAdjPrproj = 'C:\\Cache\\synthetic\\adjustment-3840x2160-29.97-adj-n90909090.prproj';
+    const failAeCompPrproj = 'C:\\Cache\\synthetic\\aegraphic-3840x2160-29.97-n13131313-aegfa111313-adj1.prproj';
+    const failPureDedupPrproj = 'C:\\Cache\\synthetic\\adjustment-3840x2160-29.97-adj-n13131313.prproj';
+    const r6Files = new Set([
+      brokenExtAePrproj,
+      freshAeAdj1Prproj,
+      freshPureAdjPrprojR6,
+      reuseEmptyPureAdjPrproj,
+      rootAdjPrproj,
+      failAeCompPrproj,
+      failPureDedupPrproj,
+    ]);
+
+    const impLogR6: string[][] = [];
+    const directCallsR6: any[] = [];
+    const seqCallsR6: any[] = [];
+    const addTracksCallsR6: any[] = [];
+    const vTrackClipsR6 = withNumItems<any>([]);
+    const aTrackClipsR6 = withNumItems<any>([]);
+    let curSecR6 = 5;
+
+    const seqR6: any = {
+      sequenceID: 'seq-r6-ppro27',
+      getPlayerPosition: () => makeMockTime(curSecR6),
+      getSelection: () => [],
+      setSelection: () => {},
+      getSettings: () => ({ videoFrameWidth: 3840, videoFrameHeight: 2160 }),
+      videoTracks: withNumTracks<any>([
+        {
+          clips: vTrackClipsR6,
+          overwriteClip: (item: any, startTk: string) => {
+            directCallsR6.push(item);
+            const sec = Number(startTk) / TICKS_PER_SEC;
+            const placed = {
+              nodeId: `r6-v-${vTrackClipsR6.length + 1}`,
+              name: item.name,
+              projectItem: item,
+              start: { ticks: startTk, seconds: sec },
+              end: makeMockTime(sec + 2),
+              isAdjustmentLayer: () => item !== extDea799,
+              components: withNumItems<any>([]),
+              remove: vi.fn(),
+            };
+            vTrackClipsR6.push(placed);
+            return placed;
+          },
+        },
+      ]),
+      audioTracks: withNumTracks<any>([{ clips: aTrackClipsR6 }]),
+      importMGT: () => {
+        throw new Error('opaque-blocked');
+      },
+      overwriteClip: (item: any, timeObj: any, vIdx: number) => {
+        seqCallsR6.push(item);
+        const clips = seqR6.videoTracks[vIdx].clips;
+        const placed = {
+          nodeId: `r6-seq-${clips.length + 1}`,
+          name: item.name,
+          projectItem: item,
+          start: { ticks: timeObj.ticks, seconds: timeObj.seconds },
+          end: makeMockTime(timeObj.seconds + 2),
+          isAdjustmentLayer: () => true,
+          components: withNumItems<any>([]),
+          remove: vi.fn(),
+        };
+        clips.push(placed);
+        return placed;
+      },
+    };
+    const qeSeqR6: any = {
+      addTracks: (v: number, _vi: number, a: number) => {
+        addTracksCallsR6.push({ v, a });
+        for (let i = 0; i < v; i++) seqR6.videoTracks.push({ clips: withNumItems<any>([]) });
+        for (let i = 0; i < a; i++) seqR6.audioTracks.push({ clips: withNumItems<any>([]) });
+      },
+      removeAudioTrack: (idx: number) => {
+        seqR6.audioTracks.splice(idx, 1);
+      },
+    };
+
+    installMockGlobals({
+      app: {
+        enableQE: () => {},
+        project: {
+          rootItem: rootR6,
+          activeSequence: seqR6,
+          importFiles: (paths: string[], _sup: boolean, bin: any) => {
+            impLogR6.push([...paths]);
+            for (const p of paths) {
+              if (p === brokenExtAePrproj || p === failAeCompPrproj) {
+                return false;
+              }
+              if (p === freshPureAdjPrprojR6) {
+                // Imported inside a sub-bin of targetBin with local ClipProjectItem.isAdjustmentLayer() === false!
+                bin.children.push({
+                  name: 'Imported SubBin',
+                  type: 2,
+                  children: withNumItems<any>([
+                    {
+                      nodeId: 'fresh-subbin-adj',
+                      name: 'Fresh SubBin Adj (ae64f693)',
+                      type: 1,
+                      isAdjustmentLayer: () => false,
+                      getMediaPath: () => '1112293707',
+                    },
+                  ]),
+                });
+              } else if (p === freshAeAdj1Prproj) {
+                // Fresh import of aegraphic-adj1.prproj where Premiere returns isAdjustmentLayer() === false on ClipProjectItem!
+                bin.children.push({
+                  nodeId: 'fresh-ae-adj1',
+                  name: 'Fresh AE Adj1 (ae64f693)',
+                  type: 1,
+                  isAdjustmentLayer: () => false,
+                  getMediaPath: () => 'G:\\Assets\\Fresh AE Adj1 (ae64f693).aegraphic',
+                });
+              } else if (p === reuseEmptyPureAdjPrproj || p === rootAdjPrproj) {
+                // Returns true without adding a new node (already deduplicated in Trays or Root)!
+                return true;
+              } else if (p === failPureDedupPrproj) {
+                // Returns true with 0 new items and no matching clip anywhere -> IMPORT_NOT_FOUND w/ diagnostics!
+                return true;
+              }
+            }
+            return true;
+          },
+        },
+      },
+      qe: { project: { getActiveSequence: () => qeSeqR6 } },
+      File: function (p: string) {
+        return {
+          fsName: p,
+          get exists() {
+            return r6Files.has(p);
+          },
+        };
+      },
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    });
+
+    // 1. Reuse f968EmptyPath (getMediaPath() === '' + ClipProjectItem.isAdjustmentLayer() === false + 16x9/1920x1080 before VideoInfo)
+    const r6EmptyReuse = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'overwrite', trackPlacement: 'relative' },
+      syntheticPathsByKey: {
+        'map-r6-empty': brokenExtAePrproj,
+        'adjfallback:map-r6-empty': reuseEmptyPureAdjPrproj,
+      },
+      tray: {
+        id: 'tray-r6-empty-reuse',
+        name: 'R6 Empty Reuse',
+        clips: [
+          {
+            id: 'map-r6-empty',
+            clipName: 'Map EmptyPath (ae64f693)',
+            kind: 'mogrt',
+            isAudio: false,
+            isAdjustmentLayer: true,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\Map EmptyPath (ae64f693).aegraphic',
+            syntheticSpec: { kind: 'adjustment', width: 3840, height: 2160 },
+            effects: [],
+          },
+        ],
+      },
+    });
+    expect(r6EmptyReuse.ok).toBe(true);
+    expect(r6EmptyReuse.insertedCount).toBe(1);
+    expect(vTrackClipsR6[0].projectItem).toBe(f968EmptyPath);
+    expect(directCallsR6).not.toContain(blackVideoMock);
+
+    // 2. Fresh import (!seen) of adjustment-...prproj inside a sub-bin with ClipProjectItem.isAdjustmentLayer() === false + TrackItem.isAdjustmentLayer() === true
+    curSecR6 = 10;
+    const addTracksBeforeR6Sub = addTracksCallsR6.length;
+    const r6FreshSub = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'overwrite', trackPlacement: 'relative' },
+      syntheticPathsByKey: {
+        'map-r6-sub': brokenExtAePrproj,
+        'adjfallback:map-r6-sub': freshPureAdjPrprojR6,
+      },
+      tray: {
+        id: 'tray-r6-fresh-sub',
+        name: 'R6 Fresh SubBin',
+        clips: [
+          {
+            id: 'map-r6-sub',
+            clipName: 'Fresh SubBin Adj (ae64f693)',
+            kind: 'mogrt',
+            isAudio: false,
+            isAdjustmentLayer: true,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '8475667200',
+            outPointTicks: String(8475667200 + 2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\Map Missing Sub.aegraphic',
+            syntheticSpec: { kind: 'adjustment', width: 3840, height: 2160 },
+            effects: [],
+          },
+        ],
+      },
+    });
+    expect(r6FreshSub.ok).toBe(true);
+    expect(r6FreshSub.insertedCount).toBe(1);
+    expect(vTrackClipsR6[vTrackClipsR6.length - 1].projectItem.nodeId).toBe('fresh-subbin-adj');
+    expect(addTracksCallsR6.slice(addTracksBeforeR6Sub)).toEqual([]); // L2371 promotion skipped scratch tracks!
+
+    // 3. Fresh import of aegraphic-...-adj1.prproj succeeds even with ClipProjectItem.isAdjustmentLayer() === false,
+    //    AND untracked external extDea799 (Animation Composer) stays blocked even on fallback!
+    curSecR6 = 15;
+    const r6FreshAe = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'overwrite', trackPlacement: 'relative' },
+      syntheticPathsByKey: {
+        'map-r6-ae': freshAeAdj1Prproj,
+        'adjfallback:map-r6-ae': freshPureAdjPrprojR6,
+      },
+      tray: {
+        id: 'tray-r6-fresh-ae',
+        name: 'R6 Fresh AE',
+        clips: [
+          {
+            id: 'map-r6-ae',
+            clipName: 'Fresh AE Adj1 (ae64f693)',
+            kind: 'mogrt',
+            isAudio: false,
+            isAdjustmentLayer: true,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\Fresh AE Adj1 (ae64f693).aegraphic',
+            syntheticSpec: { kind: 'adjustment', width: 3840, height: 2160 },
+            effects: [],
+          },
+        ],
+      },
+    });
+    expect(r6FreshAe.ok).toBe(true);
+    expect(r6FreshAe.insertedCount).toBe(1);
+    expect(vTrackClipsR6[vTrackClipsR6.length - 1].projectItem.nodeId).toBe('fresh-ae-adj1');
+
+    // External untracked extDea799 in Animation Composer MUST still be blocked when requesting isAdjustmentLayer:true!
+    curSecR6 = 20;
+    const r6ExtBlocked = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'overwrite', trackPlacement: 'relative' },
+      syntheticPathsByKey: {
+        'map-r6-ext': brokenExtAePrproj,
+        'adjfallback:map-r6-ext': freshPureAdjPrprojR6,
+      },
+      tray: {
+        id: 'tray-r6-ext-blocked',
+        name: 'R6 Ext Blocked',
+        clips: [
+          {
+            id: 'map-r6-ext',
+            clipName: 'Map - External Untracked (ae64f693)',
+            kind: 'mogrt',
+            isAudio: false,
+            isAdjustmentLayer: true,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\Map - External Untracked (ae64f693).aegraphic',
+            syntheticSpec: { kind: 'adjustment', width: 3840, height: 2160 },
+            effects: [],
+          },
+        ],
+      },
+    });
+    expect(r6ExtBlocked.ok).toBe(true);
+    expect(r6ExtBlocked.insertedCount).toBe(1);
+    expect(directCallsR6).not.toContain(extDea799);
+    expect(seqCallsR6).not.toContain(extDea799);
+
+    // 4. RootProjectItem fallback finds rootFallbackAdj when deduplicated in rootItem (not inside Trays bin)
+    curSecR6 = 25;
+    const r6RootFound = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'overwrite', trackPlacement: 'relative' },
+      syntheticPathsByKey: {
+        'map-r6-root': brokenExtAePrproj,
+        'adjfallback:map-r6-root': rootAdjPrproj,
+      },
+      tray: {
+        id: 'tray-r6-root',
+        name: 'R6 Root Found',
+        clips: [
+          {
+            id: 'map-r6-root',
+            clipName: 'Map RootPlaced (ae64f693)',
+            kind: 'mogrt',
+            isAudio: false,
+            isAdjustmentLayer: true,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\Map Root.aegraphic',
+            syntheticSpec: { kind: 'adjustment', width: 3840, height: 2160 },
+            effects: [],
+          },
+        ],
+      },
+    });
+    expect(r6RootFound.ok).toBe(true);
+    expect(r6RootFound.insertedCount).toBe(1);
+    expect(vTrackClipsR6[vTrackClipsR6.length - 1].projectItem).toBe(rootFallbackAdj);
+
+    // 5. Enriched IMPORT_NOT_FOUND telemetry + composite [primário: ...; fallback: ...] when both fail
+    curSecR6 = 30;
+    const r6CompFail = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'overwrite', trackPlacement: 'relative' },
+      syntheticPathsByKey: {
+        'map-r6-fail': failAeCompPrproj,
+        'adjfallback:map-r6-fail': failPureDedupPrproj,
+      },
+      tray: {
+        id: 'tray-r6-comp-fail',
+        name: 'R6 Comp Fail',
+        clips: [
+          {
+            id: 'map-r6-fail',
+            clipName: 'Unresolvable Map (ae64f693)',
+            kind: 'mogrt',
+            isAudio: false,
+            isAdjustmentLayer: true,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\Unresolvable.aegraphic',
+            syntheticSpec: { kind: 'adjustment', width: 3840, height: 2160 },
+            effects: [],
+          },
+        ],
+      },
+    });
+    expect(r6CompFail.ok).toBe(true);
+    expect(r6CompFail.insertedCount).toBe(0);
+    expect(r6CompFail.skippedClips).toEqual(['Unresolvable Map (ae64f693)']);
+    expect(r6CompFail.warnings).toHaveLength(1);
+    const compWarn = String((r6CompFail.warnings as string[])[0] || '');
+    expect(compWarn).toContain('[prim\u00e1rio: Falha ao importar arquivo no Premiere:');
+    expect(compWarn).toContain('fallback: Item importado n\u00e3o encontrado na bin:');
+    expect(compWarn).toMatch(/\[binChildren=\d+, importRet=true, candSeen=0\]/);
+  });
+
+  it('Round 7 (v33) test 1: click transition-cut uses 0.25s snap radius (ignores cut 1.07s away, snaps <= 0.25s)', () => {
+    const TPF_2997 = Math.round(TICKS_PER_SEC / (30000 / 1001));
+    const fToTicks = (f: number) => f * TPF_2997;
+
+    const cutFrame = 393; // ~13.113s
+    const v0Clips = withNumItems<any>([
+      { nodeId: 'v0-l', name: 'Shot A', start: { ticks: '0' }, end: { ticks: String(fToTicks(cutFrame)) } },
+      {
+        nodeId: 'v0-r',
+        name: 'Shot B',
+        start: { ticks: String(fToTicks(cutFrame)) },
+        end: { ticks: String(fToTicks(560)) },
+      },
+    ]);
+    const v1Clips = withNumItems<any>([]);
+    const packagedShapeMogrt = 'C:\\Cache\\mogrts\\r7-simple-shapes.mogrt';
+    const mgtInsertCalls: Array<{ path: string; startTicks: string; vIdx: number }> = [];
+    let playheadFrameR7 = 425; // ~14.181s (32f = ~1.068s after cutFrame 393)
+
+    const seqR7Click: any = {
+      sequenceID: 'seq-r7-click-radius',
+      timebase: String(TPF_2997),
+      getSettings: () => ({
+        videoFrameWidth: 3840,
+        videoFrameHeight: 2160,
+        videoFrameRate: { ticks: String(TPF_2997), seconds: TPF_2997 / TICKS_PER_SEC },
+      }),
+      getPlayerPosition: () => ({
+        ticks: String(fToTicks(playheadFrameR7)),
+        seconds: fToTicks(playheadFrameR7) / TICKS_PER_SEC,
+      }),
+      getSelection: () => [],
+      setSelection: () => {},
+      videoTracks: withNumTracks<any>([{ clips: v0Clips }, { clips: v1Clips }]),
+      audioTracks: withNumTracks<any>([]),
+      importMGT: (mPath: string, startTicks: string, vIdx: number) => {
+        mgtInsertCalls.push({ path: mPath, startTicks: String(startTicks), vIdx });
+        const cl = {
+          nodeId: `r7-mgt-${mgtInsertCalls.length}`,
+          name: 'Simple Shapes 1 (4004ab0a)',
+          start: { ticks: String(startTicks), seconds: Number(startTicks) / TICKS_PER_SEC },
+          end: makeMockTime(Number(startTicks) / TICKS_PER_SEC + 0.5),
+          components: withNumItems<any>([]),
+        };
+        seqR7Click.videoTracks[vIdx].clips.push(cl);
+        return cl;
+      },
+    };
+
+    installMockGlobals({
+      app: {
+        enableQE: () => {},
+        project: {
+          rootItem: { name: 'Root', type: 2, children: withNumItems<any>([]) },
+          activeSequence: seqR7Click,
+        },
+      },
+      qe: { project: { getActiveSequence: () => null } },
+      File: function (p: string) {
+        return { fsName: p, get exists() { return p === packagedShapeMogrt; } };
+      },
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    });
+
+    const trayR7Cut = {
+      id: 'tray-r7-cut-radius',
+      name: 'Simple Shapes 1 (4004ab0a)',
+      totalDurationTicks: String(fToTicks(36)), // > 1.07s to verify click ignores trayTotalTicks!
+      transitionCutOffsetTicks: String(fToTicks(4)),
+      defaultInsertOptions: {
+        action: 'insert' as const,
+        alignAt: 'transition-cut' as const,
+        durationMode: 'saved' as const,
+        trackPlacement: 'relative' as const,
+        collisionMode: 'stack-up' as const,
+      },
+      clips: [
+        {
+          id: 'ss-r7',
+          clipName: 'Simple Shapes 1 (4004ab0a)',
+          kind: 'mogrt' as const,
+          isAudio: false,
+          startOffsetTicks: '0',
+          durationTicks: String(fToTicks(15)),
+          inPointTicks: '0',
+          outPointTicks: String(fToTicks(15)),
+          videoTrackOffset: 0,
+          audioTrackOffset: 0,
+          mogrtPath: 'G:\\Assets\\Simple Shapes 1 (4004ab0a).aegraphic',
+          effects: [],
+        },
+      ],
+    };
+
+    // 1. Playhead at frame 425 (~14.181s, 1.068s away from frame 393 cut) -> MUST stay at 425f, NEVER jump back to 389f!
+    const farRes = insertTraySelectionAction({
+      packagedMogrtPathsByKey: { 'ss-r7': packagedShapeMogrt },
+      tray: trayR7Cut,
+    });
+    expect(farRes.ok).toBe(true);
+    expect(farRes.insertedCount).toBe(1);
+    expect(mgtInsertCalls[0].startTicks).toBe(String(fToTicks(425)));
+
+    // 2. Playhead at frame 396 (~13.213s, ~0.100s <= 0.25s from cut 393f) -> snaps to 393 - 4 = 389f!
+    playheadFrameR7 = 396;
+    const nearRes = insertTraySelectionAction({
+      packagedMogrtPathsByKey: { 'ss-r7': packagedShapeMogrt },
+      tray: trayR7Cut,
+    });
+    expect(nearRes.ok).toBe(true);
+    expect(nearRes.insertedCount).toBe(1);
+    expect(mgtInsertCalls[1].startTicks).toBe(String(fToTicks(389)));
+  });
+
+  it('Round 7 (v33) test 2: converts packaged .mogrt to Adjustment Layer via exo.command.invokeCommand without 1112293707 fallback', () => {
+    const packagedMap = 'C:\\Cache\\mogrts\\map-r7-convert.mogrt';
+    const fallbackAe = 'C:\\Cache\\synthetic\\aegraphic-3840x2160-29.97-r7conv-adj1.prproj';
+    const fallbackPure = 'C:\\Cache\\synthetic\\adjustment-3840x2160-29.97-r7conv.prproj';
+    const v0Clips = withNumItems<any>([]);
+    const importFilesLog: string[][] = [];
+    const invokeCalls: string[] = [];
+    const rotProp = makeProp(0);
+    const scaleHProp = Object.assign(makeProp(100), { displayName: 'Scale Height' });
+    let mgtAdjFlag = false;
+    let mgtSelected = false;
+    let placedMgtRef: any = null;
+    const removeFn = vi.fn();
+    let seqSel: any[] = [];
+
+    const seqConv: any = {
+      sequenceID: 'seq-r7-exo-conv',
+      getPlayerPosition: () => makeMockTime(10),
+      getSelection: () => seqSel,
+      setSelection: (arr: any[]) => {
+        seqSel = Array.isArray(arr) ? arr : [];
+      },
+      getSettings: () => ({ videoFrameWidth: 3840, videoFrameHeight: 2160 }),
+      videoTracks: withNumTracks<any>([{ clips: v0Clips }]),
+      audioTracks: withNumTracks<any>([]),
+      importMGT: (mPath: string, startTicks: string, vIdx: number) => {
+        const comps = withNumItems<any>([
+          {
+            displayName: 'Graphic Parameters',
+            matchName: 'AE.ADBE Capsule',
+            properties: withNumItems([Object.assign(rotProp, { displayName: 'Rotation' })]),
+          },
+        ]);
+        const clipObj: any = {
+          nodeId: 'r7-mgt-conv-1',
+          name: path.basename(mPath),
+          start: { ticks: String(startTicks), seconds: Number(startTicks) / TICKS_PER_SEC },
+          end: makeMockTime(Number(startTicks) / TICKS_PER_SEC + 2),
+          isAdjustmentLayer: () => mgtAdjFlag,
+          setSelected: (sel: boolean) => {
+            mgtSelected = Boolean(sel);
+          },
+          remove: removeFn,
+          components: comps,
+        };
+        placedMgtRef = clipObj;
+        seqConv.videoTracks[vIdx].clips.push(clipObj);
+        return clipObj;
+      },
+    };
+
+    const qeSeqConv: any = {
+      getVideoTrackAt: (vIdx: number) => ({
+        numItems: seqConv.videoTracks[vIdx].clips.length,
+        getItemAt: (idx: number) => {
+          const dc = seqConv.videoTracks[vIdx].clips[idx];
+          if (!dc) return null;
+          return {
+            name: dc.name,
+            start: dc.start,
+            addVideoEffect: (fx: { name: string; matchName: string }) => {
+              dc.components.push({
+                displayName: fx.name,
+                matchName: fx.matchName,
+                properties: withNumItems([scaleHProp]),
+              });
+            },
+          };
+        },
+      }),
+    };
+
+    installMockGlobals({
+      app: {
+        enableQE: () => {},
+        project: {
+          rootItem: { name: 'Root', type: 2, children: withNumItems<any>([]) },
+          activeSequence: seqConv,
+          importFiles: (paths: string[]) => {
+            importFilesLog.push([...paths]);
+            return true;
+          },
+        },
+      },
+      qe: {
+        project: {
+          getActiveSequence: () => qeSeqConv,
+          getVideoEffectByName: (name: string) =>
+            name === 'AE.ADBE Geometry2' || name === 'Transform'
+              ? { name: 'Transform', matchName: 'AE.ADBE Geometry2' }
+              : null,
+        },
+      },
+      exo: {
+        command: {
+          isCommandChecked: (id: string) => id === 'cmd.clip.adjustmentlayer' && mgtAdjFlag,
+          isCommandEnabled: () => true,
+          invokeCommand: (id: string) => {
+            invokeCalls.push(id);
+            if (id === 'cmd.clip.adjustmentlayer' && placedMgtRef && mgtSelected) {
+              mgtAdjFlag = true;
+            }
+          },
+        },
+      },
+      File: function (p: string) {
+        return {
+          fsName: p,
+          get exists() {
+            return p === packagedMap || p === fallbackAe || p === fallbackPure;
+          },
+        };
+      },
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    });
+
+    const convRes = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'overwrite', trackPlacement: 'relative' },
+      packagedMogrtPathsByKey: { mapConv: packagedMap },
+      syntheticPathsByKey: {
+        mapConv: fallbackAe,
+        'adjfallback:mapConv': fallbackPure,
+      },
+      tray: {
+        id: 'tray-r7-exo-conv',
+        name: 'Map Exo Conv',
+        clips: [
+          {
+            id: 'mapConv',
+            clipName: 'Map - Random Rotating Stripes (ae64f693)',
+            kind: 'mogrt',
+            isAudio: false,
+            isAdjustmentLayer: true,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\Map - Random Rotating Stripes (ae64f693).aegraphic',
+            syntheticSpec: { kind: 'adjustment', width: 3840, height: 2160 },
+            effects: [
+              {
+                effectName: 'Graphic Parameters',
+                matchName: 'AE.ADBE Capsule',
+                isAudio: false,
+                properties: [
+                  { paramIndex: 0, displayName: 'Rotation', kind: 'number', value: 45, isTimeVarying: false },
+                ],
+              },
+              {
+                effectName: 'Transform',
+                matchName: 'AE.ADBE Geometry2',
+                isAudio: false,
+                properties: [
+                  { paramIndex: 0, displayName: 'Scale Height', kind: 'number', value: 135, isTimeVarying: false },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    expect(convRes.ok).toBe(true);
+    expect(convRes.insertedCount).toBe(1);
+    expect(convRes.skippedClips).toEqual([]);
+    expect(convRes.warnings).toEqual([]);
+    expect(importFilesLog).toEqual([]);
+    expect(invokeCalls).toEqual(['cmd.clip.adjustmentlayer']);
+    expect(removeFn).not.toHaveBeenCalled();
+    expect(v0Clips).toHaveLength(1);
+    expect(v0Clips[0]).toBe(placedMgtRef);
+    expect(v0Clips[0].isAdjustmentLayer()).toBe(true);
+    expect(rotProp.getValue()).toBe(45);
+    expect(scaleHProp.getValue()).toBe(135);
+  });
+
+  it('Round 7 (v33) test 3: when exo/UIF are absent, removes opaque .mogrt via remove(false, false), falls back to 1112293707 with exo=undef + Capsule warning, and caches failure in session', () => {
+    const packagedBlocked = 'C:\\Cache\\mogrts\\map-r7-blocked.mogrt';
+    const blockedAePrproj = 'C:\\Cache\\synthetic\\aegraphic-3840x2160-29.97-r7blk-adj1.prproj';
+    const blockedPureAdj = 'C:\\Cache\\synthetic\\adjustment-3840x2160-29.97-r7blk.prproj';
+    const v0Clips = withNumItems<any>([]);
+    const mgtCalls: string[] = [];
+    const mgtRemoveArgs: Array<[boolean, boolean]> = [];
+    const scaleHProps: any[] = [];
+    let curPlayheadSec = 8;
+
+    const traysBinBlk = { name: 'Trays', type: 2, children: withNumItems<any>([]) };
+    const rootBlk = { name: 'Root', type: 2, children: withNumItems<any>([traysBinBlk]) };
+
+    const seqBlk: any = {
+      sequenceID: 'seq-r7-blocked',
+      getPlayerPosition: () => makeMockTime(curPlayheadSec),
+      getSelection: () => [],
+      setSelection: () => {},
+      getSettings: () => ({ videoFrameWidth: 3840, videoFrameHeight: 2160 }),
+      videoTracks: withNumTracks<any>([{ clips: v0Clips }]),
+      audioTracks: withNumTracks<any>([]),
+      importMGT: (mPath: string, startTicks: string, vIdx: number) => {
+        mgtCalls.push(mPath);
+        const mgtObj: any = {
+          nodeId: `r7-opaque-${mgtCalls.length}`,
+          name: path.basename(mPath),
+          start: { ticks: String(startTicks), seconds: Number(startTicks) / TICKS_PER_SEC },
+          end: makeMockTime(Number(startTicks) / TICKS_PER_SEC + 2),
+          isAdjustmentLayer: () => false,
+          remove: (ripple: boolean, align: boolean) => {
+            mgtRemoveArgs.push([ripple, align]);
+            const idx = seqBlk.videoTracks[vIdx].clips.indexOf(mgtObj);
+            if (idx >= 0) seqBlk.videoTracks[vIdx].clips.splice(idx, 1);
+          },
+          components: withNumItems<any>([]),
+        };
+        seqBlk.videoTracks[vIdx].clips.push(mgtObj);
+        return mgtObj;
+      },
+      overwriteClip: (item: any, timeObj: any, vIdx: number) => {
+        const pl: any = {
+          nodeId: `r7-blk-pr-${v0Clips.length + 1}`,
+          name: item.name,
+          projectItem: item,
+          start: { ticks: timeObj.ticks, seconds: timeObj.seconds },
+          end: makeMockTime(timeObj.seconds + 2),
+          isAdjustmentLayer: () => item.getMediaPath && item.getMediaPath() === '1112293707',
+          remove: vi.fn(),
+          components: withNumItems<any>([]),
+        };
+        seqBlk.videoTracks[vIdx].clips.push(pl);
+        return pl;
+      },
+    };
+    const qeSeqBlk: any = {
+      getVideoTrackAt: (vIdx: number) => ({
+        numItems: seqBlk.videoTracks[vIdx].clips.length,
+        getItemAt: (idx: number) => {
+          const dc = seqBlk.videoTracks[vIdx].clips[idx];
+          if (!dc) return null;
+          return {
+            name: dc.name,
+            start: dc.start,
+            addVideoEffect: (fx: { name: string; matchName: string }) => {
+              const p = Object.assign(makeProp(100), { displayName: 'Scale Height' });
+              scaleHProps.push(p);
+              dc.components.push({
+                displayName: fx.name,
+                matchName: fx.matchName,
+                properties: withNumItems([p]),
+              });
+            },
+          };
+        },
+      }),
+    };
+
+    installMockGlobals({
+      app: {
+        enableQE: () => {},
+        project: {
+          rootItem: rootBlk,
+          activeSequence: seqBlk,
+          importFiles: (paths: string[], _s: boolean, bin: any) => {
+            for (const p of paths) {
+              if (p === blockedAePrproj) return false;
+              if (p === blockedPureAdj) {
+                bin.children.push({
+                  name: 'Albert Adjustment 3840x2160',
+                  type: 1,
+                  getMediaPath: () => '1112293707',
+                });
+              }
+            }
+            return true;
+          },
+        },
+      },
+      qe: {
+        project: {
+          getActiveSequence: () => qeSeqBlk,
+          getVideoEffectByName: (name: string) =>
+            name === 'AE.ADBE Geometry2' || name === 'Transform'
+              ? { name: 'Transform', matchName: 'AE.ADBE Geometry2' }
+              : null,
+        },
+      },
+      File: function (p: string) {
+        return {
+          fsName: p,
+          get exists() {
+            return p === packagedBlocked || p === blockedAePrproj || p === blockedPureAdj;
+          },
+        };
+      },
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    });
+
+    const trayBlkPayload = {
+      id: 'tray-r7-blk',
+      name: 'Map Blocked',
+      clips: [
+        {
+          id: 'mapBlk',
+          clipName: 'Map - Random Rotating Stripes (ae64f693)',
+          kind: 'mogrt' as const,
+          isAudio: false,
+          isAdjustmentLayer: true,
+          startOffsetTicks: '0',
+          durationTicks: String(2 * TICKS_PER_SEC),
+          inPointTicks: '0',
+          outPointTicks: String(2 * TICKS_PER_SEC),
+          videoTrackOffset: 0,
+          audioTrackOffset: 0,
+          mogrtPath: 'G:\\Assets\\Map - Random Rotating Stripes (ae64f693).aegraphic',
+          syntheticSpec: { kind: 'adjustment', width: 3840, height: 2160 },
+          effects: [
+            {
+              effectName: 'Graphic Parameters',
+              matchName: 'AE.ADBE Capsule',
+              isAudio: false,
+              properties: [],
+            },
+            {
+              effectName: 'Transform',
+              matchName: 'AE.ADBE Geometry2',
+              isAudio: false,
+              properties: [
+                { paramIndex: 0, displayName: 'Scale Height', kind: 'number', value: 140, isTimeVarying: false },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const blkRes1 = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'overwrite', trackPlacement: 'relative' },
+      packagedMogrtPathsByKey: { mapBlk: packagedBlocked },
+      syntheticPathsByKey: {
+        mapBlk: blockedAePrproj,
+        'adjfallback:mapBlk': blockedPureAdj,
+      },
+      tray: trayBlkPayload,
+    });
+
+    expect(blkRes1.ok).toBe(true);
+    expect(blkRes1.insertedCount).toBe(1);
+    expect(blkRes1.skippedClips).toEqual([]);
+    expect(mgtCalls).toEqual([packagedBlocked]);
+    expect(mgtRemoveArgs).toEqual([[false, false]]);
+    expect(v0Clips).toHaveLength(1);
+    expect(v0Clips[0].projectItem.getMediaPath()).toBe('1112293707');
+    expect(v0Clips[0].isAdjustmentLayer()).toBe(true);
+    expect(scaleHProps[0].getValue()).toBe(140);
+    expect(
+      (blkRes1.warnings as string[]).some(
+        (w) =>
+          /exo=undef/.test(w) &&
+          /1112293707/.test(w) &&
+          /AE\.ADBE\s*Capsule/i.test(w),
+      ),
+    ).toBe(true);
+
+    // Repeat insert in the same session skips MOGRT cmd retry and keeps honest Capsule + exo=undef warning!
+    curPlayheadSec = 14;
+    const blkRes2 = insertTraySelectionAction({
+      options: { alignAt: 'playhead', collisionMode: 'overwrite', trackPlacement: 'relative' },
+      packagedMogrtPathsByKey: { mapBlk: packagedBlocked },
+      syntheticPathsByKey: {
+        mapBlk: blockedAePrproj,
+        'adjfallback:mapBlk': blockedPureAdj,
+      },
+      tray: trayBlkPayload,
+    });
+    expect(blkRes2.ok).toBe(true);
+    expect(blkRes2.insertedCount).toBe(1);
+    expect(mgtCalls).toEqual([packagedBlocked]); // Cached session failure -> 0 duplicate MOGRT attempts!
+    expect(scaleHProps[1].getValue()).toBe(140);
+    expect(
+      (blkRes2.warnings as string[]).some(
+        (w) => /exo=undef/.test(w) && /1112293707/.test(w) && /AE\.ADBE\s*Capsule/i.test(w),
+      ),
+    ).toBe(true);
+  });
+
+  it('Round 8 (v34): resolveTrayPlacementPlanAction plans click & Bricks drop tracks/timings and creates needed tracks', () => {
+    const v0Clips = withNumItems<any>([
+      { nodeId: 'bg-l', name: 'Shot A', start: makeMockTime(0), end: makeMockTime(10) },
+      { nodeId: 'bg-r', name: 'Shot B', start: makeMockTime(10), end: makeMockTime(20) },
+    ]);
+    const vTracks = withNumTracks<any>([{ clips: v0Clips }]);
+    const aTracks = withNumTracks<any>([]);
+    const addTracksCalls: Array<{ v: number; a: number }> = [];
+    let playerSec = 10.1;
+
+    const seqPlan: any = {
+      sequenceID: '{AABBCCDD-1122-3344-5566-77889900AABB}',
+      name: 'Main Edit',
+      timebase: String(TICKS_PER_FRAME_30),
+      getSettings: () => ({
+        videoFrameWidth: 3840,
+        videoFrameHeight: 2160,
+        videoFrameRate: { ticks: String(TICKS_PER_FRAME_30), seconds: 1 / 30 },
+        videoPixelAspectRatio: { numerator: 1, denominator: 1 },
+      }),
+      getPlayerPosition: () => makeMockTime(playerSec),
+      getSelection: () => [],
+      videoTracks: vTracks,
+      audioTracks: aTracks,
+    };
+
+    const qeSeqPlan: any = {
+      addTracks: (v: number, _vi: number, a: number) => {
+        addTracksCalls.push({ v, a });
+        for (let i = 0; i < v; i++) vTracks.push({ clips: withNumItems<any>([]) });
+        for (let i = 0; i < a; i++) aTracks.push({ clips: withNumItems<any>([]) });
+      },
+    };
+
+    installMockGlobals({
+      app: {
+        enableQE: () => {},
+        project: {
+          rootItem: { name: 'Root', type: 2, children: withNumItems<any>([]) },
+          activeSequence: seqPlan,
+        },
+      },
+      qe: { project: { getActiveSequence: () => qeSeqPlan } },
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    });
+
+    const trayPlan = {
+      id: 'tray-r8-plan',
+      name: 'R8 Plan',
+      totalDurationTicks: String(2 * TICKS_PER_SEC),
+      transitionCutOffsetTicks: String(1 * TICKS_PER_SEC),
+      defaultInsertOptions: {
+        action: 'insert' as const,
+        alignAt: 'transition-cut' as const,
+        durationMode: 'saved' as const,
+        trackPlacement: 'relative' as const,
+        collisionMode: 'stack-up' as const,
+      },
+      clips: [
+        {
+          id: 'ss-plan',
+          clipName: 'Simple Shapes 1',
+          kind: 'mogrt' as const,
+          isAudio: false,
+          startOffsetTicks: '0',
+          durationTicks: String(2 * TICKS_PER_SEC),
+          inPointTicks: String(1 * TICKS_PER_FRAME_30),
+          outPointTicks: String(61 * TICKS_PER_FRAME_30),
+          videoTrackOffset: 0,
+          audioTrackOffset: 0,
+          effects: [],
+        },
+        {
+          id: 'map-plan',
+          clipName: 'Map - Rotating Stripes',
+          kind: 'mogrt' as const,
+          isAudio: false,
+          isAdjustmentLayer: true,
+          startOffsetTicks: '0',
+          durationTicks: String(2 * TICKS_PER_SEC),
+          inPointTicks: String(10 * TICKS_PER_FRAME_30),
+          outPointTicks: String(70 * TICKS_PER_FRAME_30),
+          videoTrackOffset: 1,
+          audioTrackOffset: 0,
+          effects: [],
+        },
+        {
+          id: 'aud-plan',
+          clipName: 'Swoosh.wav',
+          kind: 'audio' as const,
+          isAudio: true,
+          startOffsetTicks: '0',
+          durationTicks: String(1 * TICKS_PER_SEC),
+          inPointTicks: '0',
+          outPointTicks: String(1 * TICKS_PER_SEC),
+          videoTrackOffset: 0,
+          audioTrackOffset: 0,
+          effects: [],
+        },
+      ],
+    };
+
+    // 1. Click mode: snaps 10.1s playhead (<= 0.25s) to 10s cut - 1s = 9s, stacks above V0 ([0..10],[10..20]) -> V1 & V2 + creates A0
+    const clickPlan = resolveTrayPlacementPlanAction({ tray: trayPlan }) as any;
+    expect(clickPlan.ok).toBe(true);
+    expect(clickPlan.dropped).toBeUndefined();
+    expect(clickPlan.activeSequenceGuid).toBe('{AABBCCDD-1122-3344-5566-77889900AABB}');
+    expect(clickPlan.seqDims).toMatchObject({
+      width: 3840,
+      height: 2160,
+      frameRate: 30,
+      frameRateTicks: TICKS_PER_FRAME_30,
+      pixelAspectNum: 1,
+      pixelAspectDen: 1,
+    });
+    expect(clickPlan.anchorTicks).toBe(9 * TICKS_PER_SEC);
+    expect(clickPlan.forcedAnchorTicks).toBe(9 * TICKS_PER_SEC);
+    expect(vTracks.length).toBeGreaterThanOrEqual(3); // V0, V1, V2 ensured!
+    expect(aTracks.length).toBeGreaterThanOrEqual(1); // A0 ensured!
+    expect(addTracksCalls.length).toBeGreaterThan(0);
+    expect(clickPlan.placements['ss-plan']).toEqual({
+      clipId: 'ss-plan',
+      isAudio: false,
+      isAdjustmentLayer: false,
+      targetTrack: 1,
+      targetStartTicks: String(9 * TICKS_PER_SEC),
+      durationTicks: String(2 * TICKS_PER_SEC),
+      inPointTicks: String(1 * TICKS_PER_FRAME_30),
+      outPointTicks: String(61 * TICKS_PER_FRAME_30),
+    });
+    expect(clickPlan.placements['map-plan']).toEqual({
+      clipId: 'map-plan',
+      isAudio: false,
+      isAdjustmentLayer: true,
+      targetTrack: 2,
+      targetStartTicks: String(9 * TICKS_PER_SEC),
+      durationTicks: String(2 * TICKS_PER_SEC),
+      inPointTicks: String(10 * TICKS_PER_FRAME_30),
+      outPointTicks: String(70 * TICKS_PER_FRAME_30),
+    });
+    expect(clickPlan.placements['aud-plan'].targetTrack).toBe(0);
+
+    // 2. isDrop: true without .albertbricks -> { ok: true, dropped: false }
+    const noBricksPlan = resolveTrayPlacementPlanAction({ isDrop: true, tray: trayPlan }) as any;
+    expect(noBricksPlan).toEqual({ ok: true, dropped: false });
+
+    // 3. isDrop: true with .albertbricks placeholder on V2 near [10.2s, 10.234s] -> reverts bricks & snaps to 10s cut -> 9s!
+    const bricksPlaceholder = {
+      nodeId: 'bricks-r8',
+      name: 'AlbertTray.albertbricks',
+      start: makeMockTime(10.2),
+      end: makeMockTime(10.234),
+      projectItem: {
+        name: 'AlbertTray.albertbricks',
+        getMediaPath: () => 'C:\\Cache\\AlbertTray.albertbricks',
+      },
+      remove: () => {
+        const idx = vTracks[2].clips.indexOf(bricksPlaceholder);
+        if (idx >= 0) vTracks[2].clips.splice(idx, 1);
+      },
+    };
+    vTracks[2].clips.push(bricksPlaceholder);
+    const dropPlan = resolveTrayPlacementPlanAction({ isDrop: true, tray: trayPlan }) as any;
+    expect(dropPlan.ok).toBe(true);
+    expect(dropPlan.dropped).toBe(true);
+    expect(dropPlan.anchorTicks).toBe(9 * TICKS_PER_SEC);
+    expect(dropPlan.forcedAnchorTicks).toBe(Math.round(10.217 * TICKS_PER_SEC));
+    expect(dropPlan.forcedDropTracks).toEqual({ videoTrack: 2 });
+    expect(dropPlan.placements['map-plan'].targetTrack).toBe(3); // Stacked/placed cleanly from V2 drop track!
+    expect(vTracks[2].clips).toHaveLength(0); // Bricks placeholder was removed!
+  });
+
+  it('Round 8 (v34): insertTraySelectionAction applies effects + labelColor on prePlacedByClipKey UXP clips and syncs companion clips', () => {
+    const prePlacedRotProp = makeProp(0);
+    const prePlacedScaleHProp = Object.assign(makeProp(100), { displayName: 'Scale Height' });
+    const setColorLabelSpy = vi.fn();
+
+    // Pre-existing V0 background + UXP-cloned adjustment clip already living on V2 at 9s!
+    const v0Clips = withNumItems<any>([
+      { nodeId: 'v0-bg1', start: makeMockTime(0), end: makeMockTime(10) },
+      { nodeId: 'v0-bg2', start: makeMockTime(10), end: makeMockTime(20) },
+    ]);
+    const v1Clips = withNumItems<any>([]);
+    const uxpClonedAdjClip: any = {
+      nodeId: 'uxp-cloned-map-1',
+      name: 'Map - Rotating Stripes (ae64f693)',
+      start: makeMockTime(9),
+      end: makeMockTime(11),
+      isAdjustmentLayer: () => true,
+      projectItem: {
+        name: 'Map - Rotating Stripes (ae64f693)',
+        getMediaPath: () => 'G:\\Assets\\Map.aegraphic',
+        setColorLabel: setColorLabelSpy,
+      },
+      components: withNumItems<any>([
+        {
+          displayName: 'Graphic Parameters',
+          matchName: 'AE.ADBE Capsule',
+          properties: withNumItems([Object.assign(prePlacedRotProp, { displayName: 'Rotation' })]),
+        },
+      ]),
+    };
+    const v2Clips = withNumItems<any>([uxpClonedAdjClip]);
+    const a0Clips = withNumItems<any>([]);
+
+    const importedMogrts: string[] = [];
+    const importFilesCalls: string[][] = [];
+    const overwriteCalls: any[] = [];
+    let finalSelection: any[] = [];
+
+    const seqUxp: any = {
+      sequenceID: 'seq-uxp-pp',
+      timebase: String(TICKS_PER_FRAME_30),
+      getSettings: () => ({
+        videoFrameWidth: 3840,
+        videoFrameHeight: 2160,
+        videoFrameRate: { ticks: String(TICKS_PER_FRAME_30), seconds: 1 / 30 },
+      }),
+      getPlayerPosition: () => makeMockTime(10.1),
+      getSelection: () => [],
+      setSelection: (sel: any[]) => {
+        finalSelection = [...sel];
+      },
+      videoTracks: withNumTracks<any>([{ clips: v0Clips }, { clips: v1Clips }, { clips: v2Clips }]),
+      audioTracks: withNumTracks<any>([{ clips: a0Clips }]),
+      importMGT: (mPath: string, startTicks: string, vIdx: number) => {
+        importedMogrts.push(mPath);
+        const mCl = {
+          nodeId: 'ss-partner',
+          name: 'Simple Shapes 1',
+          start: { ticks: String(startTicks), seconds: Number(startTicks) / TICKS_PER_SEC },
+          end: makeMockTime(Number(startTicks) / TICKS_PER_SEC + 2),
+          components: withNumItems<any>([]),
+        };
+        seqUxp.videoTracks[vIdx].clips.push(mCl);
+        return mCl;
+      },
+      overwriteClip: (item: any) => {
+        overwriteCalls.push(item);
+        return null;
+      },
+    };
+    const qeSeqUxp: any = {
+      addTracks: (v: number, _vi: number, a: number) => {
+        for (let i = 0; i < v; i++) seqUxp.videoTracks.push({ clips: withNumItems<any>([]) });
+        for (let i = 0; i < a; i++) seqUxp.audioTracks.push({ clips: withNumItems<any>([]) });
+      },
+      removeAudioTrack: (idx: number) => {
+        seqUxp.audioTracks.splice(idx, 1);
+      },
+      getVideoTrackAt: (vIdx: number) => ({
+        numItems: seqUxp.videoTracks[vIdx].clips.length,
+        getItemAt: (idx: number) => {
+          const dc = seqUxp.videoTracks[vIdx].clips[idx];
+          if (!dc) return null;
+          return {
+            name: dc.name,
+            start: dc.start,
+            addVideoEffect: (fx: { name: string; matchName: string }) => {
+              dc.components.push({
+                displayName: fx.name,
+                matchName: fx.matchName,
+                properties: withNumItems([prePlacedScaleHProp]),
+              });
+            },
+          };
+        },
+      }),
+    };
+
+    const shapeMogrtPath = 'C:\\Cache\\mogrts\\ss-partner.mogrt';
+    installMockGlobals({
+      app: {
+        enableQE: () => {},
+        project: {
+          rootItem: { name: 'Root', type: 2, children: withNumItems<any>([]) },
+          activeSequence: seqUxp,
+          importFiles: (paths: string[]) => {
+            importFilesCalls.push([...paths]);
+            return true;
+          },
+        },
+      },
+      qe: {
+        project: {
+          getActiveSequence: () => qeSeqUxp,
+          getVideoEffectByName: (name: string) =>
+            name === 'AE.ADBE Geometry2' || name === 'Transform'
+              ? { name: 'Transform', matchName: 'AE.ADBE Geometry2' }
+              : null,
+        },
+      },
+      File: function (p: string) {
+        return { fsName: p, get exists() { return p === shapeMogrtPath; } };
+      },
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    });
+
+    const insRes = insertTraySelectionAction({
+      forcedAnchorTicks: 9 * TICKS_PER_SEC,
+      isDropContext: false,
+      packagedMogrtPathsByKey: {
+        'ss-1': shapeMogrtPath,
+        'map-1': 'C:\\Cache\\mogrts\\unused-opaque.mogrt',
+      },
+      prePlacedByClipKey: {
+        'map-1': {
+          trackIndex: 2,
+          startTicks: String(9 * TICKS_PER_SEC),
+          endTicks: String(11 * TICKS_PER_SEC),
+          isAdjustmentLayer: true,
+        },
+      },
+      tray: {
+        id: 'tray-uxp-pp',
+        name: 'UXP + Companion',
+        totalDurationTicks: String(2 * TICKS_PER_SEC),
+        transitionCutOffsetTicks: String(1 * TICKS_PER_SEC),
+        defaultInsertOptions: {
+          action: 'insert',
+          alignAt: 'transition-cut',
+          durationMode: 'saved',
+          trackPlacement: 'relative',
+          collisionMode: 'stack-up',
+        },
+        clips: [
+          {
+            id: 'ss-1',
+            clipName: 'Simple Shapes 1',
+            kind: 'mogrt',
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\Simple Shapes 1.aegraphic',
+            effects: [],
+          },
+          {
+            id: 'map-1',
+            clipName: 'Map - Rotating Stripes (ae64f693)',
+            kind: 'mogrt',
+            isAudio: false,
+            isAdjustmentLayer: true,
+            labelColor: 7,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 1,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\Map.aegraphic',
+            effects: [
+              {
+                effectName: 'Graphic Parameters',
+                matchName: 'AE.ADBE Capsule',
+                isAudio: false,
+                properties: [
+                  { paramIndex: 0, displayName: 'Rotation', kind: 'number', value: 72, isTimeVarying: false },
+                ],
+              },
+              {
+                effectName: 'Transform',
+                matchName: 'AE.ADBE Geometry2',
+                isAudio: false,
+                properties: [
+                  { paramIndex: 0, displayName: 'Scale Height', kind: 'number', value: 155, isTimeVarying: false },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    expect(insRes.ok).toBe(true);
+    expect(insRes.insertedCount).toBe(2);
+    expect(insRes.skippedClips).toEqual([]);
+    expect(insRes.warnings).toEqual([]);
+    expect(importFilesCalls).toEqual([]);
+    expect(overwriteCalls).toEqual([]);
+    expect(importedMogrts).toEqual([shapeMogrtPath]); // Only ss-1 ran importMGT, map-1 used prePlaced UXP clip!
+    expect(prePlacedRotProp.getValue()).toBe(72);
+    expect(prePlacedScaleHProp.getValue()).toBe(155);
+    expect(setColorLabelSpy).toHaveBeenCalledWith(7);
+    expect(finalSelection).toHaveLength(2);
+    expect(finalSelection).toContain(uxpClonedAdjClip);
+    expect(v1Clips[0].start.ticks).toBe(String(9 * TICKS_PER_SEC)); // Companion clip did NOT collide with UXP-placed V2!
+
+    // Missing prePlaced clip emits warning and falls back cleanly
+    const missingPreRes = insertTraySelectionAction({
+      forcedAnchorTicks: 22 * TICKS_PER_SEC,
+      packagedMogrtPathsByKey: { 'missing-uxp': shapeMogrtPath },
+      prePlacedByClipKey: {
+        'missing-uxp': {
+          trackIndex: 2,
+          startTicks: String(22 * TICKS_PER_SEC),
+        },
+      },
+      tray: {
+        id: 'tray-uxp-missing',
+        name: 'Missing PrePlaced',
+        clips: [
+          {
+            id: 'missing-uxp',
+            clipName: 'Missing PrePlaced Clip',
+            kind: 'mogrt',
+            isAudio: false,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: 'G:\\Assets\\Shape.aegraphic',
+            effects: [],
+          },
+        ],
+      },
+    });
+    expect(missingPreRes.ok).toBe(true);
+    expect(missingPreRes.insertedCount).toBe(1);
+    expect((missingPreRes.warnings as string[]).some((w) => /UXP/i.test(w))).toBe(true);
+  });
+
+  it('Round 8 (v34): cepBridge spills >24KB payloads preserving prePlacedByClipKey, forcedAnchorTicks, forcedDropTracks, isDropContext, and resolveTrayPlacementPlan', async () => {
+    const prevCep = (globalThis as Record<string, unknown>).__adobe_cep__;
+    const sentScripts: string[] = [];
+    const capturedFilesData: Array<{ method: string; fileData: Record<string, unknown>; argObj: Record<string, unknown> }> = [];
+
+    function extractArg(script: string, method: string): Record<string, unknown> {
+      const prefix = `$.albert.${method}(`;
+      const idx = script.indexOf(prefix);
+      const inner = script.slice(idx + prefix.length, -1);
+      return JSON.parse(JSON.parse(inner) as string) as Record<string, unknown>;
+    }
+
+    try {
+      (globalThis as Record<string, unknown>).__adobe_cep__ = {
+        evalScript: (script: string, cb: (r: string) => void) => {
+          sentScripts.push(script);
+          if (script.includes('$.albert.initialize')) {
+            cb(JSON.stringify({ result: { ok: true, hostVersion: cepBridge.EXPECTED_HOST_VERSION, jsxStamp: '' } }));
+            return;
+          }
+          const m = /\$\.albert\.([A-Za-z0-9_]+)\(/.exec(script);
+          const method = m ? m[1] : '';
+          const argObj = method ? extractArg(script, method) : {};
+          const filePath = typeof argObj.trayFilePath === 'string' ? argObj.trayFilePath : '';
+          const fileData = filePath && fs.existsSync(filePath)
+            ? (JSON.parse(fs.readFileSync(filePath, 'utf8')) as Record<string, unknown>)
+            : {};
+          capturedFilesData.push({ method, fileData, argObj });
+          if (method === 'resolveTrayPlacementPlan') {
+            cb(JSON.stringify({ result: { ok: true, anchorTicks: 1000, placements: {} } }));
+            return;
+          }
+          cb(JSON.stringify({ result: { ok: true, mode: 'insert', insertedCount: 1, skippedClips: [], warnings: [] } }));
+        },
+      };
+
+      const hugeTray = {
+        id: 'tray-huge-r8',
+        name: 'Huge R8 Tray',
+        folder: '',
+        host: 'PPRO' as const,
+        createdAt: '',
+        updatedAt: '',
+        totalDurationTicks: String(2 * TICKS_PER_SEC),
+        videoClipCount: 1,
+        audioClipCount: 0,
+        savedStartTicks: '0',
+        defaultInsertOptions: {
+          action: 'insert' as const,
+          alignAt: 'playhead' as const,
+          durationMode: 'saved' as const,
+          trackPlacement: 'relative' as const,
+          collisionMode: 'stack-up' as const,
+        },
+        clips: [
+          {
+            id: 'c-big',
+            clipName: 'B'.repeat(30000),
+            kind: 'mogrt' as const,
+            isAudio: false,
+            isAdjustmentLayer: true,
+            startOffsetTicks: '0',
+            durationTicks: String(2 * TICKS_PER_SEC),
+            inPointTicks: '0',
+            outPointTicks: String(2 * TICKS_PER_SEC),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            effects: [],
+          },
+        ],
+      };
+
+      // Case 1: Normal spill (tray goes to temp file, prePlacedByClipKey / forced* stay in argObj)
+      const insSpill = await cepBridge.hostApi.insertTraySelection({
+        tray: hugeTray,
+        prePlacedByClipKey: {
+          'c-big': { trackIndex: 2, startTicks: '1000', endTicks: '2000', isAdjustmentLayer: true },
+        },
+        forcedAnchorTicks: 1000,
+        forcedDropTracks: { videoTrack: 2, audioTrack: 0 },
+        isDropContext: true,
+        uxpWarnings: ['warn-uxp'],
+      });
+      expect(insSpill.ok).toBe(true);
+      expect(capturedFilesData[0].method).toBe('insertTraySelection');
+      expect(capturedFilesData[0].argObj.prePlacedByClipKey).toEqual({
+        'c-big': { trackIndex: 2, startTicks: '1000', endTicks: '2000', isAdjustmentLayer: true },
+      });
+      expect(capturedFilesData[0].argObj.forcedAnchorTicks).toBe(1000);
+      expect(capturedFilesData[0].argObj.forcedDropTracks).toEqual({ videoTrack: 2, audioTrack: 0 });
+      expect(capturedFilesData[0].argObj.isDropContext).toBe(true);
+      expect(capturedFilesData[0].argObj.uxpWarnings).toEqual(['warn-uxp']);
+
+      // Case 2: Double spill (oversized map also forces wrapper into temp JSON file + still preserves forced* on argObj!)
+      const oversizedMap: Record<string, string> = {};
+      for (let i = 0; i < 600; i++) {
+        oversizedMap[`clip-${i}`] = `C:\\Cache\\synthetic\\very-long-path-segment-for-spill-${i}.prproj`;
+      }
+      const planSpill = await cepBridge.hostApi.resolveTrayPlacementPlan({
+        tray: hugeTray,
+        isDrop: true,
+        syntheticPathsByKey: oversizedMap,
+        prePlacedByClipKey: {
+          'c-big': { trackIndex: 1, startTicks: '5000' },
+        },
+        forcedAnchorTicks: 5000,
+        forcedDropTracks: { videoTrack: 1 },
+        isDropContext: true,
+      });
+      expect(planSpill.ok).toBe(true);
+      expect(capturedFilesData[1].method).toBe('resolveTrayPlacementPlan');
+      expect(capturedFilesData[1].fileData.prePlacedByClipKey).toEqual({
+        'c-big': { trackIndex: 1, startTicks: '5000' },
+      });
+      expect(capturedFilesData[1].fileData.isDrop).toBe(true);
+      expect(capturedFilesData[1].argObj.forcedAnchorTicks).toBe(5000);
+      expect(capturedFilesData[1].argObj.isDrop).toBe(true);
+      expect(capturedFilesData[1].argObj.forcedDropTracks).toEqual({ videoTrack: 1 });
+    } finally {
+      (globalThis as Record<string, unknown>).__adobe_cep__ = prevCep;
+    }
+  });
+
+  it('Round 9 (v35): uxp-bridge/index.js imports via Project.importSequences with openSequence/closeSequence/root cleanup and emits diagnostic fallback on failure', async () => {
+    let activePproMock: any = null;
+    const bridgeCode = fs.readFileSync(path.resolve('uxp-bridge/index.js'), 'utf8');
+    const cjsModule: { exports: Record<string, unknown> } = { exports: {} };
+    vm.runInNewContext(bridgeCode, {
+      module: cjsModule,
+      exports: cjsModule.exports,
+      require: (id: string) => {
+        if (id === 'premierepro') return activePproMock;
+        throw new Error(`Unexpected require in UXP bridge test: ${id}`);
+      },
+      setTimeout,
+      clearTimeout,
+      console,
+      Date,
+      Math,
+      Number,
+      String,
+      Array,
+      Object,
+      Set,
+      JSON,
+      Promise,
+    });
+    const uxpBridge = cjsModule.exports as {
+      cloneAdjustmentSequenceClip: (payload: Record<string, unknown>) => Promise<Record<string, unknown>>;
+    };
+
+    // Case 1: importSequences populates sequence asynchronously, openSequence needed to read V1 clip, and root wrapper cleanup moves .aegraphic -> Trays
+    const clonedItem = {
+      getStartTime: async () => ({ ticks: String(9 * TICKS_PER_SEC) }),
+      getEndTime: async () => ({ ticks: String(11 * TICKS_PER_SEC) }),
+      isAdjustmentLayer: async () => true,
+    };
+    const destItems: any[] = [];
+    const srcTrackItem = {
+      nodeId: 'src-adj-item',
+      isAdjustmentLayer: async () => true,
+    };
+
+    const traysItems: any[] = [];
+    const traysFolder: any = {
+      name: 'Trays',
+      getItems: async () => traysItems,
+    };
+    const rootItems: any[] = [traysFolder];
+    let wrapperFolder: any = null;
+    let importedAeAsset: any = null;
+    let importedSeqClipItem: any = null;
+    let importedSeqOpened = false;
+    let importedSeqDeleted = false;
+    const seqCallOrder: string[] = [];
+    const activeSeqGuid = '{11111111-2222-3333-4444-555555555555}';
+    const importedSeqGuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    let pollChecksBeforeReady = 0;
+
+    const importedSeqObj: any = {
+      guid: { toString: () => importedSeqGuid },
+      name: 'AlbertAdjSeq',
+      getVideoTrack: async () => ({
+        getTrackItems: async () => (importedSeqOpened ? [srcTrackItem] : []),
+      }),
+    };
+
+    const activeSeqObj: any = {
+      guid: { toString: () => activeSeqGuid },
+      getVideoTrackCount: async () => 3,
+      getVideoTrack: async (vIdx: number) => ({
+        getTrackItems: async () => (vIdx === 2 ? destItems : []),
+      }),
+    };
+
+    const rootFolderObj: any = {
+      name: 'Root',
+      getItems: async () => rootItems,
+      createBin: async (nm: string) => {
+        const b = { name: nm, items: [] as any[], getItems: async () => b.items };
+        rootItems.push(b);
+        return b;
+      },
+      createRemoveItemAction: (target: any) => ({ op: 'removeRoot', target }),
+    };
+
+    let sequencesList: any[] = [activeSeqObj];
+    const importSequencesCalls: Array<{ p: string; guids: string[] }> = [];
+    const importFilesCalls: string[][] = [];
+
+    activePproMock = {
+      Constants: { TrackItemType: { CLIP: 1 } },
+      TickTime: { createWithTicks: (t: string) => ({ ticks: t }) },
+      FolderItem: {
+        cast: (it: any) => (it && typeof it.getItems === 'function' ? it : null),
+      },
+      ClipProjectItem: {
+        cast: (it: any) => (it && typeof it.isSequence === 'function' ? it : null),
+      },
+      SequenceEditor: {
+        getEditor: () => ({
+          createCloneTrackItemAction: (_src: any, startTime: any, vTrackIdx: number) => ({
+            op: 'clone',
+            startTicks: startTime.ticks,
+            vTrackIdx,
+          }),
+        }),
+      },
+      Project: {
+        getActiveProject: async () => ({
+          getActiveSequence: async () => activeSeqObj,
+          getRootItem: async () => rootFolderObj,
+          getSequences: async () => {
+            if (importSequencesCalls.length > 0 && pollChecksBeforeReady < 2) {
+              pollChecksBeforeReady += 1;
+              return [activeSeqObj];
+            }
+            return sequencesList;
+          },
+          importSequences: async (p: string, guids: string[]) => {
+            importSequencesCalls.push({ p, guids });
+            importedAeAsset = { name: 'Map.aegraphic', isSequence: async () => false };
+            importedSeqClipItem = { name: 'AlbertAdjSeq', isSequence: async () => true };
+            wrapperFolder = {
+              name: 'adjseq.prproj',
+              items: [importedAeAsset, importedSeqClipItem],
+              getItems: async () => wrapperFolder.items,
+              createMoveItemAction: (it: any, dest: any) => ({ op: 'move', it, src: wrapperFolder, dest }),
+            };
+            rootItems.push(wrapperFolder);
+            sequencesList = [activeSeqObj, importedSeqObj];
+            return true;
+          },
+          importFiles: async (paths: string[]) => {
+            importFilesCalls.push(paths);
+            return true;
+          },
+          openSequence: async (seq: any) => {
+            seqCallOrder.push(`open:${seq.name}`);
+            if (seq === importedSeqObj) importedSeqOpened = true;
+          },
+          closeSequence: async (seq: any) => {
+            seqCallOrder.push(`close:${seq.name}`);
+          },
+          setActiveSequence: async (seq: any) => {
+            seqCallOrder.push(`active:${seq === activeSeqObj ? 'main' : seq.name}`);
+          },
+          deleteSequence: async (seq: any) => {
+            seqCallOrder.push(`delete:${seq.name}`);
+            if (seq === importedSeqObj) {
+              importedSeqDeleted = true;
+              sequencesList = [activeSeqObj];
+              if (wrapperFolder) {
+                wrapperFolder.items = wrapperFolder.items.filter((x: any) => x !== importedSeqClipItem);
+              }
+            }
+          },
+          lockedAccess: (fn: () => void) => fn(),
+          executeTransaction: (fn: (compound: { addAction: (a: any) => void }) => void) => {
+            const actions: any[] = [];
+            fn({ addAction: (a: any) => actions.push(a) });
+            for (const act of actions) {
+              if (act.op === 'clone') {
+                destItems.push(clonedItem);
+              } else if (act.op === 'move' && act.dest === traysFolder) {
+                traysItems.push(act.it);
+                act.src.items = act.src.items.filter((x: any) => x !== act.it);
+              } else if (act.op === 'removeRoot') {
+                const idx = rootItems.indexOf(act.target);
+                if (idx >= 0) rootItems.splice(idx, 1);
+              }
+            }
+            return true;
+          },
+        }),
+      },
+    };
+
+    const cloneOk = await uxpBridge.cloneAdjustmentSequenceClip({
+      sequencePrprojPath: 'C:\\Cache\\adjseq.prproj',
+      sequenceName: 'AlbertAdjSeq',
+      sequenceGuid: importedSeqGuid,
+      targetSequenceGuid: activeSeqGuid,
+      targetStartTicks: String(9 * TICKS_PER_SEC),
+      targetVideoTrackIndex: 2,
+      targetBinSegments: ['Trays'],
+      frameRateTicks: TICKS_PER_FRAME_30,
+    });
+
+    expect(cloneOk).toEqual({
+      ok: true,
+      trackIndex: 2,
+      startTicks: String(9 * TICKS_PER_SEC),
+      endTicks: String(11 * TICKS_PER_SEC),
+      isAdjustmentLayer: true,
+    });
+    expect(importSequencesCalls).toEqual([{ p: 'C:\\Cache\\adjseq.prproj', guids: [importedSeqGuid] }]);
+    expect(importFilesCalls).toEqual([]); // Never fell back to importFiles!
+    expect(importedSeqDeleted).toBe(true);
+    expect(traysItems).toContain(importedAeAsset);
+    expect(rootItems).toEqual([traysFolder]); // Wrapper folder removed after empty!
+    expect(seqCallOrder).toEqual([
+      'open:AlbertAdjSeq',
+      'active:main',
+      'close:AlbertAdjSeq',
+      'active:main',
+      'delete:AlbertAdjSeq',
+      'active:main',
+    ]);
+
+    // Case 2: Both importSequences and importFiles fail to yield sequence -> rich diagnostic IMPORTED_SEQUENCE_NOT_FOUND
+    rootItems.length = 1;
+    sequencesList = [activeSeqObj];
+    activePproMock.Project.getActiveProject = async () => ({
+      getActiveSequence: async () => activeSeqObj,
+      getRootItem: async () => rootFolderObj,
+      getSequences: async () => sequencesList,
+      importSequences: async () => false,
+      importFiles: async (_paths: string[], _s: boolean, bin: any) => {
+        bin.items.push({ name: 'Map.aegraphic', isSequence: async () => false });
+        return true;
+      },
+      lockedAccess: (fn: () => void) => fn(),
+      executeTransaction: (fn: (c: any) => void) => {
+        const acts: any[] = [];
+        fn({ addAction: (a: any) => acts.push(a) });
+        for (const a of acts) {
+          if (a.op === 'move') {
+            traysItems.push(a.it);
+            a.src.items = a.src.items.filter((x: any) => x !== a.it);
+          } else if (a.op === 'removeRoot') {
+            const i = rootItems.indexOf(a.target);
+            if (i >= 0) rootItems.splice(i, 1);
+          }
+        }
+        return true;
+      },
+    });
+
+    const failDiag = await uxpBridge.cloneAdjustmentSequenceClip({
+      sequencePrprojPath: 'C:\\Cache\\adjseq-missing.prproj',
+      sequenceName: 'MissingSeq',
+      sequenceGuid: '99999999-8888-7777-6666-555555555555',
+      targetSequenceGuid: activeSeqGuid,
+      targetStartTicks: '0',
+      targetVideoTrackIndex: 0,
+      targetBinSegments: ['Trays'],
+    });
+    expect(failDiag.ok).toBe(false);
+    expect(failDiag.code).toBe('IMPORTED_SEQUENCE_NOT_FOUND');
+    expect(String(failDiag.message)).toContain('diag=');
+    expect(String(failDiag.message)).toContain('"impSeqRes":false');
+    expect(String(failDiag.message)).toContain('"impFilesRes":true');
+    expect(String(failDiag.message)).toContain('Map.aegraphic');
+  });
+
+  it('Round 10 (v36): uxp-bridge/index.js converts sequenceGuid via ppro.Guid.fromString, captures lockedAccess inner tx result, and offsets clone timing relative to srcTrackItem', async () => {
+    const bridgeCode = fs.readFileSync(path.resolve('uxp-bridge/index.js'), 'utf8');
+    const cjsModule: { exports: Record<string, unknown> } = { exports: {} };
+
+    class MockPproGuid {
+      constructor(public readonly value: string) {}
+      toString() {
+        return this.value;
+      }
+    }
+
+    const activeSeqGuid = '11111111-2222-3333-4444-555555555555';
+    const importedSeqGuid = 'd71a3c74-3877-4897-9c25-c01d0154f16a';
+    const targetStartTicks = 9 * TICKS_PER_SEC;
+    const srcStartTicks = 2 * TICKS_PER_SEC;
+    const destItems: any[] = [];
+    const traysItems: any[] = [];
+    const clonedItem = {
+      getStartTime: async () => ({ ticks: String(targetStartTicks) }),
+      getEndTime: async () => ({ ticks: String(11 * TICKS_PER_SEC) }),
+      isAdjustmentLayer: async () => true,
+    };
+    const srcTrackItem = {
+      nodeId: 'src-adj-v1',
+      getStartTime: async () => ({ ticks: String(srcStartTicks) }),
+      getTrackIndex: async () => 1,
+      isAdjustmentLayer: async () => true,
+    };
+    const importedSeqObj: any = {
+      guid: new MockPproGuid(importedSeqGuid),
+      name: 'AlbertAdjSeq',
+      getVideoTrack: async () => ({
+        getTrackItems: async () => [srcTrackItem],
+      }),
+    };
+    const activeSeqObj: any = {
+      guid: new MockPproGuid(activeSeqGuid),
+      getVideoTrackCount: async () => 4,
+      getVideoTrack: async (vIdx: number) => ({
+        getTrackItems: async () => (vIdx === 3 ? destItems : []),
+      }),
+    };
+    const traysFolder: any = { name: 'Trays', getItems: async () => traysItems };
+    const rootFolderObj: any = {
+      name: 'Root',
+      getItems: async () => [traysFolder],
+      createBin: async (nm: string) => ({ name: nm, getItems: async () => [] }),
+    };
+
+    let seqs: any[] = [activeSeqObj];
+    const cloneActionArgs: any[] = [];
+    const pproStrictMock: any = {
+      Constants: { TrackItemType: { CLIP: 1 } },
+      TickTime: { createWithTicks: (t: string) => ({ ticks: t }) },
+      Guid: {
+        fromString: (s: string) => new MockPproGuid(s),
+      },
+      FolderItem: {
+        cast: (it: any) => (it && typeof it.getItems === 'function' ? it : null),
+      },
+      ClipProjectItem: {
+        cast: (it: any) => (it && typeof it.isSequence === 'function' ? it : null),
+      },
+      SequenceEditor: {
+        getEditor: () => ({
+          createCloneTrackItemAction: (
+            src: any,
+            timeOffset: any,
+            vOffset: number,
+            aOffset: number,
+            isVideo: boolean,
+            isInsert: boolean,
+          ) => {
+            cloneActionArgs.push({
+              src,
+              timeOffsetTicks: timeOffset.ticks,
+              vOffset,
+              aOffset,
+              isVideo,
+              isInsert,
+            });
+            return { op: 'clone' };
+          },
+        }),
+      },
+      Project: {
+        getActiveProject: async () => ({
+          getActiveSequence: async () => activeSeqObj,
+          getRootItem: async () => rootFolderObj,
+          getSequences: async () => seqs,
+          getSequence: async (guidArg: unknown) => {
+            if (!(guidArg instanceof MockPproGuid)) {
+              throw new Error('Illegal Parameter type');
+            }
+            return seqs.find((s) => s.guid.toString() === guidArg.toString()) || null;
+          },
+          importSequences: async (_p: string, guidArgs: unknown[]) => {
+            if (!Array.isArray(guidArgs) || guidArgs.some((g) => !(g instanceof MockPproGuid))) {
+              throw new Error('Illegal Parameter type');
+            }
+            seqs = [activeSeqObj, importedSeqObj];
+            return true;
+          },
+          deleteSequence: async (seq: any) => {
+            if (seq === importedSeqObj) seqs = [activeSeqObj];
+          },
+          // Mirror Premiere 27's scopeBackendAccess(() => { fn(); }) which discards fn()'s return value
+          lockedAccess: (fn: () => void) => {
+            fn();
+          },
+          executeTransaction: async (fn: (c: { addAction: (a: any) => void }) => void) => {
+            const acts: any[] = [];
+            fn({ addAction: (a: any) => acts.push(a) });
+            if (acts.some((a) => a.op === 'clone')) {
+              destItems.push(clonedItem);
+            }
+            return true;
+          },
+        }),
+      },
+    };
+
+    vm.runInNewContext(bridgeCode, {
+      module: cjsModule,
+      exports: cjsModule.exports,
+      require: (id: string) => {
+        if (id === 'premierepro') return pproStrictMock;
+        throw new Error(`Unexpected require: ${id}`);
+      },
+      setTimeout,
+      clearTimeout,
+      console,
+      Date,
+      Math,
+      Number,
+      String,
+      Array,
+      Object,
+      Set,
+      JSON,
+      Promise,
+    });
+    const uxpBridge = cjsModule.exports as {
+      cloneAdjustmentSequenceClip: (payload: Record<string, unknown>) => Promise<Record<string, unknown>>;
+    };
+
+    const res = await uxpBridge.cloneAdjustmentSequenceClip({
+      sequencePrprojPath: 'C:\\Cache\\adjseq.prproj',
+      sequenceName: 'AlbertAdjSeq',
+      sequenceGuid: importedSeqGuid,
+      targetSequenceGuid: activeSeqGuid,
+      targetStartTicks: String(targetStartTicks),
+      targetVideoTrackIndex: 3,
+      targetBinSegments: ['Trays'],
+      frameRateTicks: TICKS_PER_FRAME_30,
+    });
+
+    expect(res).toEqual({
+      ok: true,
+      trackIndex: 3,
+      startTicks: String(targetStartTicks),
+      endTicks: String(11 * TICKS_PER_SEC),
+      isAdjustmentLayer: true,
+    });
+    expect(cloneActionArgs).toEqual([
+      {
+        src: srcTrackItem,
+        timeOffsetTicks: String(targetStartTicks - srcStartTicks),
+        vOffset: 2,
+        aOffset: 0,
+        isVideo: true,
+        isInsert: false,
+      },
+    ]);
+
+    // Also verify executeTransaction returning false is detected even through Premiere's void lockedAccess wrapper
+    pproStrictMock.Project.getActiveProject = async () => ({
+      getActiveSequence: async () => activeSeqObj,
+      getRootItem: async () => rootFolderObj,
+      getSequences: async () => seqs,
+      importSequences: async (_p: string, guidArgs: unknown[]) => {
+        if (!Array.isArray(guidArgs) || guidArgs.some((g) => !(g instanceof MockPproGuid))) {
+          throw new Error('Illegal Parameter type');
+        }
+        seqs = [activeSeqObj, importedSeqObj];
+        return true;
+      },
+      deleteSequence: async () => {
+        seqs = [activeSeqObj];
+      },
+      lockedAccess: (fn: () => void) => {
+        fn();
+      },
+      executeTransaction: async () => false,
+    });
+
+    const failTx = await uxpBridge.cloneAdjustmentSequenceClip({
+      sequencePrprojPath: 'C:\\Cache\\adjseq.prproj',
+      sequenceName: 'AlbertAdjSeq',
+      sequenceGuid: importedSeqGuid,
+      targetSequenceGuid: activeSeqGuid,
+      targetStartTicks: String(targetStartTicks),
+      targetVideoTrackIndex: 3,
+      targetBinSegments: ['Trays'],
+      frameRateTicks: TICKS_PER_FRAME_30,
+    });
+    expect(failTx.ok).toBe(false);
+    expect(failTx.code).toBe('CLONE_TX_FAILED');
+  });
+
+  it('Round 12 (v38): defers pending adjustment MOGRTs when allowPendingAdjustmentLayer=true, isolates selection, and verifies/cleans up after ControlSurface command', () => {
+    let shapeSelected = false;
+    let mapSelected = false;
+    let mapIsAdj = false;
+    let mapRemoved = false;
+    let lastSetSelection: any[] = [];
+
+    const capsuleParam = makeProp(50);
+    const scaleProp = Object.assign(makeProp(100), { displayName: 'Scale' });
+
+    const shapeClip: any = {
+      name: 'Simple Shapes 1 (4004ab0a)',
+      nodeId: 'node-shape-1',
+      start: makeMockTime(5),
+      end: makeMockTime(5.5),
+      inPoint: makeMockTime(0),
+      outPoint: makeMockTime(0.5),
+      isAdjustmentLayer: () => false,
+      setSelected: vi.fn((val: boolean) => {
+        shapeSelected = Boolean(val);
+      }),
+      components: withNumItems([]),
+    };
+
+    const mapClip: any = {
+      name: 'Map - Random Rotating Stripes (ae64f693)',
+      nodeId: 'node-map-1',
+      start: makeMockTime(5),
+      end: makeMockTime(5.5),
+      inPoint: makeMockTime(0),
+      outPoint: makeMockTime(0.5),
+      isAdjustmentLayer: () => mapIsAdj,
+      setSelected: vi.fn((val: boolean) => {
+        mapSelected = Boolean(val);
+      }),
+      remove: vi.fn(() => {
+        mapRemoved = true;
+      }),
+      components: withNumItems([
+        {
+          matchName: 'AE.ADBE Capsule',
+          displayName: 'Graphic Parameters',
+          properties: withNumItems([Object.assign(capsuleParam, { displayName: 'Rotation Seed' })]),
+        },
+        {
+          matchName: 'AE.ADBE Geometry2',
+          displayName: 'Transform',
+          properties: withNumItems([scaleProp]),
+        },
+      ]),
+    };
+
+    const vTrackClips: Array<any[] & { numItems: number }> = [
+      withNumItems<any>([]),
+      withNumItems<any>([]),
+      withNumItems<any>([]),
+    ];
+    const seq: any = {
+      name: 'Main 4K',
+      frameSizeHorizontal: 3840,
+      frameSizeVertical: 2160,
+      timebase: '8475667200',
+      videoTracks: withNumTracks(vTrackClips.map((clips) => ({ clips }))),
+      audioTracks: withNumTracks([]),
+      getPlayerPosition: () => makeMockTime(5),
+      setSelection: vi.fn((clips: any[]) => {
+        lastSetSelection = clips;
+      }),
+      importMGT: vi.fn((_mgtPath: string, _startTicks: string, trackIdx: number) => {
+        const clip = trackIdx === 0 ? shapeClip : mapClip;
+        vTrackClips[trackIdx].push(clip);
+        return clip;
+      }),
+    };
+
+    installMockGlobals({
+      app: { project: { rootItem: { children: withNumItems([]) }, activeSequence: seq } },
+      qe: { project: { getActiveSequence: () => null } },
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+      File: function (this: { exists: boolean }, _p: string) {
+        this.exists = true;
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    });
+
+    const trayPayload = {
+        id: 'tray-r12',
+        name: 'Simple Shapes 1',
+        clips: [
+          {
+            id: 'c-shape',
+            clipName: 'Simple Shapes 1 (4004ab0a)',
+            kind: 'mogrt',
+            isAudio: false,
+            videoTrackOffset: 0,
+            startOffsetTicks: '0',
+            durationTicks: String(Math.round(TICKS_PER_SEC * 0.5)),
+            mogrtPath: 'C:\\Cache\\simple.mogrt',
+            effects: [],
+          },
+          {
+            id: 'c-map',
+            clipName: 'Map - Random Rotating Stripes (ae64f693)',
+            kind: 'mogrt',
+            isAudio: false,
+            isAdjustmentLayer: true,
+            videoTrackOffset: 1,
+            startOffsetTicks: '0',
+            durationTicks: String(Math.round(TICKS_PER_SEC * 0.5)),
+            mogrtPath: 'C:\\Cache\\map.aegraphic',
+            effects: [
+              {
+                matchName: 'AE.ADBE Capsule',
+                displayName: 'Graphic Parameters',
+                properties: [{ displayName: 'Rotation Seed', value: 77 }],
+              },
+              {
+                matchName: 'AE.ADBE Geometry2',
+                displayName: 'Transform',
+                properties: [{ displayName: 'Scale', value: 145 }],
+              },
+            ],
+          },
+        ],
+      };
+
+      const insertRes = insertTraySelectionAction({
+        tray: trayPayload,
+        packagedMogrtPathsByKey: { 'c-map': 'C:\\Cache\\map-packaged.mogrt' },
+        allowPendingAdjustmentLayer: true,
+      }) as any;
+
+      expect(insertRes.ok).toBe(true);
+      expect(insertRes.insertedCount).toBe(2);
+      expect(insertRes.skippedClips).toEqual([]);
+      expect(capsuleParam.getValue()).toBe(77);
+      expect(scaleProp.getValue()).toBe(145);
+      expect(insertRes.pendingAdjustmentClips).toEqual([
+        {
+          clipId: 'c-map',
+          clipName: 'Map - Random Rotating Stripes (ae64f693)',
+          trackIndex: 1,
+          startTicks: String(5 * TICKS_PER_SEC),
+          endTicks: String(Math.round(5.5 * TICKS_PER_SEC)),
+          nodeId: 'node-map-1',
+        },
+      ]);
+      expect(insertRes.placedClipLocators).toHaveLength(2);
+
+      // Step 2: isolate selection strictly on Map clip (shape deselected!)
+      const selRes = selectTrayAdjustmentTargetAction({
+        trackType: 'video',
+        trackIndex: 1,
+        startTicks: String(5 * TICKS_PER_SEC),
+        nodeId: 'node-map-1',
+      }) as any;
+      expect(selRes).toMatchObject({ ok: true, found: true, alreadyAdjustment: false });
+      expect(shapeSelected).toBe(false);
+      expect(mapSelected).toBe(true);
+      expect(lastSetSelection).toEqual([mapClip]);
+
+      // Simulate Premiere ControlSurface flipping AdjustmentLayer = true
+      mapIsAdj = true;
+
+      // Calling select again sees alreadyAdjustment: true and avoids toggling OFF
+      const selAgain = selectTrayAdjustmentTargetAction({
+        trackType: 'video',
+        trackIndex: 1,
+        startTicks: String(5 * TICKS_PER_SEC),
+        nodeId: 'node-map-1',
+      }) as any;
+      expect(selAgain).toMatchObject({ ok: true, found: true, alreadyAdjustment: true });
+
+      const finOk = finalizeTrayAdjustmentTargetAction({
+        trackType: 'video',
+        trackIndex: 1,
+        startTicks: String(5 * TICKS_PER_SEC),
+        nodeId: 'node-map-1',
+        commandOk: true,
+        restoreClipLocators: insertRes.placedClipLocators,
+      }) as any;
+      expect(finOk).toMatchObject({ ok: true, converted: true, removed: false, statusAfter: true });
+      expect(shapeSelected).toBe(true);
+      expect(mapSelected).toBe(true);
+      expect(lastSetSelection).toEqual([shapeClip, mapClip]);
+
+      // Step 3: if conversion still shows isAdjustmentLayer === false, removes opaque clip cleanly
+      mapIsAdj = false;
+      const finFail = finalizeTrayAdjustmentTargetAction({
+        trackType: 'video',
+        trackIndex: 1,
+        startTicks: String(5 * TICKS_PER_SEC),
+        nodeId: 'node-map-1',
+        commandOk: false,
+        commandError: 'SPErr=-1',
+        removeOnFailure: true,
+      }) as any;
+    expect(finFail).toMatchObject({ ok: false, converted: false, removed: true, statusAfter: false });
+    expect(mapRemoved).toBe(true);
+  });
+
+  it('imports 4K solid placed under project.rootItem (candSeen=0 in targetBin), reuses pre-existing Solido Color Matte (1129270354) in Albert/Itens, and normalizes text-mogrt File.fsName', () => {
+    // 1. Premiere drops imported solid-3840x2160-29.97-000000-n40ca66a2.prproj under project.rootItem instead of targetBin
+    const rootChildren: any[] = [];
+    const itensChildren: any[] = [];
+    const itensBin = {
+      nodeId: 'bin-itens-root-drop',
+      name: 'Itens',
+      type: 2,
+      children: withNumItems<any>(itensChildren),
+    };
+    const albertBin = {
+      nodeId: 'bin-albert-root-drop',
+      name: 'Albert',
+      type: 2,
+      children: withNumItems<any>([itensBin]),
+    };
+    rootChildren.push(albertBin);
+    const rootItem = {
+      nodeId: 'root-drop-test',
+      name: 'Root',
+      type: 2,
+      children: withNumItems<any>(rootChildren),
+    };
+
+    const placedItems: any[] = [];
+    const movedBins: any[] = [];
+    const importCalls: string[][] = [];
+    const v0Clips: any[] = [];
+    const makeVideoTrack = (clipsArr: any[]) => ({
+      clips: withNumItems<any>(clipsArr),
+      overwriteClip: (item: any) => {
+        placedItems.push(item);
+        const cl = {
+          nodeId: `solid-clip-${placedItems.length}`,
+          name: item.name,
+          start: makeMockTime(0),
+          end: makeMockTime(5),
+          components: withNumItems<any>([]),
+        };
+        clipsArr.push(cl);
+        return cl;
+      },
+    });
+    const seq: any = {
+      sequenceID: 'seq-solid-4k',
+      getPlayerPosition: () => makeMockTime(0),
+      getSelection: () => [],
+      setSelection: () => {},
+      getSettings: () => ({ videoFrameWidth: 3840, videoFrameHeight: 2160 }),
+      videoTracks: withNumTracks<any>([makeVideoTrack(v0Clips)]),
+      audioTracks: withNumTracks<any>([]),
+      importMGT: (p: string) => {
+        if (!p.includes('\\')) return null;
+        return {
+          nodeId: 'mgt-fsname-ok',
+          name: 'Basic Title',
+          start: makeMockTime(0),
+          end: makeMockTime(5),
+          components: withNumItems<any>([]),
+        };
+      },
+    };
+
+    const existingFiles = new Set([
+      'C:\\Cache\\solid-3840x2160-29.97-000000-n40ca66a2.prproj',
+      'C:\\Cache\\solid-3840x2160-29.97-ff0000-n99aa11bb.prproj',
+      'C:\\Program Files\\Adobe\\Adobe Premiere Pro 2026\\Essential Graphics\\Basic Title.mogrt',
+    ]);
+
+    installMockGlobals({
+      app: {
+        enableQE: () => {},
+        project: {
+          rootItem,
+          activeSequence: seq,
+          importFiles: (paths: string[]) => {
+            importCalls.push(paths);
+            const item = {
+              nodeId: 'root-dropped-solid',
+              name: 'Sólido',
+              type: 1,
+              getMediaPath: () => '1129270354',
+              getProjectMetadata: () =>
+                '<Column.Intrinsic.VideoInfo>3840 x 2160 (1.0)</Column.Intrinsic.VideoInfo>',
+              moveBin: (dest: any) => {
+                movedBins.push(dest);
+                const idx = rootChildren.indexOf(item);
+                if (idx >= 0) rootChildren.splice(idx, 1);
+                dest.children.push(item);
+              },
+            };
+            // Deliberately drop under rootItem instead of targetBin!
+            rootChildren.push(item);
+            return true;
+          },
+        },
+      },
+      qe: {
+        project: {
+          getActiveSequence: () => ({
+            addTracks: (v: number) => {
+              for (let i = 0; i < v; i++) {
+                seq.videoTracks.push(makeVideoTrack([]));
+              }
+            },
+            removeAudioTrack: () => {},
+          }),
+        },
+      },
+      File: function (p: string) {
+        const winPath = p.replace(/\//g, '\\');
+        return {
+          fsName: winPath,
+          get exists() {
+            return existingFiles.has(winPath);
+          },
+        };
+      },
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    });
+
+    const solidRootRes = executeValetToolAction({
+      toolId: 'solid',
+      syntheticPrprojPath: 'C:\\Cache\\solid-3840x2160-29.97-000000-n40ca66a2.prproj',
+      itemName: 'Sólido',
+      width: 3840,
+      height: 2160,
+      colorHex: '#000000',
+    });
+    expect(solidRootRes.ok).toBe(true);
+    expect(importCalls).toHaveLength(1);
+    expect(movedBins).toEqual([itensBin]);
+    expect(placedItems[0].nodeId).toBe('root-dropped-solid');
+
+    // 2. Pre-existing untracked 1080p 'Sólido' is skipped by dimension check while matching 4K 'Sólido' ('1129270354') in Albert/Itens is reused without importFiles!
+    itensChildren.length = 0;
+    const preExisting1080pSolid = {
+      nodeId: 'pre-existing-1080p-solido',
+      name: 'Sólido',
+      type: 1,
+      getMediaPath: () => '1129270354',
+      getProjectMetadata: () =>
+        '<Column.Intrinsic.VideoInfo>1920 x 1080 (1.0)</Column.Intrinsic.VideoInfo>',
+    };
+    const preExisting4kSolid = {
+      nodeId: 'pre-existing-4k-solido',
+      name: 'Sólido',
+      type: 1,
+      getMediaPath: () => '1129270354',
+      getProjectMetadata: () =>
+        '<Column.Intrinsic.VideoInfo>3840 x 2160 (1.0)</Column.Intrinsic.VideoInfo>',
+    };
+    itensChildren.push(preExisting1080pSolid, preExisting4kSolid);
+
+    const solidReuseRes = executeValetToolAction({
+      toolId: 'solid',
+      syntheticPrprojPath: 'C:\\Cache\\solid-3840x2160-29.97-ff0000-n99aa11bb.prproj',
+      itemName: 'Solid',
+      width: 3840,
+      height: 2160,
+      colorHex: '#FF0000',
+    });
+    expect(solidReuseRes.ok).toBe(true);
+    expect(importCalls).toHaveLength(1);
+    expect(placedItems[1]).toBe(preExisting4kSolid);
+
+    // 3. text-mogrt normalizes forward-slash path via File.fsName and rejects missing file with FILE_NOT_FOUND
+    const mgtForwardRes = executeValetToolAction({
+      toolId: 'text-mogrt',
+      mogrtPath: 'C:/Program Files/Adobe/Adobe Premiere Pro 2026/Essential Graphics/Basic Title.mogrt',
+    });
+    expect(mgtForwardRes).toMatchObject({
+      ok: true,
+      toolId: 'text-mogrt',
+      data: { clipNodeId: 'mgt-fsname-ok' },
+    });
+
+    const mgtMissingRes = executeValetToolAction({
+      toolId: 'text-mogrt',
+      mogrtPath: 'C:/Does/Not/Exist.mogrt',
+    });
+    expect(mgtMissingRes).toMatchObject({
+      ok: false,
+      toolId: 'text-mogrt',
+      code: 'FILE_NOT_FOUND',
+    });
+  });
+
+  it('captureSequenceFramePreviewAction exports current playhead frame and supports frame stepping safely', () => {
+    expect(captureSequenceFramePreviewAction({ outputPath: '' })).toMatchObject({
+      ok: false,
+      errorCode: 'MISSING_OUTPUT_PATH',
+    });
+
+    installMockGlobals({
+      app: { project: { activeSequence: null } },
+      qe: undefined,
+    });
+    expect(captureSequenceFramePreviewAction({ outputPath: 'C:/tmp/frame.png' })).toMatchObject({
+      ok: false,
+      errorCode: 'NO_SEQUENCE',
+    });
+
+    let curPosTicks = Math.round(10 * TICKS_PER_SEC);
+    const setPlayerPosition = vi.fn((ticksStr: string) => {
+      curPosTicks = Number(ticksStr);
+    });
+    const exportFramePNG = vi.fn(() => true);
+
+    installMockGlobals({
+      app: {
+        enableQE: vi.fn(),
+        project: {
+          activeSequence: {
+            frameSizeHorizontal: 1920,
+            frameSizeVertical: 1080,
+            timebase: String(TICKS_PER_FRAME_30),
+            getPlayerPosition: () => ({
+              ticks: String(curPosTicks),
+              seconds: curPosTicks / TICKS_PER_SEC,
+            }),
+            setPlayerPosition,
+            getSettings: () => ({
+              videoFrameRate: { ticks: String(TICKS_PER_FRAME_30) },
+              videoFrameWidth: 1920,
+              videoFrameHeight: 1080,
+            }),
+          },
+        },
+      },
+      qe: {
+        project: {
+          getActiveSequence: () => ({
+            CTI: { timecode: '00:00:10:00' },
+            exportFramePNG,
+          }),
+        },
+      },
+    });
+
+    const curRes = captureSequenceFramePreviewAction({
+      outputPath: 'C:/tmp/albert-pick.png',
+    });
+    expect(curRes).toMatchObject({
+      ok: true,
+      outputPath: 'C:/tmp/albert-pick.png',
+      width: 1920,
+      height: 1080,
+      timecode: '00:00:10:00',
+    });
+    expect(setPlayerPosition).not.toHaveBeenCalled();
+    expect(exportFramePNG).toHaveBeenCalledWith('00:00:10:00', 'C:/tmp/albert-pick');
+
+    const stepRes = captureSequenceFramePreviewAction({
+      outputPath: 'C:/tmp/albert-pick-next.png',
+      stepFrames: 5,
+    });
+    expect(setPlayerPosition).toHaveBeenCalledWith(String(curPosTicks - 5 * TICKS_PER_FRAME_30 + 5 * TICKS_PER_FRAME_30));
+    expect(stepRes).toMatchObject({
+      ok: true,
+      outputPath: 'C:/tmp/albert-pick-next.png',
+      width: 1920,
+      height: 1080,
+      timecode: '00:00:10:05',
+    });
+    expect(exportFramePNG).toHaveBeenLastCalledWith('00:00:10:05', 'C:/tmp/albert-pick-next');
   });
 });

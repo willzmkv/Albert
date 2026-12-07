@@ -329,4 +329,350 @@ describe('etiquetteHost ExtendScript bundle', () => {
     expect(state.tracks[0].name).toBe('Dialogo');
     expect(state.selectedAudioClips).toBe(1);
   });
+
+  it('uses Premiere native exportAsMediaDirect (0 return, seconds In/Out), seq.getSelection(), and tick strings for projItem.setOutPoint', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'albert-etq-native-'));
+    try {
+      const jsxCode = fs.readFileSync(path.resolve('dist/jsx/albert-ppro.jsx'), 'utf8');
+      const presetPath = path.join(tmp, 'wav.epr');
+      fs.writeFileSync(presetPath, '<epr/>');
+
+      const clipViaSeqSel = {
+        nodeId: 'voice-sel-1',
+        name: 'Voz.wav',
+        start: createMockTime(1.5),
+        end: createMockTime(4.0),
+        disabled: false,
+        // Intentionally lacks isSelected() so detection must succeed via seq.getSelection()
+      };
+      const audioTrack0 = {
+        name: 'A1',
+        isMuted: () => false,
+        isLocked: () => false,
+        isTargeted: () => true,
+        clips: Object.assign([clipViaSeqSel], { numItems: 1 }),
+        overwriteClip: () => {},
+      };
+      const audioTracks = Object.assign([audioTrack0], { numItems: 1 });
+
+      const setInCalls: unknown[] = [];
+      const setOutCalls: unknown[] = [];
+      const trimOutCalls: unknown[] = [];
+      let clearInCalled = false;
+      let clearOutCalled = false;
+      const exportMediaCalls: unknown[][] = [];
+
+      const binChildren: any[] = [];
+      Object.defineProperty(binChildren, 'numItems', { get: () => binChildren.length });
+      const rootBinChildren: any[] = [];
+      Object.defineProperty(rootBinChildren, 'numItems', { get: () => rootBinChildren.length });
+
+      const seq: any = {
+        sequenceID: 'seq-media-direct',
+        name: 'Ep Native',
+        audioTracks,
+        getSelection: () => [clipViaSeqSel],
+        getInPoint: () => '-1',
+        getOutPoint: () => '-1',
+        setInPoint: (v: unknown) => {
+          setInCalls.push(v);
+        },
+        setOutPoint: (v: unknown) => {
+          setOutCalls.push(v);
+        },
+        clearInPoint: () => {
+          clearInCalled = true;
+        },
+        clearOutPoint: () => {
+          clearOutCalled = true;
+        },
+        exportAsMediaDirect: (outPath: string, pPath: string, workAreaType: number) => {
+          exportMediaCalls.push([outPath, pPath, workAreaType]);
+          fs.mkdirSync(path.dirname(outPath), { recursive: true });
+          fs.writeFileSync(outPath, Buffer.alloc(128, 3));
+          return 0; // Adobe Premiere returns 0 (falsy) on success!
+        },
+      };
+
+      const sandbox: Record<string, unknown> = {
+        $: {},
+        File: function (p: string) {
+          return {
+            fsName: p,
+            get exists() {
+              return fs.existsSync(p);
+            },
+            get length() {
+              return fs.existsSync(p) ? fs.statSync(p).size : 0;
+            },
+            remove: () => {
+              if (fs.existsSync(p)) fs.unlinkSync(p);
+            },
+            parent: {
+              get exists() {
+                return fs.existsSync(path.dirname(p));
+              },
+              create: () => fs.mkdirSync(path.dirname(p), { recursive: true }),
+            },
+          };
+        },
+        Folder: function () {},
+        Time: function () {
+          return { ticks: '0', seconds: 0 };
+        },
+        app: {
+          enableQE: () => {},
+          addEventListener: () => {},
+          project: {
+            path: path.join(tmp, 'Demo.prproj'),
+            name: 'Demo.prproj',
+            activeSequence: seq,
+            rootItem: {
+              children: rootBinChildren,
+              createBin: (name: string) => {
+                const b = { name, children: binChildren };
+                rootBinChildren.push(b);
+                return b;
+              },
+            },
+            importFiles: (paths: string[]) => {
+              for (const p of paths) {
+                binChildren.push({
+                  name: path.basename(p),
+                  getMediaPath: () => p,
+                  setInPoint: () => {},
+                  setOutPoint: (val: unknown, mediaType: unknown) => {
+                    trimOutCalls.push([val, mediaType]);
+                  },
+                });
+              }
+            },
+          },
+        },
+      };
+
+      vm.runInNewContext(jsxCode, sandbox);
+      const albert = (sandbox.$ as { albert: Record<string, (arg?: string) => string> }).albert;
+
+      const state = JSON.parse(albert.getEtiquetteState()).result;
+      expect(state.selectedAudioClips).toBe(1);
+
+      const plan = JSON.parse(albert.planEtiquetteTargets(JSON.stringify({ scope: 'selection' }))).result;
+      expect(plan.targets).toHaveLength(1);
+
+      const wavOut = path.join(tmp, 'native_render.wav');
+      const renRes = JSON.parse(
+        albert.renderEtiquetteTracks(
+          JSON.stringify({
+            presetPath,
+            targets: [{ ...plan.targets[0], wavPath: wavOut }],
+          }),
+        ),
+      ).result;
+      expect(renRes.renderedCount).toBe(1);
+      expect(exportMediaCalls).toEqual([[wavOut, presetPath, 1]]);
+      expect(setInCalls[0]).toBeCloseTo(1.5, 4);
+      expect(setOutCalls[0]).toBeCloseTo(4.0, 4);
+      expect(clearInCalled).toBe(true);
+      expect(clearOutCalled).toBe(true);
+
+      const leveledPath = path.join(tmp, 'leveled.wav');
+      fs.writeFileSync(leveledPath, Buffer.alloc(128, 5));
+      const placeRes = JSON.parse(
+        albert.placeEtiquetteLeveled(
+          JSON.stringify({
+            mode: 'replace',
+            placements: [
+              {
+                startTicks: String(Math.round(1.5 * TICKS)),
+                endTicks: String(Math.round(4.0 * TICKS)),
+                outPath: leveledPath,
+                sourceTrackIndex: 0,
+              },
+            ],
+          }),
+        ),
+      ).result;
+      expect(placeRes.placedCount).toBe(1);
+      expect(trimOutCalls).toEqual([[String(Math.round(2.5 * TICKS)), 4]]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('calls 7-arg Standard addTracks via enableQE, clamps projItem OutPoint to media duration, and never passes -1 to seq.setInPoint/setOutPoint', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'albert-etq-regression-'));
+    try {
+      const jsxCode = fs.readFileSync(path.resolve('dist/jsx/albert-ppro.jsx'), 'utf8');
+      const presetPath = path.join(tmp, 'wav.epr');
+      fs.writeFileSync(presetPath, '<epr/>');
+
+      const clipA1 = {
+        nodeId: 'c1',
+        name: 'Line.wav',
+        start: createMockTime(0),
+        end: createMockTime(3.0),
+        disabled: false,
+        isSelected: () => false,
+      };
+      const makeTrack = (clips: any[], name: string) => ({
+        name,
+        isMuted: () => false,
+        setMute: () => {},
+        isLocked: () => false,
+        isTargeted: () => false,
+        clips: withNumItems(clips),
+        overwriteClip: () => {},
+      });
+      const tracksArr = withNumItems<any>([makeTrack([clipA1], 'A1')]);
+      const vTracksArr = withNumItems<any>([{}, {}]);
+      const setInCalls: unknown[] = [];
+      const setOutCalls: unknown[] = [];
+      const addTracksCalls: unknown[][] = [];
+      const trimOutCalls: unknown[] = [];
+      let qeEnabled = false;
+
+      const binChildren = withNumItems<any>([]);
+      const rootChildren = withNumItems<any>([]);
+
+      const qeSeq = {
+        addTracks: (...args: unknown[]) => {
+          addTracksCalls.push(args);
+          // 7-arg signature: (vNeeded, vCount, aNeeded, aType=1 Standard, aCount, 0, 0)
+          const aNeeded = Number(args[2] || 0);
+          for (let i = 0; i < aNeeded; i += 1) {
+            tracksArr.push(makeTrack([], `A${tracksArr.length + 1}`));
+          }
+        },
+      };
+
+      const seq: any = {
+        sequenceID: 'seq-reg-1',
+        name: 'Ep Reg',
+        end: createMockTime(12.0),
+        videoTracks: vTracksArr,
+        audioTracks: tracksArr,
+        getInPoint: () => '-1073741824',
+        getOutPoint: () => '-1073741824',
+        setInPoint: (v: unknown) => setInCalls.push(v),
+        setOutPoint: (v: unknown) => setOutCalls.push(v),
+        exportAsMediaDirect: (outPath: string) => {
+          fs.mkdirSync(path.dirname(outPath), { recursive: true });
+          fs.writeFileSync(outPath, Buffer.alloc(128, 7));
+          return 0;
+        },
+      };
+
+      const sandbox: Record<string, unknown> = {
+        $: {},
+        File: function (p: string) {
+          return {
+            fsName: p,
+            get exists() {
+              return fs.existsSync(p);
+            },
+            get length() {
+              return fs.existsSync(p) ? fs.statSync(p).size : 0;
+            },
+            parent: {
+              get exists() {
+                return fs.existsSync(path.dirname(p));
+              },
+              create: () => fs.mkdirSync(path.dirname(p), { recursive: true }),
+            },
+          };
+        },
+        Folder: function () {},
+        Time: function () {
+          return { ticks: '0', seconds: 0 };
+        },
+        app: {
+          enableQE: () => {
+            qeEnabled = true;
+            sandbox.qe = {
+              project: {
+                getActiveSequence: () => qeSeq,
+              },
+            };
+          },
+          addEventListener: () => {},
+          project: {
+            path: path.join(tmp, 'Demo.prproj'),
+            name: 'Demo.prproj',
+            activeSequence: seq,
+            rootItem: {
+              children: rootChildren,
+              createBin: (name: string) => {
+                const b = { name, children: binChildren };
+                rootChildren.push(b);
+                return b;
+              },
+            },
+            importFiles: (paths: string[]) => {
+              for (const p of paths) {
+                binChildren.push({
+                  name: path.basename(p),
+                  getMediaPath: () => p,
+                  getOutPoint: () => createMockTime(2.9),
+                  setInPoint: () => {},
+                  setOutPoint: (val: unknown, mediaType: unknown) => {
+                    trimOutCalls.push([val, mediaType]);
+                  },
+                });
+              }
+            },
+          },
+        },
+      };
+
+      vm.runInNewContext(jsxCode, sandbox);
+      const albert = (sandbox.$ as { albert: Record<string, (arg?: string) => string> }).albert;
+
+      const plan = JSON.parse(
+        albert.planEtiquetteTargets(JSON.stringify({ scope: 'track', trackIndices: [0] })),
+      ).result;
+      const wavOut = path.join(tmp, 'reg.wav');
+      albert.renderEtiquetteTracks(
+        JSON.stringify({
+          presetPath,
+          targets: [{ ...plan.targets[0], wavPath: wavOut }],
+        }),
+      );
+
+      // Must enable QE and never pass -1 to setInPoint / setOutPoint
+      expect(qeEnabled).toBe(true);
+      expect(setInCalls).not.toContain(-1);
+      expect(setOutCalls).not.toContain(-1);
+      expect(setInCalls[setInCalls.length - 1]).toBe(0);
+      expect(setOutCalls[setOutCalls.length - 1]).toBe(12);
+
+      const leveledPath = path.join(tmp, 'reg_leveled.wav');
+      fs.writeFileSync(leveledPath, Buffer.alloc(128, 8));
+      const placeRes = JSON.parse(
+        albert.placeEtiquetteLeveled(
+          JSON.stringify({
+            mode: 'safe',
+            merge: 'separate',
+            placements: [
+              {
+                startTicks: '0',
+                endTicks: String(3 * TICKS),
+                outPath: leveledPath,
+                sourceTrackIndex: 0,
+              },
+            ],
+          }),
+        ),
+      ).result;
+
+      expect(placeRes.placedCount).toBe(1);
+      expect(placeRes.destTrackIndex).toBe(1);
+      // Verify 7-arg addTracks(0, vCount, 1, 1 Standard, aCount=1, 0, 0)
+      expect(addTracksCalls).toEqual([[0, 2, 1, 1, 1, 0, 0]]);
+      // Clamped OutPoint to actual imported media length (2.9s instead of 3.0s)
+      expect(trimOutCalls).toEqual([[String(Math.round(2.9 * TICKS)), 4]]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

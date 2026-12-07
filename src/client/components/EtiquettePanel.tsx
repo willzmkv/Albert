@@ -16,6 +16,7 @@ import {
   ETIQUETTE_TARGET_PRESETS,
 } from '../../shared/etiquetteDsp';
 import { useAlbertStore } from '../state/useAlbertStore';
+import { useI18n } from '../useI18n';
 
 const blockHtml5DragProps = {
   draggable: false as const,
@@ -28,6 +29,7 @@ const blockHtml5DragProps = {
 export const EtiquettePanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
   isVisibleInWorkspace = true,
 }) => {
+  const { isPt, tx } = useI18n();
   const etiquetteState = useAlbertStore((s) => s.etiquetteState);
   const prefs = useAlbertStore((s) => s.etiquettePrefs);
   const running = useAlbertStore((s) => s.etiquetteRunning);
@@ -43,23 +45,60 @@ export const EtiquettePanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
   const openEtiquetteOutputFolder = useAlbertStore((s) => s.openEtiquetteOutputFolder);
 
   const [selectedTracks, setSelectedTracks] = useState<number[]>([]);
+  const [lastSequenceId, setLastSequenceId] = useState<string | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
   useEffect(() => {
     if (!isVisibleInWorkspace || !inPremiere) return;
     void refreshEtiquetteState();
+
+    const timer = globalThis.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (useAlbertStore.getState().etiquetteRunning) return;
+      void refreshEtiquetteState();
+    }, 750);
+
+    const onFocus = () => {
+      if (!useAlbertStore.getState().etiquetteRunning) {
+        void refreshEtiquetteState();
+      }
+    };
+    window.addEventListener('focus', onFocus);
+
+    return () => {
+      globalThis.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+    };
   }, [isVisibleInWorkspace, inPremiere, refreshEtiquetteState]);
 
   useEffect(() => {
-    if (!etiquetteState?.tracks) return;
+    const seqId = etiquetteState?.sequenceID ?? null;
+    if (!etiquetteState?.tracks) {
+      if (seqId !== lastSequenceId) {
+        setLastSequenceId(seqId);
+        setSelectedTracks([]);
+      }
+      return;
+    }
+    const tracks = etiquetteState.tracks;
+    if (seqId !== lastSequenceId) {
+      setLastSequenceId(seqId);
+      const defaults = tracks
+        .filter((t) => !t.muted && !t.locked && t.clips > 0)
+        .map((t) => t.index);
+      setSelectedTracks(defaults);
+      return;
+    }
     setSelectedTracks((prev) => {
-      if (prev.length > 0) return prev;
-      const defaults = etiquetteState.tracks
+      const validSet = new Set(tracks.filter((t) => !t.locked && t.clips > 0).map((t) => t.index));
+      const kept = prev.filter((idx) => validSet.has(idx));
+      if (kept.length > 0) return kept.length === prev.length ? prev : kept;
+      const defaults = tracks
         .filter((t) => !t.muted && !t.locked && t.clips > 0)
         .map((t) => t.index);
       return defaults;
     });
-  }, [etiquetteState?.tracks]);
+  }, [etiquetteState?.sequenceID, etiquetteState?.tracks, lastSequenceId]);
 
   const toggleTrack = (idx: number) => {
     setSelectedTracks((prev) =>
@@ -67,19 +106,42 @@ export const EtiquettePanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
     );
   };
 
+  const missingDestTrack =
+    prefs.mode === 'track' && (prefs.destIndex === null || prefs.destIndex === undefined);
+
   const canRun =
     !running &&
     Boolean(etiquetteState?.hasSequence) &&
+    !missingDestTrack &&
     (prefs.scope === 'selection'
       ? (etiquetteState?.selectedAudioClips ?? 0) > 0
       : selectedTracks.length > 0);
+
+  const disabledReason = !running && !canRun
+    ? !inPremiere
+      ? tx('Open this panel inside Premiere Pro.', 'Abra este painel dentro do Premiere Pro.')
+      : !etiquetteState?.hasSequence
+        ? tx('Open an active sequence in Premiere.', 'Abra uma sequência ativa no Premiere.')
+        : prefs.scope === 'selection' && (etiquetteState?.selectedAudioClips ?? 0) <= 0
+          ? tx(
+              'Select one or more audio clips on the timeline.',
+              'Selecione um ou mais clipes de áudio na timeline.',
+            )
+          : prefs.scope === 'track' && selectedTracks.length === 0
+            ? tx('Select at least one track above.', 'Marque pelo menos uma trilha acima.')
+            : missingDestTrack
+              ? tx('Select a destination track.', 'Selecione uma trilha de destino.')
+              : null
+    : null;
 
   return (
     <div className="etq-panel" {...blockHtml5DragProps}>
       <header className="etq-header">
         <div className="etq-title-row">
           <AudioLines size={13} className="etq-accent-icon" />
-          <span className="etq-title">Etiquette — Nivelador WAV 24-bit</span>
+          <span className="etq-title">
+            {tx('Etiquette — 24-bit WAV Leveler', 'Etiquette — Nivelador WAV 24-bit')}
+          </span>
           {etiquetteState?.sequenceName && (
             <span className="etq-seq-badge" title={etiquetteState.sequenceName}>
               {etiquetteState.sequenceName}
@@ -90,7 +152,8 @@ export const EtiquettePanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
           <button
             type="button"
             className="icon-btn"
-            title="Atualizar trilhas e seleção"
+            title={tx('Refresh tracks and selection', 'Atualizar trilhas e seleção')}
+            aria-label={tx('Refresh tracks and selection', 'Atualizar trilhas e seleção')}
             onClick={() => refreshEtiquetteState()}
             disabled={running}
           >
@@ -99,7 +162,8 @@ export const EtiquettePanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
           <button
             type="button"
             className="icon-btn"
-            title="Abrir pasta portátil do Etiquette"
+            title={tx('Open Etiquette portable folder', 'Abrir pasta portátil do Etiquette')}
+            aria-label={tx('Open Etiquette portable folder', 'Abrir pasta portátil do Etiquette')}
             onClick={() => openEtiquetteOutputFolder()}
           >
             <FolderOpen size={12} />
@@ -111,32 +175,41 @@ export const EtiquettePanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
         {error && <div className="etq-error-box">{error}</div>}
 
         <section className="etq-card">
-          <div className="etq-card-head">Alvo na Timeline</div>
+          <div className="etq-card-head">{tx('Timeline Target', 'Alvo na Timeline')}</div>
           <div className="etq-segmented">
             <button
               type="button"
               className={`etq-seg-btn ${prefs.scope === 'selection' ? 'active' : ''}`}
               onClick={() => updateEtiquettePrefs({ scope: 'selection' })}
             >
-              Selecionados ({etiquetteState?.selectedAudioClips ?? 0})
+              {tx('Selected', 'Selecionados')} ({etiquetteState?.selectedAudioClips ?? 0})
             </button>
             <button
               type="button"
               className={`etq-seg-btn ${prefs.scope === 'track' ? 'active' : ''}`}
               onClick={() => updateEtiquettePrefs({ scope: 'track' })}
             >
-              Por Trilha
+              {tx('By Track', 'Por Trilha')}
             </button>
           </div>
 
           {prefs.scope === 'selection' && (
             <div className="etq-hint-row">
               {(etiquetteState?.selectedAudioClips ?? 0) === 0
-                ? 'Selecione um ou mais clipes de áudio no Premiere.'
-                : `${etiquetteState?.selectedAudioClips} clipe(s) de áudio selecionado(s).`}
+                ? tx(
+                    'Select one or more audio clips in Premiere.',
+                    'Selecione um ou mais clipes de áudio no Premiere.',
+                  )
+                : tx(
+                    `${etiquetteState?.selectedAudioClips} audio clip(s) selected.`,
+                    `${etiquetteState?.selectedAudioClips} clipe(s) de áudio selecionado(s).`,
+                  )}
               {(etiquetteState?.selectedClipsLocked ?? 0) > 0 && (
                 <span className="etq-warn-pill">
-                  {etiquetteState?.selectedClipsLocked} em trilha bloqueada
+                  {tx(
+                    `${etiquetteState?.selectedClipsLocked} on locked track`,
+                    `${etiquetteState?.selectedClipsLocked} em trilha bloqueada`,
+                  )}
                 </span>
               )}
             </div>
@@ -147,8 +220,11 @@ export const EtiquettePanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
               {(etiquetteState?.tracks ?? []).length === 0 ? (
                 <div className="etq-hint-row">
                   {etiquetteState?.hasSequence
-                    ? 'Nenhuma trilha de áudio encontrada.'
-                    : 'Abra uma sequência no Premiere para listar as trilhas.'}
+                    ? tx('No audio tracks found.', 'Nenhuma trilha de áudio encontrada.')
+                    : tx(
+                        'Open a sequence in Premiere to list tracks.',
+                        'Abra uma sequência no Premiere para listar as trilhas.',
+                      )}
                 </div>
               ) : (
                 etiquetteState!.tracks.map((tr) => {
@@ -165,7 +241,9 @@ export const EtiquettePanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
                         onChange={() => toggleTrack(tr.index)}
                       />
                       <span className="etq-track-name">{tr.name}</span>
-                      <span className="etq-track-meta">{tr.clips} clipe(s)</span>
+                      <span className="etq-track-meta">
+                        {tr.clips} {tx('clip(s)', 'clipe(s)')}
+                      </span>
                       {tr.muted && <VolumeX size={11} className="etq-track-flag" />}
                       {tr.locked && <Lock size={11} className="etq-track-flag" />}
                     </label>
@@ -178,9 +256,9 @@ export const EtiquettePanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
 
         <section className="etq-card">
           <div className="etq-card-head">
-            <span>Volume Alvo &amp; Teto</span>
+            <span>{tx('Target Level & Ceiling', 'Volume Alvo & Teto')}</span>
             <span className="etq-value-badge">
-              {prefs.targetDb} dBFS · Pico {prefs.peakDb} dB
+              {prefs.targetDb} dBFS · {tx('Peak', 'Pico')} {prefs.peakDb} dB
             </span>
           </div>
 
@@ -198,7 +276,7 @@ export const EtiquettePanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
           </div>
 
           <div className="etq-slider-row">
-            <label htmlFor="etq-target-range">Target</label>
+            <label htmlFor="etq-target-range">{tx('Target', 'Target')}</label>
             <input
               id="etq-target-range"
               type="range"
@@ -212,7 +290,7 @@ export const EtiquettePanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
           </div>
 
           <div className="etq-peak-row">
-            <span>Teto (Peak):</span>
+            <span>{tx('Ceiling (Peak):', 'Teto (Peak):')}</span>
             <div className="etq-peak-pills">
               {ETIQUETTE_PEAK_PRESETS.map((pk) => (
                 <button
@@ -229,34 +307,34 @@ export const EtiquettePanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
         </section>
 
         <section className="etq-card">
-          <div className="etq-card-head">Destino na Timeline</div>
+          <div className="etq-card-head">{tx('Timeline Destination', 'Destino na Timeline')}</div>
           <div className="etq-segmented">
             <button
               type="button"
               className={`etq-seg-btn ${prefs.mode === 'safe' ? 'active' : ''}`}
               onClick={() => updateEtiquettePrefs({ mode: 'safe' })}
             >
-              Nova Trilha Segura
+              {tx('New Safe Track', 'Nova Trilha Segura')}
             </button>
             <button
               type="button"
               className={`etq-seg-btn ${prefs.mode === 'replace' ? 'active' : ''}`}
               onClick={() => updateEtiquettePrefs({ mode: 'replace' })}
             >
-              Substituir
+              {tx('Replace', 'Substituir')}
             </button>
             <button
               type="button"
               className={`etq-seg-btn ${prefs.mode === 'track' ? 'active' : ''}`}
               onClick={() => updateEtiquettePrefs({ mode: 'track' })}
             >
-              Específica
+              {tx('Specific', 'Específica')}
             </button>
           </div>
 
           {prefs.mode === 'track' && (
             <div className="etq-dest-select-row">
-              <label htmlFor="etq-dest-track">Trilha destino</label>
+              <label htmlFor="etq-dest-track">{tx('Target track', 'Trilha destino')}</label>
               <select
                 id="etq-dest-track"
                 className="prop-input"
@@ -267,10 +345,10 @@ export const EtiquettePanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
                   })
                 }
               >
-                <option value="">Selecionar trilha...</option>
+                <option value="">{tx('Select track...', 'Selecionar trilha...')}</option>
                 {(etiquetteState?.tracks ?? []).map((t) => (
                   <option key={t.index} value={t.index} disabled={t.locked}>
-                    {t.name} {t.locked ? '(bloqueada)' : ''}
+                    {t.name} {t.locked ? tx('(locked)', '(bloqueada)') : ''}
                   </option>
                 ))}
               </select>
@@ -278,21 +356,21 @@ export const EtiquettePanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
           )}
 
           <div className="etq-peak-row" style={{ marginTop: 6 }}>
-            <span>Trechos:</span>
+            <span>{tx('Segments:', 'Trechos:')}</span>
             <div className="etq-peak-pills">
               <button
                 type="button"
                 className={`etq-mini-pill ${prefs.merge === 'separate' ? 'active' : ''}`}
                 onClick={() => updateEtiquettePrefs({ merge: 'separate' })}
               >
-                Separados
+                {tx('Separate', 'Separados')}
               </button>
               <button
                 type="button"
                 className={`etq-mini-pill ${prefs.merge === 'merge' ? 'active' : ''}`}
                 onClick={() => updateEtiquettePrefs({ merge: 'merge' })}
               >
-                Mesclar por alvo
+                {tx('Merge per target', 'Mesclar por alvo')}
               </button>
             </div>
           </div>
@@ -306,13 +384,13 @@ export const EtiquettePanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
           >
             {advancedOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
             <SlidersHorizontal size={11} />
-            <span>Avançado DSP</span>
+            <span>{tx('Advanced DSP', 'Avançado DSP')}</span>
           </button>
 
           {advancedOpen && (
             <div className="etq-adv-grid">
               <label className="etq-adv-field">
-                <span>Piso de Voz / VAD (dB)</span>
+                <span>{tx('Voice Floor / VAD (dB)', 'Piso de Voz / VAD (dB)')}</span>
                 <input
                   type="number"
                   className="prop-input"
@@ -334,7 +412,7 @@ export const EtiquettePanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
                 />
               </label>
               <label className="etq-adv-field">
-                <span>Ganho Máx (dB)</span>
+                <span>{tx('Max Gain (dB)', 'Ganho Máx (dB)')}</span>
                 <input
                   type="number"
                   className="prop-input"
@@ -345,7 +423,7 @@ export const EtiquettePanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
                 />
               </label>
               <label className="etq-adv-field">
-                <span>Descida (dB/s)</span>
+                <span>{tx('Release (dB/s)', 'Descida (dB/s)')}</span>
                 <input
                   type="number"
                   className="prop-input"
@@ -356,7 +434,7 @@ export const EtiquettePanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
                 />
               </label>
               <label className="etq-adv-field">
-                <span>Subida (s)</span>
+                <span>{tx('Attack (s)', 'Subida (s)')}</span>
                 <input
                   type="number"
                   className="prop-input"
@@ -374,14 +452,19 @@ export const EtiquettePanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
         {summary && (
           <section className="etq-summary-card">
             <div className="etq-summary-head">
-              <strong>Último Nivelamento ({summary.processedCount} arquivo(s))</strong>
+              <strong>
+                {tx(
+                  `Last Leveling (${summary.processedCount} file(s))`,
+                  `Último Nivelamento (${summary.processedCount} arquivo(s))`,
+                )}
+              </strong>
               <button
                 type="button"
                 className="btn-secondary"
                 onClick={() => openEtiquetteOutputFolder(summary.outputDir)}
               >
                 <FolderOpen size={11} style={{ marginRight: 4 }} />
-                Pasta
+                {tx('Folder', 'Pasta')}
               </button>
             </div>
             {summary.stats.map((st, idx) => (
@@ -389,14 +472,19 @@ export const EtiquettePanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
                 <span>
                   {st.measuredDb.toFixed(1)} → <strong>{st.finalDb.toFixed(1)} dB</strong>
                 </span>
-                <span>Pico {st.peakAfterDb.toFixed(1)} dB</span>
-                <span>Ganho médio {st.avgGainDb >= 0 ? `+${st.avgGainDb.toFixed(1)}` : st.avgGainDb.toFixed(1)} dB</span>
+                <span>
+                  {tx('Peak', 'Pico')} {st.peakAfterDb.toFixed(1)} dB
+                </span>
+                <span>
+                  {isPt ? 'Ganho médio' : 'Avg gain'}{' '}
+                  {st.avgGainDb >= 0 ? `+${st.avgGainDb.toFixed(1)}` : st.avgGainDb.toFixed(1)} dB
+                </span>
                 {st.dualMono && <span className="etq-dual-pill">Dual Mono</span>}
               </div>
             ))}
             {summary.notRestored.length > 0 && (
               <div className="etq-warn-pill" style={{ marginTop: 6 }}>
-                Não restaurado: {summary.notRestored.join(', ')}
+                {tx('Not restored:', 'Não restaurado:')} {summary.notRestored.join(', ')}
               </div>
             )}
           </section>
@@ -404,10 +492,11 @@ export const EtiquettePanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
       </div>
 
       <footer className="etq-footer">
+        {!running && error && <div className="etq-footer-error">{error}</div>}
         {running ? (
           <div className="etq-progress-wrap">
             <div className="etq-progress-top">
-              <span>{progress?.detail ?? 'Processando Etiquette...'}</span>
+              <span>{progress?.detail ?? tx('Processing Etiquette...', 'Processando Etiquette...')}</span>
               <span>{progress?.percent ?? 0}%</span>
             </div>
             <div className="etq-progress-track">
@@ -422,19 +511,23 @@ export const EtiquettePanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
               onClick={() => cancelEtiquetteLeveling()}
             >
               <Square size={10} />
-              Cancelar
+              {tx('Cancel', 'Cancelar')}
             </button>
           </div>
         ) : (
-          <button
-            type="button"
-            className="btn-primary etq-run-btn"
-            disabled={!canRun}
-            onClick={() => runEtiquetteLeveling(prefs.scope === 'track' ? selectedTracks : undefined)}
-          >
-            <Play size={12} />
-            Nivelar Áudio e Aplicar na Timeline
-          </button>
+          <div className="etq-footer-action">
+            {disabledReason && <div className="etq-disabled-hint">{disabledReason}</div>}
+            <button
+              type="button"
+              className="btn-primary etq-run-btn"
+              disabled={!canRun}
+              title={disabledReason ?? tx('Level audio and place on timeline', 'Nivelar áudio e aplicar na timeline')}
+              onClick={() => void runEtiquetteLeveling(prefs.scope === 'track' ? selectedTracks : undefined)}
+            >
+              <Play size={12} />
+              {tx('Level Audio & Apply to Timeline', 'Nivelar Áudio e Aplicar na Timeline')}
+            </button>
+          </div>
         )}
       </footer>
     </div>

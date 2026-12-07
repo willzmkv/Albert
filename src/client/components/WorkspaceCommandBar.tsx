@@ -29,15 +29,16 @@ import {
   buildConciergeCandidates,
   type ConciergeCandidateMeta,
 } from '../workspace/conciergeItems';
+import { useI18n } from '../useI18n';
 
-const FILTER_TABS: ReadonlyArray<{ id: ConciergeFilterMode; label: string }> = [
-  { id: 'all', label: 'Tudo' },
-  { id: 'fx', label: 'Efeitos' },
-  { id: 'tr', label: 'Transições' },
-  { id: 'pre', label: 'Presets & Plates' },
-  { id: 'audio', label: 'Áudio' },
-  { id: 'fav', label: 'Favoritos' },
-  { id: 'cmd', label: '> Comandos' },
+const FILTER_TABS: ReadonlyArray<{ id: ConciergeFilterMode; labelEn: string; labelPt: string }> = [
+  { id: 'all', labelEn: 'All', labelPt: 'Tudo' },
+  { id: 'fx', labelEn: 'Effects', labelPt: 'Efeitos' },
+  { id: 'tr', labelEn: 'Transitions', labelPt: 'Transições' },
+  { id: 'pre', labelEn: 'Presets & Plates', labelPt: 'Presets & Plates' },
+  { id: 'audio', labelEn: 'Audio', labelPt: 'Áudio' },
+  { id: 'fav', labelEn: 'Favorites', labelPt: 'Favoritos' },
+  { id: 'cmd', labelEn: '> Commands', labelPt: '> Comandos' },
 ];
 
 function isEditableEventTarget(target: EventTarget | null): boolean {
@@ -72,6 +73,7 @@ function renderHighlightedText(text: string, ranges: Array<[number, number]>): R
 }
 
 export const WorkspaceCommandBar: React.FC = () => {
+  const { lang, isPt, tx } = useI18n();
   const commandBarOpen = useAlbertStore((s) => s.commandBarOpen);
   const commandBarMode = useAlbertStore((s) => s.commandBarMode);
   const setCommandBarOpen = useAlbertStore((s) => s.setCommandBarOpen);
@@ -284,6 +286,7 @@ export const WorkspaceCommandBar: React.FC = () => {
     () =>
       createConciergeSearcher(
         buildConciergeCandidates({
+          language: lang,
           effectsCatalog,
           albertEffectPresets,
           premiereEffectPresets,
@@ -295,6 +298,7 @@ export const WorkspaceCommandBar: React.FC = () => {
         }),
       ),
     [
+      lang,
       effectsCatalog,
       albertEffectPresets,
       premiereEffectPresets,
@@ -356,7 +360,7 @@ export const WorkspaceCommandBar: React.FC = () => {
       }
       const parsed = parseWorkspaceCommand(hitMeta.commandText);
       if (!parsed) {
-        setFeedback('Comando não reconhecido.');
+        setFeedback(tx('Unrecognized command.', 'Comando não reconhecido.'));
         return;
       }
       executeWorkspaceCommand(parsed, measureWorkspaceViewport());
@@ -408,7 +412,12 @@ export const WorkspaceCommandBar: React.FC = () => {
       setCommandBarOpen(false);
       return;
     }
-    setFeedback('Nenhum resultado selecionado. Tente buscar outro nome ou usar > comando.');
+    setFeedback(
+      tx(
+        'No result selected. Try another query or use > command.',
+        'Nenhum resultado selecionado. Tente buscar outro nome ou usar > comando.',
+      ),
+    );
   };
 
   const cycleFilter = (delta: number) => {
@@ -424,7 +433,11 @@ export const WorkspaceCommandBar: React.FC = () => {
     <div
       className="ws-cmd-backdrop"
       role="dialog"
-      aria-label={isCmdMode ? 'Comandos de Workspace' : 'Concierge — Busca & Comandos'}
+      aria-label={
+        isCmdMode
+          ? tx('Workspace Commands', 'Comandos de Workspace')
+          : tx('Concierge — Search & Commands', 'Concierge — Busca & Comandos')
+      }
       onPointerDown={(e) => {
         if (e.target === e.currentTarget) setCommandBarOpen(false);
       }}
@@ -450,7 +463,10 @@ export const WorkspaceCommandBar: React.FC = () => {
             placeholder={
               isCmdMode
                 ? 'split r curves | hs effects:controls | unstack | zoom | preset studio...'
-                : 'Buscar efeitos, transições, Plates, presets ou > comando...'
+                : tx(
+                    'Search effects, transitions, Plates, presets or > command...',
+                    'Buscar efeitos, transições, Plates, presets ou > comando...',
+                  )
             }
             onChange={(e) => {
               setQuery(e.target.value);
@@ -484,7 +500,7 @@ export const WorkspaceCommandBar: React.FC = () => {
           <button
             type="button"
             className="icon-btn ws-cmd-close-btn"
-            aria-label="Fechar Concierge"
+            aria-label={tx('Close Concierge', 'Fechar Concierge')}
             onClick={() => setCommandBarOpen(false)}
           >
             <X size={12} />
@@ -506,7 +522,7 @@ export const WorkspaceCommandBar: React.FC = () => {
                 inputRef.current?.focus();
               }}
             >
-              {tab.label}
+              {isPt ? tab.labelPt : tab.labelEn}
             </button>
           ))}
         </div>
@@ -517,7 +533,12 @@ export const WorkspaceCommandBar: React.FC = () => {
           {hits.length === 0 ? (
             <div className="concierge-empty">
               <Search size={14} />
-              <span>Nenhum resultado encontrado para esta busca.</span>
+              <span>
+                {tx(
+                  'No results found for this search.',
+                  'Nenhum resultado encontrado para esta busca.',
+                )}
+              </span>
             </div>
           ) : (
             hits.map((hit, idx) => {
@@ -568,14 +589,26 @@ export const WorkspaceCommandBar: React.FC = () => {
           <span className="concierge-target-badge">
             {conciergeTargetState
               ? conciergeTargetState.mode === 'selection'
-                ? `${conciergeTargetState.selectedCount} clipe(s) selecionado(s)`
+                ? tx(
+                    `${conciergeTargetState.selectedCount} clip(s) selected`,
+                    `${conciergeTargetState.selectedCount} clipe(s) selecionado(s)`,
+                  )
                 : conciergeTargetState.mode === 'playhead'
-                  ? 'Alvo: sob a agulha nas trilhas alvo'
-                  : 'Sem clipe sob a agulha/selecionado'
-              : 'Concierge ativo · Enter para aplicar'}
+                  ? tx(
+                      'Target: under playhead on target tracks',
+                      'Alvo: sob a agulha nas trilhas alvo',
+                    )
+                  : tx(
+                      'No clip under playhead/selected',
+                      'Sem clipe sob a agulha/selecionado',
+                    )
+              : tx('Concierge active · Enter to apply', 'Concierge ativo · Enter para aplicar')}
           </span>
           <span className="concierge-shortcuts">
-            Tab filtro · Ctrl+D favorito · Enter aplicar · Esc fechar
+            {tx(
+              'Tab filter · Ctrl+D favorite · Enter apply · Esc close',
+              'Tab filtro · Ctrl+D favorito · Enter aplicar · Esc fechar',
+            )}
           </span>
         </div>
       </div>

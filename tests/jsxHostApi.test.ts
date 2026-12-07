@@ -6,6 +6,9 @@ import vm from 'node:vm';
 import {
   EXPECTED_HOST_VERSION,
   hostApi,
+  pickLocalFilesDialog,
+  pickLocalFilesDialogAsync,
+  pickPrfpsetFileDialog,
   type SequenceSnapshotInfo,
   type TrayCaptureHostResult,
   type TrayInsertHostResult,
@@ -359,10 +362,10 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
     expect(env.getScaleKeys().get(kfRes.result.ticks)).toBe(85);
   });
 
-  it('bumps hostVersion to 2026-12-05-v26 and exposes ensureTransformEffect, removeClipEffectKeyframe, resetClipEffectComponent + concierge/etiquette/folio via $.albert and hostApi', async () => {
+  it('bumps hostVersion to 2026-12-07-v41 and exposes ensureTransformEffect, removeClipEffectKeyframe, resetClipEffectComponent + concierge/etiquette/folio via $.albert and hostApi', async () => {
     const env = createMockPremiereEnv();
     const initRes = JSON.parse(env.albert.initialize()).result;
-    expect(EXPECTED_HOST_VERSION).toBe('2026-12-05-v26');
+    expect(EXPECTED_HOST_VERSION).toBe('2026-12-07-v41');
     expect(initRes.hostVersion).toBe(EXPECTED_HOST_VERSION);
     expect(typeof env.albert.ensureTransformEffect).toBe('function');
     expect(typeof env.albert.removeClipEffectKeyframe).toBe('function');
@@ -637,11 +640,11 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
     expect(playerTicks).toBe(String(5 * TICKS_PER_SEC));
   });
 
-  it('exposes Valet & Trays host endpoints on $.albert in compiled JSX and syncs version 2026-12-05-v26', () => {
+  it('exposes Valet & Trays host endpoints on $.albert in compiled JSX and syncs version 2026-12-07-v41', () => {
     const env = createMockPremiereEnv();
     const initRes = JSON.parse(env.albert.initialize()).result;
-    expect(EXPECTED_HOST_VERSION).toBe('2026-12-05-v26');
-    expect(initRes.hostVersion).toBe('2026-12-05-v26');
+    expect(EXPECTED_HOST_VERSION).toBe('2026-12-07-v41');
+    expect(initRes.hostVersion).toBe('2026-12-07-v41');
 
     expect(typeof env.albert.getSequenceSnapshotInfo).toBe('function');
     expect(typeof env.albert.executeValetTool).toBe('function');
@@ -649,6 +652,9 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
     expect(typeof env.albert.insertTraySelection).toBe('function');
     expect(typeof env.albert.dropBricksTray).toBe('function');
     expect(typeof env.albert.exportTrayPayloadToFile).toBe('function');
+    expect(typeof env.albert.resolveTrayPlacementPlan).toBe('function');
+    expect(typeof env.albert.selectTrayAdjustmentTarget).toBe('function');
+    expect(typeof env.albert.finalizeTrayAdjustmentTarget).toBe('function');
 
     const snapEnvelope = JSON.parse(env.albert.getSequenceSnapshotInfo());
     expect(snapEnvelope.result).toMatchObject({
@@ -785,38 +791,39 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
         }
         if (script.includes('$.albert.captureTraySelection')) {
           const arg = parseCallArg(script, 'captureTraySelection');
-          const res: TrayCaptureHostResult = arg?.outputFilePath
-            ? {
-                ok: true,
-                outputFilePath: String(arg.outputFilePath),
-                clipCount: 1,
-                videoClipCount: 1,
-                audioClipCount: 0,
-                totalDurationTicks: '254016000000',
-                savedStartTicks: '0',
-              }
-            : {
-                ok: true,
-                capture: {
-                  id: 'tray-1',
-                  name: 'Tray 1',
-                  folder: '',
-                  host: 'PPRO',
-                  savedStartTicks: '0',
-                  totalDurationTicks: '254016000000',
-                  videoClipCount: 1,
-                  audioClipCount: 0,
-                  defaultInsertOptions: {
-                    action: 'insert',
-                    alignAt: 'playhead',
-                    durationMode: 'saved',
-                    trackPlacement: 'relative',
-                    collisionMode: 'stack-up',
-                  },
-                  clips: [],
-                },
-              };
-          cb(JSON.stringify({ result: res }));
+          const sampleCapture = {
+            id: 'tray-1',
+            name: 'Tray 1',
+            folder: '',
+            host: 'PPRO' as const,
+            savedStartTicks: '0',
+            totalDurationTicks: '254016000000',
+            videoClipCount: 1,
+            audioClipCount: 0,
+            defaultInsertOptions: {
+              action: 'insert' as const,
+              alignAt: 'playhead' as const,
+              durationMode: 'saved' as const,
+              trackPlacement: 'relative' as const,
+              collisionMode: 'stack-up' as const,
+            },
+            clips: [],
+          };
+          if (typeof arg?.outputFilePath === 'string' && arg.outputFilePath) {
+            fs.writeFileSync(arg.outputFilePath, JSON.stringify(sampleCapture), 'utf8');
+            const fileRes: TrayCaptureHostResult = {
+              ok: true,
+              outputFilePath: String(arg.outputFilePath),
+              clipCount: 1,
+              videoClipCount: 1,
+              audioClipCount: 0,
+              totalDurationTicks: '254016000000',
+              savedStartTicks: '0',
+            };
+            cb(JSON.stringify({ result: fileRes }));
+            return;
+          }
+          cb(JSON.stringify({ result: { ok: true, capture: sampleCapture } }));
           return;
         }
         if (script.includes('$.albert.exportTrayPayloadToFile')) {
@@ -1100,6 +1107,265 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
       expect(fs.existsSync(seenTempFilesDuringCall[4].path)).toBe(false);
     } finally {
       g.__adobe_cep__ = prevCep;
+    }
+  });
+
+  it('escapes U+2028/U+2029 in evalJsxOnce, spills >24576 escaped payloads, auto-captures effects/trays via temp files, and normalizes/falls back file dialogs', async () => {
+    const g = globalThis as Record<string, unknown>;
+    const prevCep = g.__adobe_cep__;
+    const prevGlobalCep = g.cep;
+    const sentScripts: string[] = [];
+    const seenPayloadFiles: string[] = [];
+    const seenFxCaptureFiles: string[] = [];
+    const seenTrayCaptureFiles: string[] = [];
+    let dialogFallbackCalls: Array<Record<string, unknown>> = [];
+
+    function extractCallArg(script: string, method: string): Record<string, unknown> | undefined {
+      const prefix = `$.albert.${method}(`;
+      const idx = script.indexOf(prefix);
+      if (idx < 0) return undefined;
+      const inner = script.slice(idx + prefix.length, -1).trim();
+      if (!inner) return undefined;
+      return JSON.parse(JSON.parse(inner) as string) as Record<string, unknown>;
+    }
+
+    try {
+      g.__adobe_cep__ = {
+        evalScript: (script: string, cb: (res: string) => void) => {
+          sentScripts.push(script);
+          if (script.includes('$.albert.initialize')) {
+            cb(JSON.stringify({ result: { ok: true, hostVersion: EXPECTED_HOST_VERSION, jsxStamp: '' } }));
+            return;
+          }
+          if (script.includes('$.albert.captureClipEffectsPreset(')) {
+            const arg = extractCallArg(script, 'captureClipEffectsPreset');
+            const outPath = String(arg?.outputFilePath ?? '');
+            seenFxCaptureFiles.push(outPath);
+            fs.writeFileSync(
+              outPath,
+              JSON.stringify({
+                components: [
+                  {
+                    displayName: 'Motion',
+                    matchName: 'AE.ADBE Motion',
+                    effectKind: 'intrinsic',
+                    mediaType: 'video',
+                    params: [],
+                  },
+                ],
+              }),
+              'utf8',
+            );
+            cb(JSON.stringify({ result: { outputFilePath: outPath, componentCount: 1 } }));
+            return;
+          }
+          if (script.includes('$.albert.captureTraySelection(')) {
+            const arg = extractCallArg(script, 'captureTraySelection');
+            const outPath = String(arg?.outputFilePath ?? '');
+            seenTrayCaptureFiles.push(outPath);
+            fs.writeFileSync(
+              outPath,
+              JSON.stringify({
+                id: 'tray-auto-tmp',
+                name: 'Auto Tmp Tray',
+                folder: '',
+                host: 'PPRO',
+                savedStartTicks: '0',
+                totalDurationTicks: '0',
+                videoClipCount: 0,
+                audioClipCount: 0,
+                defaultInsertOptions: {
+                  action: 'insert',
+                  alignAt: 'playhead',
+                  durationMode: 'saved',
+                  trackPlacement: 'relative',
+                  collisionMode: 'stack-up',
+                },
+                clips: [],
+              }),
+              'utf8',
+            );
+            cb(JSON.stringify({ result: { ok: true, outputFilePath: outPath, clipCount: 0 } }));
+            return;
+          }
+          if (script.includes('$.albert.applyEffectPayloadFile(')) {
+            const arg = extractCallArg(script, 'applyEffectPayloadFile');
+            const fp = String(arg?.filePath ?? '');
+            if (fp) seenPayloadFiles.push(fp);
+            cb(JSON.stringify({ result: { appliedComponents: 1, skippedComponents: [], updatedParams: 2 } }));
+            return;
+          }
+          if (script.includes('$.albert.pickFileDialog(')) {
+            const arg = extractCallArg(script, 'pickFileDialog');
+            if (arg) dialogFallbackCalls.push(arg);
+            cb(
+              JSON.stringify({
+                result: {
+                  path: arg?.allowMultiple ? 'C:\\Picked\\first.md' : 'file:///C:/Picked/single.prfpset',
+                  paths: arg?.allowMultiple
+                    ? ['file:///C:/Picked/first%20file.md', 'C:\\Picked\\second.md']
+                    : ['file:///C:/Picked/single.prfpset'],
+                },
+              }),
+            );
+            return;
+          }
+          cb(
+            JSON.stringify({
+              result: {
+                ok: true,
+                mode: 'insert',
+                insertedCount: 0,
+                skippedClips: [],
+                warnings: [],
+              },
+            }),
+          );
+        },
+      };
+
+      // 1. U+2028 / U+2029 escaped before evalScript reaches ExtendScript
+      await hostApi.setPropertyValue({
+        paramIndex: 0,
+        paramName: 'Text',
+        kind: 'text',
+        value: 'Line1\u2028Line2\u2029End',
+      });
+      const textScript = sentScripts.find((s) => s.includes('$.albert.setPropertyValue('))!;
+      expect(textScript).toBeTruthy();
+      expect(textScript.includes('\u2028')).toBe(false);
+      expect(textScript.includes('\u2029')).toBe(false);
+      expect(textScript).toContain('\\\\u2028');
+      expect(textScript).toContain('\\\\u2029');
+
+      // 2. Backslash-heavy 14KB raw payload exceeds 24576 once double-escaped -> spills applyEffectPayloadFile!
+      const backslashRich = '\\'.repeat(7000); // JSON.stringify = 14002 chars, double-escaped = ~28000 > 24576!
+      const applyHeavyRes = await hostApi.applyEffectStackPreset({
+        components: [
+          {
+            displayName: 'Motion',
+            matchName: 'AE.ADBE Motion',
+            effectKind: 'videoEffect',
+            mediaType: 'video',
+            params: [
+              {
+                paramIndex: 0,
+                displayName: 'Source Text',
+                kind: 'opaque',
+                value: backslashRich,
+              },
+            ],
+          },
+        ],
+      });
+      expect(applyHeavyRes).toEqual({ appliedComponents: 1, skippedComponents: [], updatedParams: 2 });
+      expect(seenPayloadFiles).toHaveLength(1);
+      expect(fs.existsSync(seenPayloadFiles[0])).toBe(false);
+
+      // 3. Auto temp outputFilePath + readback + cleanup on captureClipEffectsPreset & captureTraySelection
+      const fxCap = await hostApi.captureClipEffectsPreset({ clipNodeId: 'c1', componentIndices: [0] });
+      expect(fxCap.components).toHaveLength(1);
+      expect(seenFxCaptureFiles).toHaveLength(1);
+      expect(fs.existsSync(seenFxCaptureFiles[0])).toBe(false);
+
+      const trayCap = await hostApi.captureTraySelection({ name: 'Big Tray' });
+      expect(trayCap.ok).toBe(true);
+      expect(trayCap.capture?.id).toBe('tray-auto-tmp');
+      expect(seenTrayCaptureFiles).toHaveLength(1);
+      expect(fs.existsSync(seenTrayCaptureFiles[0])).toBe(false);
+
+      // 4. pickLocalFilesDialog / Async / pickPrfpsetFileDialog URI normalization + err=0 Cancel + err!=0 fallback
+      g.cep = {
+        fs: {
+          showOpenDialogEx: () => ({
+            err: 0,
+            data: ['file:///C:/Users/Editor/My%20Presets/cool.mogrt'],
+          }),
+        },
+      };
+      expect(pickLocalFilesDialog('Pick', ['mogrt'], false)).toEqual([
+        'C:\\Users\\Editor\\My Presets\\cool.mogrt',
+      ]);
+      await expect(
+        pickLocalFilesDialogAsync({ title: 'Pick Async', fileTypes: ['mogrt'], allowMultiple: false }),
+      ).resolves.toEqual(['C:\\Users\\Editor\\My Presets\\cool.mogrt']);
+
+      // User cancel (err === 0, data: []) must NOT fall back to pickFileDialog
+      dialogFallbackCalls = [];
+      g.cep = {
+        fs: {
+          showOpenDialogEx: () => ({ err: 0, data: [] }),
+        },
+      };
+      await expect(
+        pickLocalFilesDialogAsync({ title: 'Cancelled', fileTypes: ['md'], allowMultiple: true }),
+      ).resolves.toEqual([]);
+      await expect(pickPrfpsetFileDialog()).resolves.toBeNull();
+      expect(dialogFallbackCalls).toHaveLength(0);
+
+      // Error (err !== 0) or missing cep.fs DOES fall back to pickFileDialog with allowMultiple
+      g.cep = {
+        fs: {
+          showOpenDialogEx: () => ({ err: 1, data: [] }),
+        },
+      };
+      await expect(
+        pickLocalFilesDialogAsync({ title: 'Multi Fallback', fileTypes: ['md'], allowMultiple: true }),
+      ).resolves.toEqual(['C:\\Picked\\first file.md', 'C:\\Picked\\second.md']);
+      expect(dialogFallbackCalls[0]).toMatchObject({ allowMultiple: true });
+
+      g.cep = undefined;
+      await expect(pickPrfpsetFileDialog()).resolves.toBe('C:\\Picked\\single.prfpset');
+      expect(dialogFallbackCalls[1]).toMatchObject({ allowMultiple: false });
+
+      // 5. file://localhost/ drive URIs and UNC file://server/share/ paths normalize cleanly; thrown showOpenDialogEx falls back
+      g.cep = {
+        fs: {
+          showOpenDialogEx: () => ({
+            err: 0,
+            data: ['file://localhost/D:/Work/My%20Presets/cool.prfpset', 'file://nas-box/Share/Sub%20Dir/b.md'],
+          }),
+        },
+      };
+      expect(pickLocalFilesDialog('Localhost + UNC', ['prfpset', 'md'], true)).toEqual([
+        'D:\\Work\\My Presets\\cool.prfpset',
+        '\\\\nas-box\\Share\\Sub Dir\\b.md',
+      ]);
+
+      dialogFallbackCalls = [];
+      g.cep = {
+        fs: {
+          showOpenDialogEx: () => {
+            throw new Error('Host dialog crashed');
+          },
+        },
+      };
+      await expect(pickPrfpsetFileDialog()).resolves.toBe('C:\\Picked\\single.prfpset');
+      expect(dialogFallbackCalls).toHaveLength(1);
+
+      // 6. Auto temp file cleanup runs even when JSON.parse fails on corrupted captured file
+      let badCapFile = '';
+      const cepMock = g.__adobe_cep__ as {
+        evalScript: (script: string, cb: (res: string) => void) => void;
+      };
+      const prevEvalScript = cepMock.evalScript;
+      cepMock.evalScript = (script: string, cb: (res: string) => void) => {
+        const argMatch = /\(([\s\S]*)\)$/.exec(script);
+        const rawArg = argMatch && argMatch[1] ? JSON.parse(JSON.parse(argMatch[1])) : {};
+        if (script.startsWith('$.albert.captureTraySelection(') && rawArg?.outputFilePath) {
+          badCapFile = rawArg.outputFilePath;
+          fs.writeFileSync(badCapFile, '{corrupt-json', 'utf8');
+          cb(JSON.stringify({ result: { ok: true, outputFilePath: badCapFile } }));
+          return;
+        }
+        return prevEvalScript(script, cb);
+      };
+      await expect(hostApi.captureTraySelection({ name: 'Corrupt Cap' })).rejects.toThrow();
+      expect(badCapFile).toBeTruthy();
+      expect(fs.existsSync(badCapFile)).toBe(false);
+    } finally {
+      g.__adobe_cep__ = prevCep;
+      g.cep = prevGlobalCep;
     }
   });
 });

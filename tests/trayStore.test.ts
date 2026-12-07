@@ -224,12 +224,15 @@ describe('trayStore', () => {
       fs.existsSync(path.join(tmpDir, 'ClientProj', 'Trays', 'Client Spot', 'project-trays.json')),
     ).toBe(true);
 
-    // Corrupt JSON file is ignored and seeds cleanly when no valid profiles remain
+    // Corrupt JSON file is backed up (.corrupt.*) and seeds cleanly when no valid profiles remain
     const defaultFile = path.join(generalDataDir, 'Trays', 'default-trays.json');
     fs.writeFileSync(defaultFile, '{corrupt json', 'utf8');
     const recovered = store.listProfiles('general');
     expect(recovered).toHaveLength(1);
     expect(recovered[0].id).toBe('default-trays');
+    expect(
+      fs.readdirSync(path.join(generalDataDir, 'Trays')).some((f) => f.startsWith('default-trays.json.corrupt.')),
+    ).toBe(true);
 
     // Deterministic ordering across extra profile files (default first, then sorted)
     store.createProfile('general', null, null, 'Zeta');
@@ -594,7 +597,7 @@ describe('trayStore', () => {
     expect('transitionCutOffsetTicks' in legacy!).toBe(false);
     expect('isAdjustmentLayer' in legacy!.clips[0]).toBe(false);
 
-    // Clamping transitionCutOffsetTicks to [0n, BigInt(totalDurationTicks)] and invalid rejection
+    // Clamping high transitionCutOffsetTicks to BigInt(totalDurationTicks), preserving signed negative offsets, and rejecting invalid strings
     const clampedHigh = sanitizeTrayItem({
       id: 'clamp-high',
       name: 'High Cut',
@@ -604,14 +607,23 @@ describe('trayStore', () => {
     });
     expect(clampedHigh?.transitionCutOffsetTicks).toBe('254016000000');
 
-    const clampedLow = sanitizeTrayItem({
-      id: 'clamp-low',
-      name: 'Low Cut',
+    const signedNegative = sanitizeTrayItem({
+      id: 'signed-neg',
+      name: 'Negative Cut',
       totalDurationTicks: '254016000000',
       transitionCutOffsetTicks: '-5000',
       clips: [makeClip({ id: 'cl-1' })],
     });
-    expect(clampedLow?.transitionCutOffsetTicks).toBe('0');
+    expect(signedNegative?.transitionCutOffsetTicks).toBe('-5000');
+
+    const signedNegativeNum = sanitizeTrayItem({
+      id: 'signed-neg-num',
+      name: 'Negative Numeric Cut',
+      totalDurationTicks: '254016000000',
+      transitionCutOffsetTicks: -25427001600 as unknown as string,
+      clips: [makeClip({ id: 'cl-2' })],
+    });
+    expect(signedNegativeNum?.transitionCutOffsetTicks).toBe('-25427001600');
 
     const invalidCut = sanitizeTrayItem({
       id: 'invalid-cut',
@@ -700,5 +712,215 @@ describe('trayStore', () => {
     expect(dupItem?.transitionCutOffsetTicks).toBe('127008000000');
     expect(dupItem?.clips[0].isAdjustmentLayer).toBe(true);
     expect(dupItem?.clips[1].isAdjustmentLayer).toBe(false);
+  });
+
+  it('handles UTF-8 BOM, flexible import formats, case-insensitive lookup, safe case-collision overwrite, and rejects all-invalid items', () => {
+    const generalDataDir = path.join(tmpDir, 'FlexibleImport');
+    const store = new TrayStore({ generalDataDir });
+
+    // Direct TrayProfile with UTF-8 BOM
+    const directProfile = store.importTrayProfileJson(
+      'general',
+      null,
+      null,
+      '\uFEFF' +
+        JSON.stringify({
+          name: 'Direct Profile',
+          items: [makeTrayItem({ id: 'dp-1', name: 'Item One' })],
+        }),
+      { targetProfileId: 'AlphaCase' },
+    );
+    expect(directProfile.id).toBe('AlphaCase');
+    expect(store.loadActiveProfile('general', null, null, 'alphacase').name).toBe('Direct Profile');
+
+    // Single TrayItem JSON
+    const singleItemImported = store.importTrayProfileJson(
+      'general',
+      null,
+      null,
+      JSON.stringify(makeTrayItem({ id: 'single-1', name: 'Solo Clip' })),
+    );
+    expect(singleItemImported.items).toHaveLength(1);
+    expect(singleItemImported.items[0].name).toBe('Solo Clip');
+
+    // Safe case-collision overwrite does not lose data even before rename normalization
+    const caseOverwritten = store.importTrayProfileJson(
+      'general',
+      null,
+      null,
+      JSON.stringify({ name: 'Lower Case Overwrite', items: [] }),
+      { targetProfileId: 'alphacase' },
+    );
+    expect(caseOverwritten.id).toBe('alphacase');
+    expect(store.loadActiveProfile('general', null, null, 'alphacase').name).toBe('Lower Case Overwrite');
+
+    // Non-empty items where all entries fail sanitization throws explicitly
+    expect(() =>
+      store.importTrayProfileJson(
+        'general',
+        null,
+        null,
+        JSON.stringify({ name: 'Bad Items', items: [{ id: '', name: '', clips: [] }] }),
+      ),
+    ).toThrow(/Nenhum item v[aá]lido/i);
+
+    // Signed negative transitionCutOffsetTicks survives upsert -> reload -> export -> import -> duplicate
+    const negItem = makeTrayItem({
+      id: 'neg-cut-roundtrip',
+      name: 'After Cut Transition',
+      totalDurationTicks: '254016000000',
+      transitionCutOffsetTicks: '-25427001600',
+      defaultInsertOptions: {
+        action: 'insert',
+        alignAt: 'transition-cut',
+        durationMode: 'saved',
+        trackPlacement: 'relative',
+        collisionMode: 'stack-up',
+      },
+    });
+    store.upsertTrayItem('general', null, null, 'alphacase', negItem);
+    const reloadedNeg = store.loadActiveProfile('general', null, null, 'alphacase');
+    expect(reloadedNeg.items.find((it) => it.id === 'neg-cut-roundtrip')?.transitionCutOffsetTicks).toBe(
+      '-25427001600',
+    );
+    const exportedNeg = store.exportTrayProfileJson('general', null, null, 'alphacase');
+    const reimportedNeg = store.importTrayProfileJson('general', null, null, exportedNeg, {
+      name: 'Neg Reimported',
+    });
+    expect(reimportedNeg.items.find((it) => it.id === 'neg-cut-roundtrip')?.transitionCutOffsetTicks).toBe(
+      '-25427001600',
+    );
+    const dupNeg = store.duplicateTrayItem('general', null, null, 'alphacase', 'neg-cut-roundtrip', 'Neg Copy');
+    expect(dupNeg.items.find((it) => it.name === 'Neg Copy')?.transitionCutOffsetTicks).toBe(
+      '-25427001600',
+    );
+  });
+
+  it('internalizes .aegraphic, .mogrt, and Animation Composer media into native Tray assets vault, migrates existing profiles, and safely prunes unreferenced copies', () => {
+    const generalDataDir = path.join(tmpDir, 'AppDataAlbert');
+    const acRoot = path.join(tmpDir, 'External', 'Animation Composer', 'Packs');
+    const userProjMedia = path.join(tmpDir, 'External', 'ClientFootage');
+    fs.mkdirSync(path.join(acRoot, 'Assets'), { recursive: true });
+    fs.mkdirSync(path.join(acRoot, 'Audio'), { recursive: true });
+    fs.mkdirSync(userProjMedia, { recursive: true });
+
+    const aeFile = path.join(acRoot, 'Assets', 'Map - Rotating Stripes #9f22ad25.aegraphic');
+    const mogrtFile = path.join(acRoot, 'Assets', 'Callout.mogrt');
+    const acWavFile = path.join(acRoot, 'Audio', 'Whoosh 01.wav');
+    const footageFile = path.join(userProjMedia, 'CameraA.mp4');
+    fs.writeFileSync(aeFile, Buffer.from('FAKE-AEGRAPHIC-ZIP-BYTES-0123456789'));
+    fs.writeFileSync(mogrtFile, Buffer.from('FAKE-MOGRT-ZIP-BYTES-0123456789'));
+    fs.writeFileSync(acWavFile, Buffer.from('RIFF0000WAVEfmt-sfx-bytes'));
+    fs.writeFileSync(footageFile, Buffer.from('CAMERA-MP4-BYTES'));
+
+    const store = new TrayStore({ generalDataDir });
+    const trayAssetsDir = path.join(generalDataDir, 'Trays', 'assets');
+
+    // 1. Capture/upsert internalizes .aegraphic + AC SFX while keeping unrelated project footage path untouched
+    const saved = store.upsertTrayItem(
+      'general',
+      null,
+      null,
+      'default-trays',
+      makeTrayItem({
+        id: 'native-ac-1',
+        name: 'Map + SFX',
+        clips: [
+          makeClip({
+            id: 'c-ae',
+            clipName: 'Map',
+            kind: 'mogrt',
+            mogrtPath: aeFile,
+            isAdjustmentLayer: true,
+          }),
+          makeClip({
+            id: 'c-wav',
+            clipName: 'Whoosh 01.wav',
+            kind: 'audio',
+            isAudio: true,
+            mediaPath: acWavFile,
+          }),
+          makeClip({
+            id: 'c-cam',
+            clipName: 'CameraA.mp4',
+            kind: 'video',
+            mediaPath: footageFile,
+          }),
+        ],
+      }),
+    );
+
+    const savedClips = saved.items.find((it) => it.id === 'native-ac-1')?.clips ?? [];
+    const vaultedAe = savedClips[0].mogrtPath ?? '';
+    const vaultedWav = savedClips[1].mediaPath ?? '';
+    expect(vaultedAe.startsWith(trayAssetsDir)).toBe(true);
+    expect(vaultedAe.endsWith('.aegraphic')).toBe(true);
+    expect(vaultedWav.startsWith(trayAssetsDir)).toBe(true);
+    expect(vaultedWav.endsWith('.wav')).toBe(true);
+    expect(savedClips[2].mediaPath).toBe(footageFile);
+
+    // 2. Delete original Animation Composer folder completely -> vaulted native copies remain intact!
+    fs.rmSync(acRoot, { recursive: true, force: true });
+    expect(fs.existsSync(aeFile)).toBe(false);
+    expect(fs.existsSync(acWavFile)).toBe(false);
+    expect(fs.existsSync(vaultedAe)).toBe(true);
+    expect(fs.readFileSync(vaultedAe, 'utf8')).toBe('FAKE-AEGRAPHIC-ZIP-BYTES-0123456789');
+    expect(fs.existsSync(vaultedWav)).toBe(true);
+    expect(fs.readFileSync(vaultedWav, 'utf8')).toBe('RIFF0000WAVEfmt-sfx-bytes');
+
+    // 3. Shared vaulted asset across a second Tray deduplicates cleanly and survives deleting one Tray
+    const altFolder = path.join(tmpDir, 'External', 'OtherPack');
+    fs.mkdirSync(altFolder, { recursive: true });
+    const dupAe = path.join(altFolder, 'Map - Rotating Stripes Copy.aegraphic');
+    fs.writeFileSync(dupAe, Buffer.from('FAKE-AEGRAPHIC-ZIP-BYTES-0123456789'));
+    const mogrtOther = path.join(altFolder, 'StandaloneTitle.mogrt');
+    fs.writeFileSync(mogrtOther, Buffer.from('STANDALONE-MOGRT-BYTES'));
+
+    // Write pre-migration JSON directly to disk to test listProfiles lazy migration
+    const migratedProfilePath = path.join(generalDataDir, 'Trays', 'legacy-pack.json');
+    fs.writeFileSync(
+      migratedProfilePath,
+      JSON.stringify({
+        id: 'legacy-pack',
+        name: 'Legacy Pack',
+        host: 'PPRO',
+        updatedAt: '2026-12-06T00:00:00.000Z',
+        items: [
+          makeTrayItem({
+            id: 'legacy-item-1',
+            name: 'Legacy Title',
+            clips: [
+              makeClip({
+                id: 'c-leg-mgt',
+                clipName: 'StandaloneTitle',
+                kind: 'mogrt',
+                mogrtPath: mogrtOther,
+              }),
+            ],
+          }),
+        ],
+      }),
+      'utf8',
+    );
+    const loadedProfiles = store.listProfiles('general');
+    const migratedLegacy = loadedProfiles.find((p) => p.id === 'legacy-pack');
+    const vaultedStandaloneMogrt = migratedLegacy?.items[0].clips[0].mogrtPath ?? '';
+    expect(vaultedStandaloneMogrt.startsWith(trayAssetsDir)).toBe(true);
+    expect(vaultedStandaloneMogrt.endsWith('.mogrt')).toBe(true);
+    fs.rmSync(altFolder, { recursive: true, force: true });
+    expect(fs.existsSync(vaultedStandaloneMogrt)).toBe(true);
+
+    // 4. Duplicate share test + safe pruning after removeTrayItem / deleteProfile
+    store.duplicateTrayItem('general', null, null, 'default-trays', 'native-ac-1', 'Map Copy');
+    store.removeTrayItem('general', null, null, 'default-trays', 'native-ac-1');
+    // Copies are still referenced by 'Map Copy', so files stay in assets/
+    expect(fs.existsSync(vaultedAe)).toBe(true);
+    expect(fs.existsSync(vaultedWav)).toBe(true);
+
+    // Delete legacy-pack -> unreferenced StandaloneTitle.mogrt gets pruned from assets/
+    store.deleteProfile('general', null, null, 'legacy-pack');
+    expect(fs.existsSync(vaultedStandaloneMogrt)).toBe(false);
+    // Remaining Map Copy assets still intact
+    expect(fs.existsSync(vaultedAe)).toBe(true);
   });
 });

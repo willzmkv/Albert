@@ -1,3 +1,6 @@
+import { pickLocale } from '../../shared/i18n';
+import type { AlbertLanguage } from '../../shared/types';
+
 export type WorkspaceModuleId =
   | 'browse'
   | 'edit'
@@ -9,7 +12,7 @@ export type WorkspaceModuleId =
   | 'valet';
 export type SplitDirection = 'horizontal' | 'vertical';
 export type WorkspaceDropZone = 'center' | 'left' | 'right' | 'top' | 'bottom';
-export type EffectsSubViewMode = 'presets' | 'catalog';
+export type EffectsSubViewMode = 'presets' | 'catalog' | 'plates';
 export type WorkspacePresetId =
   | 'single'
   | 'controls-curves'
@@ -70,6 +73,30 @@ export const MODULE_DEFAULT_TITLES: Record<WorkspaceModuleId, string> = {
   folio: 'Folio',
   valet: 'Valet',
 };
+
+export function getModuleLabel(
+  module: WorkspaceModuleId,
+  language?: AlbertLanguage,
+): string {
+  switch (module) {
+    case 'browse':
+      return pickLocale(language, 'Browse', 'Browse');
+    case 'edit':
+      return pickLocale(language, 'Edit', 'Edit');
+    case 'effects':
+      return pickLocale(language, 'Effects', 'Effects');
+    case 'controls':
+      return pickLocale(language, 'Effect Controls', 'Effect Controls');
+    case 'curves':
+      return pickLocale(language, 'Curves', 'Curves');
+    case 'etiquette':
+      return pickLocale(language, 'Etiquette', 'Etiquette');
+    case 'folio':
+      return pickLocale(language, 'Folio', 'Folio');
+    case 'valet':
+      return pickLocale(language, 'Valet', 'Valet');
+  }
+}
 
 let uidCounter = 1;
 
@@ -435,9 +462,13 @@ export function collectGroupTabs(
     .filter((t): t is WorkspaceTabSpec => Boolean(t));
 }
 
-export function getPaneTitleForTab(state: WorkspaceLayoutState, tabId: string): string {
+export function getPaneTitleForTab(
+  state: WorkspaceLayoutState,
+  tabId: string,
+  language?: AlbertLanguage,
+): string {
   const tab = state.tabsById[tabId];
-  if (!tab) return 'Painel';
+  if (!tab) return pickLocale(language, 'Pane', 'Painel');
   if (tab.title) return tab.title;
   const groups = getGroupOrder(state.root);
   const sameModuleIds: string[] = [];
@@ -448,7 +479,7 @@ export function getPaneTitleForTab(state: WorkspaceLayoutState, tabId: string): 
       }
     }
   }
-  const baseLabel = MODULE_DEFAULT_TITLES[tab.module];
+  const baseLabel = getModuleLabel(tab.module, language);
   if (sameModuleIds.length <= 1) return baseLabel;
   const idx = sameModuleIds.indexOf(tabId);
   return idx >= 0 ? `${baseLabel} #${idx + 1}` : baseLabel;
@@ -1000,7 +1031,9 @@ export function normalizeWorkspaceState(
     const resolvedModule: WorkspaceModuleId = isLegacyControlsTab ? 'controls' : tv.module;
     const subView =
       resolvedModule === 'effects' &&
-      (tv.initialEffectsSubView === 'presets' || tv.initialEffectsSubView === 'catalog')
+      (tv.initialEffectsSubView === 'presets' ||
+        tv.initialEffectsSubView === 'catalog' ||
+        tv.initialEffectsSubView === 'plates')
         ? tv.initialEffectsSubView
         : undefined;
     validTabs[k] = {

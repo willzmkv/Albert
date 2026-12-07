@@ -8,7 +8,6 @@ import {
   LayoutGrid,
   NotebookPen,
   RefreshCw,
-  Search,
   Settings,
   Sliders,
   SlidersHorizontal,
@@ -24,8 +23,10 @@ import {
   resolveEffectiveShortcut,
 } from '../../shared/shortcuts';
 import { getGroupOrder, type WorkspaceModuleId } from '../workspace/workspaceTree';
+import { useI18n } from '../useI18n';
 
 export const TopBar: React.FC = () => {
+  const { tx } = useI18n();
   const activeTab = useAlbertStore((s) => s.activeTab);
   const workspace = useAlbertStore((s) => s.workspace);
   const workspacePresets = useAlbertStore((s) => s.workspacePresets);
@@ -42,8 +43,6 @@ export const TopBar: React.FC = () => {
   const deleteCustomWorkspacePreset = useAlbertStore((s) => s.deleteCustomWorkspacePreset);
   const openConcierge = useAlbertStore((s) => s.openConcierge);
   const setCommandBarOpen = useAlbertStore((s) => s.setCommandBarOpen);
-  const searchQuery = useAlbertStore((s) => s.searchQuery);
-  const setSearchQuery = useAlbertStore((s) => s.setSearchQuery);
   const favoritesOnly = useAlbertStore((s) => s.favoritesOnly);
   const setFavoritesOnly = useAlbertStore((s) => s.setFavoritesOnly);
   const scanning = useAlbertStore((s) => s.scanning);
@@ -105,7 +104,6 @@ export const TopBar: React.FC = () => {
     }
   };
 
-  const hasVisibleBrowse = activeTab === 'browse' || openModules.has('browse');
   const paneCount = getGroupOrder(workspace.root).length;
 
   return (
@@ -138,7 +136,10 @@ export const TopBar: React.FC = () => {
       <div className="tabs">
         <button
           type="button"
-          title="Browse (Mídia e MOGRTs) — clique para focar ou Alt+Clique para dividir à direita"
+          title={tx(
+            'Browse (Media & MOGRTs) — click to focus or Alt+Click to split right',
+            'Browse (Mídia e MOGRTs) — clique para focar ou Alt+Clique para dividir à direita',
+          )}
           className={`tab-btn ${activeTab === 'browse' ? 'active' : openModules.has('browse') ? 'in-pane' : ''}`}
           onClick={(e) => handleModuleClick(e, 'browse')}
         >
@@ -147,7 +148,10 @@ export const TopBar: React.FC = () => {
         </button>
         <button
           type="button"
-          title="Edit (Controles de MOGRT) — clique para focar ou Alt+Clique para dividir à direita"
+          title={tx(
+            'Edit (MOGRT Controls) — click to focus or Alt+Click to split right',
+            'Edit (Controles de MOGRT) — clique para focar ou Alt+Clique para dividir à direita',
+          )}
           className={`tab-btn ${activeTab === 'edit' ? 'active' : openModules.has('edit') ? 'in-pane' : ''}`}
           onClick={(e) => handleModuleClick(e, 'edit')}
         >
@@ -157,7 +161,10 @@ export const TopBar: React.FC = () => {
         </button>
         <button
           type="button"
-          title="Effects (Plug-ins e Presets) — clique para focar ou Alt+Clique para dividir à direita"
+          title={tx(
+            'Effects (Plug-ins & Presets) — click to focus or Alt+Click to split right',
+            'Effects (Plug-ins e Presets) — clique para focar ou Alt+Clique para dividir à direita',
+          )}
           className={`tab-btn ${activeTab === 'effects' ? 'active' : openModules.has('effects') ? 'in-pane' : ''}`}
           onClick={(e) => handleModuleClick(e, 'effects')}
         >
@@ -166,7 +173,10 @@ export const TopBar: React.FC = () => {
         </button>
         <button
           type="button"
-          title="Effect Controls (Parâmetros, keyframes e sliders do clipe) — clique para focar ou Alt+Clique para dividir à direita"
+          title={tx(
+            'Effect Controls (Clip parameters, keyframes & sliders) — click to focus or Alt+Click to split right',
+            'Effect Controls (Parâmetros, keyframes e sliders do clipe) — clique para focar ou Alt+Clique para dividir à direita',
+          )}
           className={`tab-btn ${activeTab === 'controls' ? 'active' : openModules.has('controls') ? 'in-pane' : ''}`}
           onClick={(e) => handleModuleClick(e, 'controls')}
         >
@@ -176,7 +186,10 @@ export const TopBar: React.FC = () => {
         </button>
         <button
           type="button"
-          title="Curves (Easing de keyframes) — clique para focar ou Alt+Clique para dividir à direita"
+          title={tx(
+            'Curves (Keyframe easing) — click to focus or Alt+Click to split right',
+            'Curves (Easing de keyframes) — clique para focar ou Alt+Clique para dividir à direita',
+          )}
           className={`tab-btn ${activeTab === 'curves' ? 'active' : openModules.has('curves') ? 'in-pane' : ''}`}
           onClick={(e) => handleModuleClick(e, 'curves')}
         >
@@ -186,7 +199,10 @@ export const TopBar: React.FC = () => {
         </button>
         <button
           type="button"
-          title="Etiquette (Nivelador WAV 24-bit) — clique para focar ou Alt+Clique para dividir à direita"
+          title={tx(
+            'Etiquette (24-bit WAV Leveler) — click to focus or Alt+Click to split right',
+            'Etiquette (Nivelador WAV 24-bit) — clique para focar ou Alt+Clique para dividir à direita',
+          )}
           className={`tab-btn ${activeTab === 'etiquette' ? 'active' : openModules.has('etiquette') ? 'in-pane' : ''}`}
           onClick={(e) => handleModuleClick(e, 'etiquette')}
         >
@@ -195,7 +211,10 @@ export const TopBar: React.FC = () => {
         </button>
         <button
           type="button"
-          title="Folio (Notas & Chips de Timecode) — clique para focar ou Alt+Clique para dividir à direita"
+          title={tx(
+            'Folio (Notes & Timecode Chips) — click to focus or Alt+Click to split right',
+            'Folio (Notas & Chips de Timecode) — clique para focar ou Alt+Clique para dividir à direita',
+          )}
           className={`tab-btn ${activeTab === 'folio' ? 'active' : openModules.has('folio') ? 'in-pane' : ''}`}
           onClick={(e) => handleModuleClick(e, 'folio')}
         >
@@ -204,7 +223,10 @@ export const TopBar: React.FC = () => {
         </button>
         <button
           type="button"
-          title="Valet (Ações rápidas, Macros & Trays) — clique para focar ou Alt+Clique para dividir à direita"
+          title={tx(
+            'Valet (Quick Actions, Macros & Trays) — click to focus or Alt+Click to split right',
+            'Valet (Ações rápidas, Macros & Trays) — clique para focar ou Alt+Clique para dividir à direita',
+          )}
           className={`tab-btn ${activeTab === 'valet' ? 'active' : openModules.has('valet') ? 'in-pane' : ''}`}
           onClick={(e) => handleModuleClick(e, 'valet')}
         >
@@ -213,25 +235,16 @@ export const TopBar: React.FC = () => {
         </button>
       </div>
 
-      {hasVisibleBrowse && (
-        <div className="search-box">
-          <Search size={13} color="#9b9ba5" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Buscar MOGRTs, transições, SFX, vídeos..."
-          />
-        </div>
-      )}
-
       <div className="topbar-tools">
         <div className="ws-layout-menu-wrap" ref={layoutsRef}>
           <button
             type="button"
             className={`icon-btn ws-layouts-btn ${layoutsOpen || paneCount > 1 ? 'active' : ''}`}
-            title="Layouts de Workspace & Presets de Splits"
-            aria-label="Abrir presets de layout do workspace"
+            title={tx(
+              'Workspace Layouts & Split Presets',
+              'Layouts de Workspace & Presets de Splits',
+            )}
+            aria-label={tx('Open workspace layout presets', 'Abrir presets de layout do workspace')}
             onClick={() => setLayoutsOpen((v) => !v)}
           >
             <Columns2 size={12} />
@@ -241,7 +254,7 @@ export const TopBar: React.FC = () => {
 
           {layoutsOpen && (
             <div className="ws-layout-popover" role="menu">
-              <div className="ws-layout-pop-head">Layouts Prontos</div>
+              <div className="ws-layout-pop-head">{tx('Built-in Layouts', 'Layouts Prontos')}</div>
               <button
                 type="button"
                 className="ws-layout-item"
@@ -273,7 +286,7 @@ export const TopBar: React.FC = () => {
                 }}
               >
                 <span>Effects + Curves</span>
-                <span className="ws-layout-hint">Lado a lado</span>
+                <span className="ws-layout-hint">{tx('Side by side', 'Lado a lado')}</span>
               </button>
               <button
                 type="button"
@@ -283,8 +296,10 @@ export const TopBar: React.FC = () => {
                   setLayoutsOpen(false);
                 }}
               >
-                <span>Estúdio (Browse | Effects / Curves)</span>
-                <span className="ws-layout-hint">3 painéis</span>
+                <span>
+                  {tx('Studio (Browse | Effects / Curves)', 'Estúdio (Browse | Effects / Curves)')}
+                </span>
+                <span className="ws-layout-hint">{tx('3 panes', '3 painéis')}</span>
               </button>
               <button
                 type="button"
@@ -306,7 +321,7 @@ export const TopBar: React.FC = () => {
                 }}
               >
                 <span>Etiquette + Folio</span>
-                <span className="ws-layout-hint">Áudio + Notas</span>
+                <span className="ws-layout-hint">{tx('Audio + Notes', 'Áudio + Notas')}</span>
               </button>
               <button
                 type="button"
@@ -316,14 +331,14 @@ export const TopBar: React.FC = () => {
                   setLayoutsOpen(false);
                 }}
               >
-                <span>Painel Único (Browse)</span>
-                <span className="ws-layout-hint">1 painel</span>
+                <span>{tx('Single Pane (Browse)', 'Painel Único (Browse)')}</span>
+                <span className="ws-layout-hint">{tx('1 pane', '1 painel')}</span>
               </button>
 
               {workspacePresets.length > 0 && (
                 <>
                   <div className="ws-layout-pop-head" style={{ marginTop: 4 }}>
-                    Seus Layouts Salvos
+                    {tx('Saved Layouts', 'Seus Layouts Salvos')}
                   </div>
                   {workspacePresets.map((preset) => (
                     <div key={preset.id} className="ws-layout-custom-row">
@@ -340,8 +355,8 @@ export const TopBar: React.FC = () => {
                       <button
                         type="button"
                         className="ws-layout-del-btn"
-                        title={`Apagar layout ${preset.name}`}
-                        aria-label={`Apagar layout ${preset.name}`}
+                        title={tx(`Delete layout ${preset.name}`, `Apagar layout ${preset.name}`)}
+                        aria-label={tx(`Delete layout ${preset.name}`, `Apagar layout ${preset.name}`)}
                         onClick={() => deleteCustomWorkspacePreset(preset.id)}
                       >
                         <X size={10} />
@@ -356,7 +371,7 @@ export const TopBar: React.FC = () => {
                   type="text"
                   className="prop-input ws-layout-save-input"
                   value={newLayoutName}
-                  placeholder="Salvar layout atual..."
+                  placeholder={tx('Save current layout...', 'Salvar layout atual...')}
                   onChange={(e) => setNewLayoutName(e.target.value)}
                 />
                 <button
@@ -364,7 +379,7 @@ export const TopBar: React.FC = () => {
                   className="btn-primary ws-layout-save-btn"
                   disabled={!newLayoutName.trim()}
                 >
-                  Salvar
+                  {tx('Save', 'Salvar')}
                 </button>
               </form>
             </div>
@@ -374,8 +389,11 @@ export const TopBar: React.FC = () => {
         <button
           type="button"
           className={`icon-btn ${commandBarOpen ? 'active' : ''}`}
-          title={`Concierge — Buscar efeitos, transições, Plates e comandos (${conciergeShortcut})`}
-          aria-label="Abrir Concierge"
+          title={tx(
+            `Concierge — Search effects, transitions, Plates & commands (${conciergeShortcut})`,
+            `Concierge — Buscar efeitos, transições, Plates e comandos (${conciergeShortcut})`,
+          )}
+          aria-label={tx('Open Concierge', 'Abrir Concierge')}
           onClick={() => {
             if (commandBarOpen) setCommandBarOpen(false);
             else openConcierge('concierge');
@@ -387,20 +405,28 @@ export const TopBar: React.FC = () => {
         <button
           type="button"
           className={`icon-btn ${favoritesOnly ? 'active' : ''}`}
-          title="Mostrar apenas favoritos"
+          title={tx('Show favorites only', 'Mostrar apenas favoritos')}
+          aria-label={tx('Show favorites only', 'Mostrar apenas favoritos')}
           onClick={() => setFavoritesOnly(!favoritesOnly)}
         >
           <Star size={13} fill={favoritesOnly ? 'currentColor' : 'none'} />
         </button>
 
-        <button type="button" className="icon-btn" title="Adicionar pasta" onClick={() => addFolder()}>
+        <button
+          type="button"
+          className="icon-btn"
+          title={tx('Add folder', 'Adicionar pasta')}
+          aria-label={tx('Add folder', 'Adicionar pasta')}
+          onClick={() => addFolder()}
+        >
           <FolderPlus size={13} />
         </button>
 
         <button
           type="button"
           className="icon-btn"
-          title="Reindexar bibliotecas"
+          title={tx('Reindex libraries', 'Reindexar bibliotecas')}
+          aria-label={tx('Reindex libraries', 'Reindexar bibliotecas')}
           onClick={() => refreshLibraries()}
           disabled={scanning}
         >
@@ -410,7 +436,8 @@ export const TopBar: React.FC = () => {
         <button
           type="button"
           className="icon-btn"
-          title="Configurações"
+          title={tx('Settings', 'Configurações')}
+          aria-label={tx('Settings', 'Configurações')}
           onClick={() => setSettingsOpen(true)}
         >
           <Settings size={13} />

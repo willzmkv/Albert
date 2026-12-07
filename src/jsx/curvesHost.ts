@@ -117,19 +117,42 @@ function removeKeysFastSafe(prop: any, keysToRemove: any[]): void {
   }
 }
 
-function readKeyValueSafe(prop: any, keyTime: any): { ok: boolean; value: unknown } {
-  try {
-    return {
-      ok: true,
-      value: prop.getValueAtKey ? prop.getValueAtKey(keyTime) : prop.getValueAtTime(keyTime),
-    };
-  } catch (eVal) {
-    try {
-      return { ok: true, value: prop.getValueAtTime(keyTime) };
-    } catch (eVal2) {
-      return { ok: false, value: null };
+function findCachedInterpByTicks(
+  keyInterps: Array<{ ticks: string; interp: number }> | undefined,
+  ticksStr: string,
+): number {
+  if (!keyInterps || keyInterps.length === 0) return 0;
+  var wantNum = Number(ticksStr);
+  for (var i = 0; i < keyInterps.length; i++) {
+    var item = keyInterps[i];
+    if (!item) continue;
+    if (String(item.ticks) === ticksStr && isFinite(Number(item.interp))) {
+      return Number(item.interp);
     }
   }
+  if (!isFinite(wantNum)) return 0;
+  for (var j = 0; j < keyInterps.length; j++) {
+    var cand = keyInterps[j];
+    var cNum = cand ? Number(cand.ticks) : NaN;
+    if (isFinite(cNum) && Math.abs(cNum - wantNum) <= 2000 && isFinite(Number(cand.interp))) {
+      return Number(cand.interp);
+    }
+  }
+  return 0;
+}
+
+function readKeyValueSafe(prop: any, keyTime: any): { ok: boolean; value: unknown } {
+  try {
+    if (typeof prop.getValueAtKey === 'function') {
+      return { ok: true, value: prop.getValueAtKey(keyTime) };
+    }
+  } catch (eVal) {}
+  if (typeof prop.getValueAtTime === 'function') {
+    try {
+      return { ok: true, value: prop.getValueAtTime(keyTime) };
+    } catch (eVal2) {}
+  }
+  return { ok: false, value: null };
 }
 
 export function getAnimatedPropertiesAction(): Record<string, unknown> {
@@ -235,6 +258,7 @@ export function applyBakedCurveAction(opts: {
   rangeStartTicks: string | number;
   rangeEndTicks: string | number;
   samples: Array<{ ticks: string; value: unknown }>;
+  keyInterps?: Array<{ ticks: string; interp: number }>;
 }): Record<string, unknown> {
   var seq = app.project ? app.project.activeSequence : null;
   if (!seq) throw new Error('Nenhuma sequência aberta');
@@ -267,10 +291,13 @@ export function applyBakedCurveAction(opts: {
       if (!origKv.ok) {
         throw new Error('Falha ao ler valor do keyframe original');
       }
+      var rawInterp = getInterpSafe(prop, k);
+      var resolvedInterp =
+        rawInterp !== 0 ? rawInterp : findCachedInterpByTicks(opts.keyInterps, String(k.ticks));
       originalKeys.push({
         ticks: String(k.ticks),
         value: normalizeKeyValue(origKv.value),
-        interp: getInterpSafe(prop, k),
+        interp: resolvedInterp,
       });
       if (kt > innerMin && kt < innerMax) {
         toRemove.push(k);

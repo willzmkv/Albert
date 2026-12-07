@@ -3,6 +3,7 @@ import { BookmarkPlus, Palette, Redo2, Sliders, Trash2, Undo2 } from 'lucide-rea
 import { MogrtControlType, type EnrichedPropertyNode, type RgbaColor01 } from '../../shared/types';
 import { useAlbertStore } from '../state/useAlbertStore';
 import { PropertyRenderer } from './PropertyRenderer';
+import { useI18n } from '../useI18n';
 
 function collectColorsFromTree(nodes: EnrichedPropertyNode[]): RgbaColor01[] {
   const out: RgbaColor01[] = [];
@@ -19,6 +20,7 @@ function collectColorsFromTree(nodes: EnrichedPropertyNode[]): RgbaColor01[] {
 }
 
 export const EditPanel: React.FC = () => {
+  const { tx } = useI18n();
   const selectionRaw = useAlbertStore((s) => s.selectionRaw);
   const propertyTree = useAlbertStore((s) => s.propertyTree);
   const activeTemplateKey = useAlbertStore((s) => s.activeTemplateKey);
@@ -48,10 +50,14 @@ export const EditPanel: React.FC = () => {
     return (
       <div className="empty-state" style={{ flex: 1 }}>
         <Sliders size={28} color="#6e6e78" />
-        <div style={{ fontWeight: 600 }}>Nenhum MOGRT selecionado na Timeline</div>
+        <div style={{ fontWeight: 600 }}>
+          {tx('No MOGRT selected on Timeline', 'Nenhum MOGRT selecionado na Timeline')}
+        </div>
         <div style={{ fontSize: 11, maxWidth: 280 }}>
-          Selecione até 8 clipes MOGRT na sequência ativa do Premiere Pro para editar texto, fontes,
-          cores, sliders, duração e aplicar presets ou paletas.
+          {tx(
+            'Select up to 8 MOGRT clips in the active Premiere Pro sequence to edit text, fonts, colors, sliders, duration, and apply presets or palettes.',
+            'Selecione até 8 clipes MOGRT na sequência ativa do Premiere Pro para editar texto, fontes, cores, sliders, duração e aplicar presets ou paletas.',
+          )}
         </div>
       </div>
     );
@@ -64,20 +70,38 @@ export const EditPanel: React.FC = () => {
           <div style={{ fontWeight: 600 }}>
             {editableClips.length === 1
               ? editableClips[0].clipName
-              : `${editableClips.length} MOGRTs selecionados (parâmetros em comum)`}
+              : tx(
+                  `${editableClips.length} MOGRTs selected (shared parameters)`,
+                  `${editableClips.length} MOGRTs selecionados (parâmetros em comum)`,
+                )}
           </div>
           {(selectionRaw?.truncatedCount ?? 0) > 0 && (
             <div style={{ fontSize: 10, color: '#f5b942' }}>
-              Mostrando interseção dos primeiros 8 clipes selecionados.
+              {tx(
+                'Showing intersection of the first 8 selected clips.',
+                'Mostrando interseção dos primeiros 8 clipes selecionados.',
+              )}
             </div>
           )}
         </div>
 
         <div style={{ display: 'flex', gap: 4 }}>
-          <button type="button" className="icon-btn" title="Desfazer (Ctrl+Z)" onClick={() => undo()}>
+          <button
+            type="button"
+            className="icon-btn"
+            title={tx('Undo (Ctrl+Z)', 'Desfazer (Ctrl+Z)')}
+            aria-label={tx('Undo', 'Desfazer')}
+            onClick={() => undo()}
+          >
             <Undo2 size={12} />
           </button>
-          <button type="button" className="icon-btn" title="Refazer" onClick={() => redo()}>
+          <button
+            type="button"
+            className="icon-btn"
+            title={tx('Redo', 'Refazer')}
+            aria-label={tx('Redo', 'Refazer')}
+            onClick={() => redo()}
+          >
             <Redo2 size={12} />
           </button>
         </div>
@@ -90,7 +114,7 @@ export const EditPanel: React.FC = () => {
           type="text"
           className="prop-input"
           style={{ width: 130 }}
-          placeholder="Novo preset..."
+          placeholder={tx('New preset...', 'Novo preset...')}
           value={presetName}
           onChange={(e) => setPresetName(e.target.value)}
         />
@@ -103,7 +127,7 @@ export const EditPanel: React.FC = () => {
             setPresetName('');
           }}
         >
-          Salvar Preset
+          {tx('Save Preset', 'Salvar Preset')}
         </button>
         {matchingPresets.map((p) => (
           <div key={p.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
@@ -114,6 +138,7 @@ export const EditPanel: React.FC = () => {
               type="button"
               className="icon-btn"
               style={{ height: 22, padding: '0 4px' }}
+              aria-label={tx(`Delete preset ${p.name}`, `Excluir preset ${p.name}`)}
               onClick={() => deletePreset(p.id)}
             >
               <Trash2 size={10} />
@@ -129,7 +154,7 @@ export const EditPanel: React.FC = () => {
           type="text"
           className="prop-input"
           style={{ width: 130 }}
-          placeholder="Nova paleta..."
+          placeholder={tx('New palette...', 'Nova paleta...')}
           value={paletteName}
           onChange={(e) => setPaletteName(e.target.value)}
         />
@@ -143,7 +168,7 @@ export const EditPanel: React.FC = () => {
             setPaletteName('');
           }}
         >
-          Salvar Cores
+          {tx('Save Colors', 'Salvar Cores')}
         </button>
         {palettes.map((pal) => (
           <div key={pal.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>

@@ -8,7 +8,27 @@ import {
 import { getNodeModule } from './fsBridge';
 
 const TICKS_PER_SECOND = 254016000000;
+const INT32_MAX = 2147483647;
+const NTSC_DROP_FPS_LIST = [23.976, 29.97, 47.952, 59.94, 119.88];
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+export interface AepTargetCompInfo {
+  compId: number;
+  compIdHex8: string;
+  sourceIdUuid: string;
+  compName: string;
+  width: number;
+  height: number;
+  frameRate: number;
+  frameRateTicks: number;
+  durationSeconds: number;
+  durationFrames: number;
+  durationTicks: number;
+  durationScale: number;
+  durationValue: number;
+  isDropFrame: boolean;
+  controls: MogrtControlDef[];
+}
 
 interface LocalizedStrEntry {
   localeString?: string;
@@ -58,9 +78,24 @@ function normalizeColor(val: unknown): [number, number, number] {
   return [1, 1, 1];
 }
 
+function hasLocalizedStringEntry(val: unknown): boolean {
+  if (typeof val === 'string') return true;
+  if (val && typeof val === 'object') {
+    const db = (val as LocalizedStrDB).strDB;
+    return Array.isArray(db) && db.length > 0;
+  }
+  return false;
+}
+
 function extractControl(raw: Record<string, unknown>, index: number): MogrtControlDef {
   const type = Number(raw.type) as MogrtControlType;
-  const name = readLocalizedString(raw.uiName) || String(raw.name ?? `Control ${index + 1}`);
+  const hasUiName = hasLocalizedStringEntry(raw.uiName);
+  const localizedName = readLocalizedString(raw.uiName);
+  const name =
+    localizedName ||
+    (type === MogrtControlType.Comment && hasUiName
+      ? ''
+      : String(raw.name ?? `Control ${index + 1}`));
   const id = String(raw.id ?? index);
 
   const base: MogrtControlDef = {
@@ -72,7 +107,12 @@ function extractControl(raw: Record<string, unknown>, index: number): MogrtContr
   };
 
   if (type === MogrtControlType.Group) {
-    base.childrenIds = Array.isArray(raw.children) ? raw.children.map(String) : [];
+    const rawGroupList = Array.isArray(raw.children)
+      ? raw.children
+      : Array.isArray(raw.value)
+        ? raw.value
+        : [];
+    base.childrenIds = rawGroupList.map(String);
     return base;
   }
 
@@ -154,7 +194,7 @@ export async function parseMogrtBuffer(buffer: Buffer | Uint8Array, sourcePath: 
     throw new Error(`Missing definition.json inside .mogrt: ${sourcePath}`);
   }
 
-  const rawJson = await defFile.async('string');
+  const rawJson = (await defFile.async('string')).replace(/^\uFEFF/, '');
   const parsed = JSON.parse(rawJson) as Record<string, unknown>;
 
   const capsuleId = String(parsed.capsuleID ?? '');
@@ -188,7 +228,18 @@ export async function parseMogrtBuffer(buffer: Buffer | Uint8Array, sourcePath: 
     : [];
   const controls = rawControls.map((ctrl, idx) => extractControl(ctrl, idx));
 
-  const usedFonts = Array.isArray(parsed.usedFonts) ? parsed.usedFonts.map(String) : [];
+  const rawUsedFontsLocalized = parsed.usedFontsLocalized as Record<string, unknown> | undefined;
+  const localizedFonts =
+    rawUsedFontsLocalized && typeof rawUsedFontsLocalized === 'object'
+      ? Array.isArray(rawUsedFontsLocalized.en_US)
+        ? rawUsedFontsLocalized.en_US
+        : Object.values(rawUsedFontsLocalized).find((v) => Array.isArray(v))
+      : undefined;
+  const usedFonts = Array.isArray(parsed.usedFonts)
+    ? parsed.usedFonts.map(String)
+    : Array.isArray(localizedFonts)
+      ? localizedFonts.map(String)
+      : [];
   const hasThumbPng = Boolean(zip.file('thumb.png'));
   const hasThumbMp4 = Boolean(zip.file('thumb.mp4'));
 
@@ -259,7 +310,9 @@ function parseSingleAepCctl(
   index: number,
 ): MogrtControlDef | null {
   let cur = start;
-  let name = '';
+  let name: string | undefined;
+  let hasNameChunk = false;
+  let hasExplicitType = false;
   let id = String(index);
   let type: MogrtControlType = MogrtControlType.Comment;
   let cvalStart = -1;
@@ -277,14 +330,20 @@ function parseSingleAepCctl(
 
     if (tag === 'LIST' && pStart + 4 <= pEnd) {
       const listType = readAsciiTag(bytes, pStart);
-      if (listType === 'CpS2' && !name) {
+      if (listType === 'CpS2' && !hasNameChunk) {
         const strs: string[] = [];
         collectUtf8ChunksRecursive(bytes, view, pStart + 4, pEnd, strs);
-        if (strs[0]) name = strs[0];
+        if (strs.length > 0) {
+          name = strs[0];
+          hasNameChunk = true;
+        }
       } else if (listType === 'CapS') {
         const strs: string[] = [];
         collectUtf8ChunksRecursive(bytes, view, pStart + 4, pEnd, strs);
-        if (!name && strs[0]) name = strs[0];
+        if ((!hasNameChunk || !name) && strs.length > 0) {
+          name = strs[0];
+          hasNameChunk = true;
+        }
       } else if (listType === 'StVc') {
         collectUtf8ChunksRecursive(bytes, view, pStart + 4, pEnd, stvcItems);
       }
@@ -296,6 +355,7 @@ function parseSingleAepCctl(
       }
     } else if (tag === 'CTyp' && pEnd - pStart >= 4) {
       type = view.getUint32(pStart, false) as MogrtControlType;
+      hasExplicitType = true;
     } else if (tag === 'CVal') {
       cvalStart = pStart;
       cvalLen = pEnd - pStart;
@@ -310,8 +370,13 @@ function parseSingleAepCctl(
     cur += step;
   }
 
-  if (!name) return null;
-  const base: MogrtControlDef = { id, index, type, name, defaultValue: null };
+  const isCommentWithUuid =
+    hasExplicitType && type === MogrtControlType.Comment && UUID_RE.test(id);
+  const resolvedName = name !== undefined ? name : isCommentWithUuid ? '' : undefined;
+  if (resolvedName === undefined || (!resolvedName && !isCommentWithUuid)) {
+    return null;
+  }
+  const base: MogrtControlDef = { id, index, type, name: resolvedName, defaultValue: null };
 
   if (type === MogrtControlType.Group) {
     base.childrenIds = stvcItems;
@@ -325,11 +390,11 @@ function parseSingleAepCctl(
     return base;
   }
 
+  base.sliderMin = sliderMin;
+  base.sliderMax = sliderMax;
   if (type === MogrtControlType.Slider || type === MogrtControlType.Angle) {
-    base.sliderMin = sliderMin;
-    base.sliderMax = sliderMax;
     base.defaultValue = cvalStart >= 0 && cvalLen >= 8 ? view.getFloat64(cvalStart, false) : 0;
-    base.isDuration = name === 'Duration';
+    base.isDuration = resolvedName === 'Duration';
     return base;
   }
 
@@ -397,7 +462,99 @@ function parseSingleAepCctl(
   return base;
 }
 
-function extractBestAepControls(aepBytes: Uint8Array): MogrtControlDef[] {
+function isValidAsciiTag(tag: string): boolean {
+  for (let i = 0; i < tag.length; i += 1) {
+    const code = tag.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) return false;
+  }
+  return true;
+}
+
+function bigintGcd(a: bigint, b: bigint): bigint {
+  let x = a < 0n ? -a : a;
+  let y = b < 0n ? -b : b;
+  while (y !== 0n) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x === 0n ? 1n : x;
+}
+
+function reduceBigRationalToInt32(num: bigint, den: bigint): { scale: number; value: number } {
+  if (den <= 0n || num <= 0n) return { scale: 1, value: 5 };
+  const divisor = bigintGcd(num, den);
+  let v = num / divisor;
+  let s = den / divisor;
+  if (s > BigInt(INT32_MAX) || v > BigInt(INT32_MAX)) {
+    const seconds = Number(v) / Number(s);
+    const targetScale = seconds > 1000 ? 100n : 1000n;
+    const scaledVal = BigInt(Math.max(1, Math.round(seconds * Number(targetScale))));
+    const g2 = bigintGcd(scaledVal, targetScale);
+    v = scaledVal / g2;
+    s = targetScale / g2;
+    while (v > BigInt(INT32_MAX) && s > 1n) {
+      v = (v + 1n) / 2n;
+      s = (s + 1n) / 2n;
+    }
+    if (v > BigInt(INT32_MAX)) v = BigInt(INT32_MAX);
+  }
+  return { scale: Number(s), value: Number(v) };
+}
+
+function findNearestNtscRate(rawFps: number): { num: number; den: number; fps: number } | null {
+  for (const target of NTSC_DROP_FPS_LIST) {
+    if (Math.abs(rawFps - target) <= 0.0025) {
+      const num = Math.round(target * 1.001) * 1000;
+      return { num, den: 1001, fps: Number(target.toFixed(3)) };
+    }
+  }
+  return null;
+}
+
+interface CifExtractResult {
+  controls: MogrtControlDef[];
+  capName: string;
+}
+
+function extractCifControlsAndCaption(
+  bytes: Uint8Array,
+  view: DataView,
+  contentStart: number,
+  contentEnd: number,
+): CifExtractResult {
+  const controls: MogrtControlDef[] = [];
+  let capName = '';
+  let cur = contentStart;
+  while (cur + 8 <= contentEnd) {
+    const cTag = readAsciiTag(bytes, cur);
+    const cSz = view.getUint32(cur + 4, false);
+    const cPayload = cur + 8;
+    const cEnd = Math.min(contentEnd, cPayload + cSz);
+    if (cTag === 'LIST' && cPayload + 4 <= cEnd) {
+      const subType = readAsciiTag(bytes, cPayload);
+      if (subType === 'CCtl') {
+        const parsed = parseSingleAepCctl(bytes, view, cPayload + 4, cEnd, controls.length);
+        if (parsed) controls.push(parsed);
+      } else if (subType === 'CapS' || subType === 'CpS2') {
+        const strs: string[] = [];
+        collectUtf8ChunksRecursive(bytes, view, cPayload + 4, cEnd, strs);
+        const meaningful = strs.find(
+          (s) => s.length > 0 && s !== 'en_US' && s.toLowerCase() !== 'untitled',
+        );
+        if (meaningful && (!capName || subType === 'CapS')) {
+          capName = meaningful;
+        }
+      }
+    }
+    const step = 8 + cSz + (cSz % 2);
+    if (step <= 8) break;
+    cur += step;
+  }
+  return { controls, capName };
+}
+
+export function extractAepControlsFromBytes(aepBytes: Uint8Array): MogrtControlDef[] {
   const view = new DataView(aepBytes.buffer, aepBytes.byteOffset, aepBytes.byteLength);
   const rankOrder: Record<string, number> = { CIF3: 3, CIF2: 2, CIFO: 1 };
   let bestScore = -1;
@@ -417,22 +574,7 @@ function extractBestAepControls(aepBytes: Uint8Array): MogrtControlDef[] {
     const rank = rankOrder[listType] ?? 0;
     if (!rank || sz < 32 || i + 8 + sz > aepBytes.length) continue;
 
-    const end = i + 8 + sz;
-    const controls: MogrtControlDef[] = [];
-    let cur = i + 12;
-    while (cur + 8 <= end) {
-      const cTag = readAsciiTag(aepBytes, cur);
-      const cSz = view.getUint32(cur + 4, false);
-      const cEnd = Math.min(end, cur + 8 + cSz);
-      if (cTag === 'LIST' && cur + 12 <= cEnd && readAsciiTag(aepBytes, cur + 8) === 'CCtl') {
-        const parsed = parseSingleAepCctl(aepBytes, view, cur + 12, cEnd, controls.length);
-        if (parsed) controls.push(parsed);
-      }
-      const step = 8 + cSz + (cSz % 2);
-      if (step <= 8) break;
-      cur += step;
-    }
-
+    const { controls } = extractCifControlsAndCaption(aepBytes, view, i + 12, i + 8 + sz);
     if (controls.length > 0) {
       const score = controls.length * 10 + rank;
       if (score > bestScore) {
@@ -442,6 +584,219 @@ function extractBestAepControls(aepBytes: Uint8Array): MogrtControlDef[] {
     }
   }
   return bestControls;
+}
+
+interface RawAepCompCandidate {
+  compId: number;
+  itemType: number;
+  compName: string;
+  capName: string;
+  hasCdta: boolean;
+  width: number;
+  height: number;
+  stepNum: number;
+  timeScale: number;
+  durNum: number;
+  durDen: number;
+  cdtaFlags: number;
+  fpsFixed16: number;
+  controls: MogrtControlDef[];
+  bestCifScore: number;
+}
+
+/**
+ * Inspects an After Effects binary project (`.aep` RIFX chunk tree) to locate
+ * the target capsule composition ID, item name, `cdta` geometry/timing, and
+ * Essential Graphics `CIF3`/`CIF2`/`CIFO` controls.
+ */
+export function extractAepTargetCompFromBytes(
+  aepBytes: Uint8Array,
+  preferredCompId?: number,
+): AepTargetCompInfo | null {
+  if (!aepBytes || aepBytes.length < 12) return null;
+  const rootSig = readAsciiTag(aepBytes, 0);
+  if (rootSig !== 'RIFX' && rootSig !== 'LIST') return null;
+
+  const view = new DataView(aepBytes.buffer, aepBytes.byteOffset, aepBytes.byteLength);
+  const topSz = view.getUint32(4, false);
+  const docEnd = Math.min(aepBytes.length, 8 + topSz);
+  const rankOrder: Record<string, number> = { CIF3: 3, CIF2: 2, CIFO: 1 };
+  const candidates: RawAepCompCandidate[] = [];
+
+  const walk = (start: number, end: number, currentItem: RawAepCompCandidate | null, depthInItem: number): void => {
+    let off = start;
+    while (off + 8 <= end) {
+      const tag = readAsciiTag(aepBytes, off);
+      if (!isValidAsciiTag(tag)) break;
+      const sz = view.getUint32(off + 4, false);
+      const dataStart = off + 8;
+      const dataEnd = Math.min(end, dataStart + sz);
+      if (sz > end - dataStart) break;
+
+      if (tag === 'LIST' && dataStart + 4 <= dataEnd) {
+        const listType = readAsciiTag(aepBytes, dataStart);
+        if (listType === 'Item') {
+          const nextItem: RawAepCompCandidate = {
+            compId: 0,
+            itemType: 0,
+            compName: '',
+            capName: '',
+            hasCdta: false,
+            width: 0,
+            height: 0,
+            stepNum: 0,
+            timeScale: 0,
+            durNum: 0,
+            durDen: 0,
+            cdtaFlags: 0,
+            fpsFixed16: 0,
+            controls: [],
+            bestCifScore: -1,
+          };
+          walk(dataStart + 4, dataEnd, nextItem, 0);
+          if (nextItem.itemType === 4 && nextItem.compId > 0) {
+            candidates.push(nextItem);
+          }
+        } else if (currentItem && (listType === 'CIF3' || listType === 'CIF2' || listType === 'CIFO')) {
+          const rank = rankOrder[listType] ?? 0;
+          const { controls, capName } = extractCifControlsAndCaption(aepBytes, view, dataStart + 4, dataEnd);
+          const score = controls.length * 10 + rank;
+          if (capName && (!currentItem.capName || rank >= 3)) {
+            currentItem.capName = capName;
+          }
+          if (score > currentItem.bestCifScore && (controls.length > 0 || currentItem.bestCifScore < 0)) {
+            currentItem.bestCifScore = score;
+            if (controls.length > 0) {
+              currentItem.controls = controls;
+            }
+          }
+        } else {
+          walk(dataStart + 4, dataEnd, currentItem, currentItem ? depthInItem + 1 : 0);
+        }
+      } else if (currentItem && depthInItem === 0) {
+        if (tag === 'idta' && dataEnd - dataStart >= 24) {
+          currentItem.itemType = view.getUint16(dataStart, false);
+          currentItem.compId = view.getUint32(dataStart + 16, false);
+        } else if (tag === 'Utf8' && currentItem.compName.length === 0) {
+          currentItem.compName = decodeUtf8Slice(aepBytes, dataStart, dataEnd).replace(/\0+$/, '').trim();
+        } else if (tag === 'cdta' && dataEnd - dataStart >= 160 && !currentItem.hasCdta) {
+          currentItem.stepNum = view.getUint32(dataStart + 4, false);
+          currentItem.timeScale = view.getUint32(dataStart + 8, false);
+          currentItem.durNum = view.getInt32(dataStart + 44, false);
+          currentItem.durDen = view.getUint32(dataStart + 48, false);
+          currentItem.cdtaFlags = view.getUint32(dataStart + 136, false);
+          currentItem.width = view.getUint16(dataStart + 140, false);
+          currentItem.height = view.getUint16(dataStart + 142, false);
+          currentItem.fpsFixed16 = view.getUint32(dataStart + 156, false) / 65536;
+          currentItem.hasCdta = true;
+        }
+      }
+
+      const step = 8 + sz + (sz % 2);
+      if (step <= 8) break;
+      off += step;
+    }
+  };
+
+  walk(12, docEnd, null, 0);
+  if (candidates.length === 0) return null;
+
+  let chosen: RawAepCompCandidate | undefined;
+  if (typeof preferredCompId === 'number' && Number.isFinite(preferredCompId) && preferredCompId > 0) {
+    chosen = candidates.find((c) => c.compId === preferredCompId);
+  }
+  if (!chosen) {
+    let bestScore = -1;
+    for (const cand of candidates) {
+      let score = cand.controls.length > 0 ? 1_000_000 + cand.controls.length * 1000 : 0;
+      if (cand.hasCdta && cand.width > 0 && cand.height > 0) score += 500;
+      if (cand.capName) score += 100;
+      if ((cand.cdtaFlags & 0x0400) !== 0) score += 50;
+      if (cand.compName.length > 0) score += 10;
+      if (score >= bestScore) {
+        bestScore = score;
+        chosen = cand;
+      }
+    }
+  }
+  if (!chosen) return null;
+
+  const compIdHex8 = (chosen.compId >>> 0).toString(16).padStart(8, '0');
+  const width = chosen.width >= 16 ? chosen.width : 1920;
+  const height = chosen.height >= 16 ? chosen.height : 1080;
+
+  const ratioFps =
+    chosen.stepNum > 0 && chosen.timeScale > 0 ? chosen.timeScale / chosen.stepNum : chosen.fpsFixed16;
+  const rawFps =
+    ratioFps > 0.01 && ratioFps <= 1000
+      ? ratioFps
+      : chosen.fpsFixed16 > 0.01 && chosen.fpsFixed16 <= 1000
+        ? chosen.fpsFixed16
+        : 30;
+
+  const ntsc = findNearestNtscRate(rawFps);
+  const isDropFrame = ntsc !== null;
+  const frameRate = ntsc ? ntsc.fps : Number(rawFps.toFixed(3));
+  const frameRateTicks = ntsc
+    ? Math.round((TICKS_PER_SECOND * ntsc.den) / ntsc.num)
+    : Math.max(1, Math.round(TICKS_PER_SECOND / rawFps));
+
+  let durationFrames = 0;
+  let durationScale = 1;
+  let durationValue = 5;
+
+  if (chosen.hasCdta && chosen.durNum > 0 && chosen.durDen > 0) {
+    if (chosen.stepNum > 0 && chosen.durNum % chosen.stepNum === 0) {
+      durationFrames = Math.max(1, chosen.durNum / chosen.stepNum);
+      if (ntsc) {
+        const reduced = reduceBigRationalToInt32(
+          BigInt(durationFrames) * BigInt(ntsc.den),
+          BigInt(ntsc.num),
+        );
+        durationScale = reduced.scale;
+        durationValue = reduced.value;
+      } else if (Math.abs(rawFps - Math.round(rawFps)) < 0.001 && chosen.timeScale % chosen.stepNum === 0) {
+        const reduced = reduceBigRationalToInt32(
+          BigInt(durationFrames),
+          BigInt(Math.max(1, Math.round(rawFps))),
+        );
+        durationScale = reduced.scale;
+        durationValue = reduced.value;
+      } else {
+        const reduced = reduceBigRationalToInt32(BigInt(chosen.durNum), BigInt(chosen.durDen));
+        durationScale = reduced.scale;
+        durationValue = reduced.value;
+      }
+    } else {
+      const reduced = reduceBigRationalToInt32(BigInt(chosen.durNum), BigInt(chosen.durDen));
+      durationScale = reduced.scale;
+      durationValue = reduced.value;
+      durationFrames = Math.max(1, Math.round((durationValue / durationScale) * rawFps));
+    }
+  } else {
+    durationFrames = Math.max(1, Math.round(5 * frameRate));
+  }
+
+  const durationSeconds = durationValue / durationScale;
+  const durationTicks = Math.max(1, Math.round(durationSeconds * TICKS_PER_SECOND));
+
+  return {
+    compId: chosen.compId,
+    compIdHex8,
+    sourceIdUuid: `${compIdHex8}-0000-0000-0000-000000000000`,
+    compName: chosen.compName || chosen.capName || 'Comp 1',
+    width,
+    height,
+    frameRate,
+    frameRateTicks,
+    durationSeconds,
+    durationFrames,
+    durationTicks,
+    durationScale,
+    durationValue,
+    isDropFrame,
+    controls: chosen.controls,
+  };
 }
 
 export async function parseAegraphicBuffer(
@@ -454,7 +809,13 @@ export async function parseAegraphicBuffer(
     throw new Error(`Missing .aep inside .aegraphic: ${sourcePath}`);
   }
   const aepBytes = await zip.file(aepName)!.async('uint8array');
-  const controls = extractBestAepControls(aepBytes);
+  const exportIdMatch = /_(\d+)_export\.aep$/i.exec(aepName);
+  const preferredCompId = exportIdMatch ? Number(exportIdMatch[1]) : undefined;
+  const targetComp = extractAepTargetCompFromBytes(aepBytes, preferredCompId);
+  const controls =
+    targetComp && targetComp.controls.length > 0
+      ? targetComp.controls
+      : extractAepControlsFromBytes(aepBytes);
 
   const normalized = sourcePath.replace(/\\/g, '/');
   const parts = normalized.split('/');
@@ -471,10 +832,10 @@ export async function parseAegraphicBuffer(
     capsuleId,
     capsuleName,
     sourcePath,
-    width: 1920,
-    height: 1080,
-    durationSeconds: 5,
-    frameRate: 30,
+    width: targetComp?.width ?? 1920,
+    height: targetComp?.height ?? 1080,
+    durationSeconds: targetComp?.durationSeconds ?? 5,
+    frameRate: targetComp?.frameRate ?? 30,
     hasAudio: false,
     controls,
     usedFonts: [],

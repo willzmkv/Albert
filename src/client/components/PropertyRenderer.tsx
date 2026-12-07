@@ -7,6 +7,7 @@ import {
   type TextPropertyValue,
 } from '../../shared/types';
 import { useAlbertStore } from '../state/useAlbertStore';
+import { useI18n } from '../useI18n';
 
 function rgb01ToHex(rgb: RgbaColor01): string {
   const hex = (n: number) => Math.max(0, Math.min(255, Math.round(n * 255))).toString(16).padStart(2, '0');
@@ -24,6 +25,7 @@ function hexToRgb01(hex: string): RgbaColor01 {
 }
 
 export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ node }) => {
+  const { tx } = useI18n();
   const [expanded, setExpanded] = useState(true);
   const updatePropertyValue = useAlbertStore((s) => s.updatePropertyValue);
   const resetPropertyValue = useAlbertStore((s) => s.resetPropertyValue);
@@ -55,7 +57,8 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
         type="button"
         className="icon-btn"
         style={{ height: 20, padding: '0 5px' }}
-        title="Resetar para padrão"
+        title={tx('Reset to default', 'Resetar para padrão')}
+        aria-label={tx(`Reset ${node.name} to default`, `Resetar ${node.name} para padrão`)}
         onClick={() => resetPropertyValue(node)}
       >
         <RotateCcw size={10} />
@@ -206,7 +209,7 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
             onChange={(e) => updatePropertyValue(node, 'dropdown', Number(e.target.value))}
           >
             {!hasCurrent && (
-              <option value={currentVal}>{`Opção ${currentVal}`}</option>
+              <option value={currentVal}>{tx(`Option ${currentVal}`, `Opção ${currentVal}`)}</option>
             )}
             {opts.map((opt, idx) => (
               <option key={idx} value={idx + 1}>
@@ -220,7 +223,7 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
     return (
       <div className="prop-row">
         <div className="prop-row-head">
-          <span className="prop-label">{node.name} (opção)</span>
+          <span className="prop-label">{node.name} ({tx('option', 'opção')})</span>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <input
               type="number"
@@ -308,7 +311,7 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
     return (
       <div className="prop-row">
         <div className="prop-row-head">
-          <span className="prop-label">{node.name} (seg)</span>
+          <span className="prop-label">{node.name} ({tx('sec', 'seg')})</span>
           {resetBtn}
         </div>
         <div className="slider-line">
@@ -378,7 +381,10 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
       <div className="prop-row">
         <span className="prop-label">{node.name}</span>
         <span style={{ fontSize: 10, color: '#9b9ba5' }}>
-          Substitua a mídia arrastando para o painel Window / Properties do Premiere.
+          {tx(
+            'Replace media by dragging into Premiere’s Window / Properties panel.',
+            'Substitua a mídia arrastando para o painel Window / Properties do Premiere.',
+          )}
         </span>
       </div>
     );

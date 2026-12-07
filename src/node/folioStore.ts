@@ -4,6 +4,7 @@ import {
   scanMarkdownDocument,
   toggleMarkdownTaskLine,
 } from '../shared/folioMarkdown';
+import { sleepSyncMs } from './atomicFs';
 import { getNodeBuffer, getNodeModule, getNodeProcess } from './fsBridge';
 
 const WINDOWS_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
@@ -86,14 +87,7 @@ export function ensureFolioNotebookDirs(notebookDir: string): void {
 
 function isRetryableFsError(err: unknown): boolean {
   const code = (err as { code?: string })?.code;
-  return code === 'EPERM' || code === 'EACCES' || code === 'EBUSY';
-}
-
-function sleepSyncMs(ms: number): void {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    // Brief synchronous backoff for Windows AV / indexing locks
-  }
+  return code === 'EPERM' || code === 'EACCES' || code === 'EBUSY' || code === 'EEXIST';
 }
 
 function renameSyncWithRetry(fromPath: string, toPath: string): void {
@@ -155,7 +149,7 @@ function summarizeNoteFile(notebookDir: string, file: string): FolioNoteSummary 
     return cached.summary;
   }
 
-  const markdown = fs.readFileSync(fullPath, 'utf8');
+  const markdown = fs.readFileSync(fullPath, 'utf8').replace(/^\uFEFF/, '');
   const scan = scanMarkdownDocument(markdown);
   const meta = extractMarkdownTitleAndPreview(markdown, file.replace(/\.md$/i, ''));
   const todoDoneCount = scan.tasks.filter((t) => t.checked).length;
@@ -210,7 +204,7 @@ export function readFolioNote(notebookDir: string, file: string): FolioNoteDocum
   if (!fs.existsSync(fullPath)) {
     throw new Error(`Nota não encontrada: ${file}`);
   }
-  const markdown = fs.readFileSync(fullPath, 'utf8');
+  const markdown = fs.readFileSync(fullPath, 'utf8').replace(/^\uFEFF/, '');
   const summary = summarizeNoteFile(notebookDir, file);
   return {
     ...summary,
@@ -222,13 +216,13 @@ export function readFolioNote(notebookDir: string, file: string): FolioNoteDocum
 export function createFolioNote(
   notebookDir: string,
   desiredTitle = 'Sem título',
-  initialBody = '',
+  initialBody?: string,
 ): FolioNoteDocument {
   const path = getNodeModule('path');
   ensureFolioNotebookDirs(notebookDir);
   const file = resolveUniqueMarkdownFileName(notebookDir, desiredTitle);
   const heading = sanitizeFolioFileStem(desiredTitle, 'Sem título');
-  const content = initialBody || `# ${heading}\n\n`;
+  const content = initialBody !== undefined ? initialBody : `# ${heading}\n\n`;
   writeAtomicUtf8WithRetry(path.join(notebookDir, file), content);
   return readFolioNote(notebookDir, file);
 }
@@ -255,7 +249,7 @@ export function saveFolioNote(
   ) {
     const stat = fs.statSync(fullPath);
     if (stat.mtimeMs > knownMtimeMs + 250) {
-      const diskContent = fs.readFileSync(fullPath, 'utf8');
+      const diskContent = fs.readFileSync(fullPath, 'utf8').replace(/^\uFEFF/, '');
       if (diskContent !== markdown) {
         const stamp = formatTimestampSlug();
         const stem = file.replace(/\.md$/i, '');
@@ -363,7 +357,7 @@ export function toggleFolioTaskInFile(
     throw new Error(`Nota não encontrada: ${file}`);
   }
   const stat = fs.statSync(fullPath);
-  const raw = fs.readFileSync(fullPath, 'utf8');
+  const raw = fs.readFileSync(fullPath, 'utf8').replace(/^\uFEFF/, '');
   const updated = toggleMarkdownTaskLine(raw, lineIndex, checked);
   if (updated === null) {
     throw new Error('Linha de tarefa alterada ou não encontrada.');
@@ -493,10 +487,14 @@ export function importFolioMarkdownFiles(
   ensureFolioNotebookDirs(notebookDir);
   const imported: FolioNoteDocument[] = [];
   for (const src of sourcePaths) {
-    if (!fs.existsSync(src)) continue;
-    const raw = fs.readFileSync(src, 'utf8');
-    const title = path.basename(src, path.extname(src));
-    imported.push(createFolioNote(notebookDir, title, raw));
+    try {
+      if (!fs.existsSync(src)) continue;
+      const raw = fs.readFileSync(src, 'utf8').replace(/^\uFEFF/, '');
+      const title = path.basename(src, path.extname(src));
+      imported.push(createFolioNote(notebookDir, title, raw));
+    } catch {
+      // Isolate individual markdown import failures so valid files still import cleanly
+    }
   }
   return imported;
 }

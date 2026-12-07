@@ -1,6 +1,6 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../src/client/state/useAlbertStore', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/client/state/useAlbertStore')>();
@@ -23,6 +23,22 @@ import { WorkspaceCommandBar } from '../src/client/components/WorkspaceCommandBa
 import { useAlbertStore } from '../src/client/state/useAlbertStore';
 
 describe('Concierge Modal & Store Integration', () => {
+  let prevLanguageConfig: ReturnType<typeof useAlbertStore.getState>['config'] | null = null;
+
+  beforeEach(() => {
+    prevLanguageConfig = useAlbertStore.getState().config;
+    useAlbertStore.setState({
+      config: { ...prevLanguageConfig, language: 'pt-BR' },
+    });
+  });
+
+  afterEach(() => {
+    if (prevLanguageConfig) {
+      useAlbertStore.setState({ config: prevLanguageConfig });
+      prevLanguageConfig = null;
+    }
+  });
+
   it('renders unified Spotlight effects, Plates, commands, and records 21-day usage on apply', async () => {
     const prevCatalog = useAlbertStore.getState().effectsCatalog;
     const prevPlates = useAlbertStore.getState().albertEffectPresets;
@@ -146,6 +162,39 @@ describe('Concierge Modal & Store Integration', () => {
       const topBarHtml = renderToStaticMarkup(React.createElement(TopBar));
       expect(topBarHtml).toContain('(Alt+Space)');
       expect(topBarHtml).not.toContain('(Ctrl+K)');
+    } finally {
+      useAlbertStore.setState({ config: prevCfg, settingsOpen: prevSettings });
+    }
+  });
+
+  it('renders valetPinnedBottom toggle and optional default text MOGRT note in PT-BR and EN', () => {
+    const prevCfg = useAlbertStore.getState().config;
+    const prevSettings = useAlbertStore.getState().settingsOpen;
+    try {
+      useAlbertStore.setState({
+        settingsOpen: true,
+        config: {
+          ...prevCfg,
+          language: 'pt-BR',
+          valetPinnedBottom: true,
+        },
+      });
+      const ptHtml = renderToStaticMarkup(React.createElement(SettingsModal));
+      expect(ptHtml).toContain('Fixar Valet + Trays na barra inferior (ocultar cabeçalho)');
+      expect(ptHtml).toContain('Opcional — usa Basic Title do Premiere se vazio');
+      expect(ptHtml).toContain('checked=""');
+
+      useAlbertStore.setState({
+        settingsOpen: true,
+        config: {
+          ...prevCfg,
+          language: 'en',
+          valetPinnedBottom: false,
+        },
+      });
+      const enHtml = renderToStaticMarkup(React.createElement(SettingsModal));
+      expect(enHtml).toContain('Pin Valet + Trays to bottom bar (hide pane header)');
+      expect(enHtml).toContain('Auto-uses Premiere Basic Title when empty');
     } finally {
       useAlbertStore.setState({ config: prevCfg, settingsOpen: prevSettings });
     }

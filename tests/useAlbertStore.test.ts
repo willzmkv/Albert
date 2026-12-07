@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   MogrtControlType,
   type ClipEffectComponentInfo,
@@ -16,11 +16,13 @@ import { bakeCurveSegment, CURVE_PRESETS, TICKS_PER_SECOND } from '../src/shared
 import * as clipboardImageBridge from '../src/node/clipboardImageBridge';
 import * as mogrtPackager from '../src/node/mogrtPackager';
 import * as valetPrprojBuilder from '../src/node/valetPrprojBuilder';
+import * as controlSurfaceClient from '../src/node/controlSurfaceClient';
 import * as updaterStore from '../src/node/updaterStore';
 import { makeCurveSegmentKey, reconcileParamKeyframesWithCurveMeta } from '../src/shared/curvesTransform';
 import { buildEnrichedPropertyTree } from '../src/client/state/selectionEnricher';
 import * as cepBridge from '../src/client/cepBridge';
 import * as fsBridge from '../src/node/fsBridge';
+import * as uxpBridgeServer from '../src/node/uxpBridgeServer';
 import { ConfigStore } from '../src/node/configStore';
 import * as libraryScanner from '../src/node/libraryScanner';
 import * as prfpsetParser from '../src/node/prfpsetParser';
@@ -30,7 +32,9 @@ import {
   resolveTargetTransformComponent,
   useAlbertStore,
 } from '../src/client/state/useAlbertStore';
-import { createSinglePaneWorkspace, getGroupOrder } from '../src/client/workspace/workspaceTree';
+import { createSinglePaneWorkspace, getGroupOrder, getPaneTitleForTab } from '../src/client/workspace/workspaceTree';
+import { getBuiltinWorkspaceCommands } from '../src/client/workspace/workspaceCommands';
+import { buildConciergeCandidates } from '../src/client/workspace/conciergeItems';
 
 describe('selectionEnricher', () => {
   it('enriches raw MGT properties with cached definition.json groups, slider bounds, dropdown options, and duration', () => {
@@ -311,6 +315,13 @@ describe('selectionEnricher', () => {
 });
 
 describe('useAlbertStore curves integration', () => {
+  beforeEach(() => {
+    useAlbertStore.setState((s) => ({
+      config: { ...s.config, language: 'pt-BR' },
+    }));
+    cepBridge.setCepBridgeLanguage('pt-BR');
+  });
+
   it('bakes samples, stores backup, sets readout, and resets exact original keys', async () => {
     const tpf = 8467200000; // 30fps ticks/frame
     const originalKeys = [
@@ -1071,6 +1082,7 @@ describe('useAlbertStore curves integration', () => {
       .spyOn(cepBridge, 'ensureHostInitialized')
       .mockRejectedValue(new Error('Falha ao carregar ExtendScript do Albert: ERR:Missing file'));
     const loadCfgSpy = vi.spyOn(ConfigStore.prototype, 'loadConfig').mockReturnValue({
+      language: 'pt-BR',
       libraries: [],
       bricksEnabled: true,
       ffmpegPath: '',
@@ -1385,6 +1397,13 @@ describe('useAlbertStore curves integration', () => {
 });
 
 describe('useAlbertStore Etapa 3 Transform, Curve Meta, Presets & Preview', () => {
+  beforeEach(() => {
+    useAlbertStore.setState((s) => ({
+      config: { ...s.config, language: 'pt-BR' },
+    }));
+    cepBridge.setCepBridgeLanguage('pt-BR');
+  });
+
   const TPF_30 = Math.round(TICKS_PER_SECOND / 30);
 
   function createTransformComponent(
@@ -4146,6 +4165,13 @@ describe('useAlbertStore Etapa 3 Transform, Curve Meta, Presets & Preview', () =
 });
 
 describe('useAlbertStore Etapa 4 Valet, Trays & Updater Actions', () => {
+  beforeEach(() => {
+    useAlbertStore.setState((s) => ({
+      config: { ...s.config, language: 'pt-BR' },
+    }));
+    cepBridge.setCepBridgeLanguage('pt-BR');
+  });
+
   it('loads/creates/edits Valet profiles and runs adj-layer, freeze-frame shift, and tray actions', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'albert-valet-store-'));
     const prevAppData = process.env.LOCALAPPDATA;
@@ -4406,6 +4432,12 @@ describe('useAlbertStore Etapa 4 Valet, Trays & Updater Actions', () => {
         opts.aegraphicPath === simpleAePath ? packagedSimplePath : packagedMapPath,
       );
     const synthSpy = vi.spyOn(valetPrprojBuilder, 'ensureSyntheticMediaPrprojFile');
+    const planSpy = vi
+      .spyOn(cepBridge.hostApi, 'resolveTrayPlacementPlan')
+      .mockResolvedValue({ ok: false });
+    const csPingSpy = vi
+      .spyOn(controlSurfaceClient, 'pingControlSurface')
+      .mockResolvedValue({ ok: true, transportAvailable: true });
     const insertSpy = vi.spyOn(cepBridge.hostApi, 'insertTraySelection');
 
     try {
@@ -4439,9 +4471,35 @@ describe('useAlbertStore Etapa 4 Valet, Trays & Updater Actions', () => {
           kind: 'adjustment',
           width: 3840,
           height: 2160,
-          aegraphicMediaPath: mapAePath,
+          aegraphicMediaPath: simpleAePath,
+          isAdjustmentLayer: false,
         }),
       );
+      expect(synthSpy).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          kind: 'adjustment',
+          width: 3840,
+          height: 2160,
+          aegraphicMediaPath: mapAePath,
+          isAdjustmentLayer: true,
+        }),
+      );
+      expect(synthSpy).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          kind: 'adjustment',
+          width: 3840,
+          height: 2160,
+          isAdjustmentLayer: true,
+        }),
+      );
+      const mapFallbackCall = synthSpy.mock.calls.find(
+        ([, specArg]) =>
+          specArg.name === 'Map - Random Rotating Stripes (ae64f693)' &&
+          specArg.aegraphicMediaPath === undefined,
+      );
+      expect(mapFallbackCall).toBeTruthy();
       expect(insertSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           packagedMogrtPathsByKey: {
@@ -4449,9 +4507,14 @@ describe('useAlbertStore Etapa 4 Valet, Trays & Updater Actions', () => {
             'clip-map': packagedMapPath,
           },
           syntheticPathsByKey: {
-            'clip-map': expect.stringContaining('.prproj'),
+            'clip-simple': expect.stringMatching(/[/\\]aegraphic-3840x2160-.*-adj0\.prproj$/),
+            'clip-map': expect.stringMatching(/[/\\]aegraphic-3840x2160-.*-aeg[0-9a-f]{12}-adj1\.prproj$/),
+            'adjfallback:clip-map': expect.stringMatching(/[/\\]adjustment-3840x2160-.*-adj.*\.prproj$/),
           },
         }),
+      );
+      expect(insertSpy.mock.calls[0][0].syntheticPathsByKey?.['adjfallback:clip-map']).not.toMatch(
+        /-aeg[0-9a-f]{12}/,
       );
       expect(useAlbertStore.getState().traysStatus).toBeNull();
       expect(useAlbertStore.getState().traysWarning).toBeNull();
@@ -4548,6 +4611,8 @@ describe('useAlbertStore Etapa 4 Valet, Trays & Updater Actions', () => {
       snapSpy.mockRestore();
       pkgSpy.mockRestore();
       synthSpy.mockRestore();
+      planSpy.mockRestore();
+      csPingSpy.mockRestore();
       insertSpy.mockRestore();
       useAlbertStore.setState({
         traysError: null,
@@ -4785,11 +4850,14 @@ describe('useAlbertStore Etapa 4 Valet, Trays & Updater Actions', () => {
         includeEffects: true,
       });
 
-      expect(captureSpy).toHaveBeenCalledWith({
-        name: 'AC Cut Capture',
-        folder: 'Transições',
-        includeEffects: true,
-      });
+      expect(captureSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: expect.stringMatching(/^tray-/),
+          name: 'AC Cut Capture',
+          folder: 'Transições',
+          includeEffects: true,
+        }),
+      );
       expect(captureSpy.mock.calls[0][0]?.defaultInsertOptions).toBeUndefined();
       expect(captured?.defaultInsertOptions.alignAt).toBe('transition-cut');
       expect(captured?.transitionCutOffsetTicks).toBe(String(TICKS_PER_SECOND / 2));
@@ -4901,6 +4969,12 @@ describe('useAlbertStore Etapa 4 Valet, Trays & Updater Actions', () => {
     const pkgSpy = vi
       .spyOn(mogrtPackager, 'ensurePackagedMogrtFromAegraphic')
       .mockResolvedValue(packagedMediaMogrt);
+    const planSpy = vi
+      .spyOn(cepBridge.hostApi, 'resolveTrayPlacementPlan')
+      .mockResolvedValue({ ok: false });
+    const csPingSpy = vi
+      .spyOn(controlSurfaceClient, 'pingControlSurface')
+      .mockResolvedValue({ ok: true, transportAvailable: true });
     const insertSpy = vi.spyOn(cepBridge.hostApi, 'insertTraySelection');
 
     try {
@@ -4971,6 +5045,8 @@ describe('useAlbertStore Etapa 4 Valet, Trays & Updater Actions', () => {
       snapSpy.mockRestore();
       synthSpy.mockRestore();
       pkgSpy.mockRestore();
+      planSpy.mockRestore();
+      csPingSpy.mockRestore();
       insertSpy.mockRestore();
       useAlbertStore.setState({
         config: prevConfig,
@@ -4986,6 +5062,1166 @@ describe('useAlbertStore Etapa 4 Valet, Trays & Updater Actions', () => {
       (globalThis as Record<string, unknown>).__adobe_cep__ = prevCep;
       process.env.LOCALAPPDATA = prevAppData;
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('generates distinct IDs across Tray captures, exports/imports Valet profiles with BOM & active config persistence, validates .prfpset imports, and surfaces errors without Node', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'albert-phase2-save-import-'));
+    const prevAppData = process.env.LOCALAPPDATA;
+    const prevCep = (globalThis as Record<string, unknown>).__adobe_cep__;
+    const prevConfig = useAlbertStore.getState().config;
+    process.env.LOCALAPPDATA = tmpDir;
+
+    const snapSpy = vi.spyOn(cepBridge.hostApi, 'getSequenceSnapshotInfo').mockResolvedValue({
+      hasProject: true,
+      hasSequence: true,
+      sequenceID: 'seq-p2',
+      sequenceName: 'Main',
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      pixelAspectNum: 1,
+      pixelAspectDen: 1,
+      projectPath: path.join(tmpDir, 'Project.prproj'),
+      playheadTicks: '0',
+      playheadSeconds: 0,
+      hasSelection: false,
+      selectedCount: 0,
+    });
+    const captureSpy = vi.spyOn(cepBridge.hostApi, 'captureTraySelection');
+    const pickPrfSpy = vi.spyOn(cepBridge, 'pickPrfpsetFileDialog');
+
+    try {
+      (globalThis as Record<string, unknown>).__adobe_cep__ = { evalScript: () => {} };
+      const st = useAlbertStore.getState();
+      await st.refreshTrays();
+      st.loadValetProfiles();
+
+      // 1. Consecutive captures that receive legacy fixed id 'tray-capture' get distinct IDs instead of overwriting
+      captureSpy
+        .mockResolvedValueOnce({
+          ok: true,
+          capture: {
+            id: 'tray-capture',
+            name: 'First Capture',
+            folder: 'Geral',
+            host: 'PPRO',
+            totalDurationTicks: String(TICKS_PER_SECOND),
+            videoClipCount: 1,
+            audioClipCount: 0,
+            savedStartTicks: '0',
+            defaultInsertOptions: {
+              action: 'insert',
+              alignAt: 'playhead',
+              durationMode: 'saved',
+              trackPlacement: 'relative',
+              collisionMode: 'stack-up',
+            },
+            clips: [],
+          },
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          capture: {
+            id: 'tray-capture',
+            name: 'Second Capture',
+            folder: 'Geral',
+            host: 'PPRO',
+            totalDurationTicks: String(TICKS_PER_SECOND),
+            videoClipCount: 1,
+            audioClipCount: 0,
+            savedStartTicks: '0',
+            defaultInsertOptions: {
+              action: 'insert',
+              alignAt: 'playhead',
+              durationMode: 'saved',
+              trackPlacement: 'relative',
+              collisionMode: 'stack-up',
+            },
+            clips: [],
+          },
+        });
+
+      const cap1 = await st.captureTrayFromTimeline({ name: 'First Capture' });
+      const cap2 = await st.captureTrayFromTimeline({ name: 'Second Capture' });
+      expect(cap1?.id).toBeTruthy();
+      expect(cap2?.id).toBeTruthy();
+      expect(cap1?.id).not.toBe('tray-capture');
+      expect(cap2?.id).not.toBe('tray-capture');
+      expect(cap1?.id).not.toBe(cap2?.id);
+      expect(useAlbertStore.getState().traysItems.filter((t) => t.id === cap1?.id || t.id === cap2?.id)).toHaveLength(2);
+
+      // 2. Valet atomic export + BOM-prefixed import updates activeValetProfileId in config.json
+      const createdProf = st.createValetProfile('Export Me');
+      expect(createdProf).toBeTruthy();
+      const exportPath = path.join(tmpDir, 'nested', 'dir', 'exported.valet.json');
+      const writtenPath = st.exportValetProfileToFile(createdProf!.id, exportPath);
+      expect(writtenPath).toBe(exportPath);
+      expect(fs.existsSync(exportPath)).toBe(true);
+
+      const exportedRaw = fs.readFileSync(exportPath, 'utf8');
+      const parsedEnvelope = JSON.parse(exportedRaw) as {
+        version: number;
+        kind: string;
+        profile: { id: string; name: string };
+      };
+      parsedEnvelope.profile.name = 'Imported With BOM';
+      const bomPath = path.join(tmpDir, 'bom-import.valet.json');
+      fs.writeFileSync(bomPath, '\uFEFF' + JSON.stringify(parsedEnvelope), 'utf8');
+
+      await st.importValetProfileFromFile(bomPath);
+      expect(useAlbertStore.getState().valetError).toBeNull();
+      const importedId = useAlbertStore.getState().activeValetProfileId;
+      expect(useAlbertStore.getState().config.activeValetProfileId).toBe(importedId);
+      const persistedCfg = new ConfigStore({ dataDir: path.join(tmpDir, 'Albert') }).loadConfig();
+      expect(persistedCfg.activeValetProfileId).toBe(importedId);
+
+      // 2b. Trays rename/folder update, atomic export, and BOM-prefixed import
+      st.updateTrayItem({
+        ...cap1!,
+        name: 'Renamed Capture',
+        folder: 'Transitions/Fast',
+        updatedAt: new Date().toISOString(),
+      });
+      const updatedTray = useAlbertStore.getState().traysItems.find((t) => t.id === cap1!.id);
+      expect(updatedTray?.name).toBe('Renamed Capture');
+      expect(updatedTray?.folder).toBe('Transitions/Fast');
+
+      const trayProfId = useAlbertStore.getState().activeTraysProfileId;
+      const trayExportPath = path.join(tmpDir, 'nested', 'trays', 'exported.trays.json');
+      const writtenTrayPath = st.exportTraysProfileToFile(trayProfId, trayExportPath);
+      expect(writtenTrayPath).toBe(trayExportPath);
+      expect(fs.existsSync(trayExportPath)).toBe(true);
+
+      const trayEnvelope = JSON.parse(fs.readFileSync(trayExportPath, 'utf8')) as {
+        kind: string;
+        version: number;
+        profile: { id: string; name: string };
+      };
+      trayEnvelope.profile.name = 'Imported Trays BOM';
+      const trayBomPath = path.join(tmpDir, 'bom-trays.json');
+      fs.writeFileSync(trayBomPath, '\uFEFF' + JSON.stringify(trayEnvelope), 'utf8');
+      await st.importTraysProfileFromFile(trayBomPath);
+      expect(useAlbertStore.getState().traysError).toBeNull();
+      expect(
+        useAlbertStore.getState().traysProfiles.some((p) => p.name === 'Imported Trays BOM'),
+      ).toBe(true);
+
+      // 3. Invalid/empty .prfpset is rejected BEFORE persisting to config.prfpsetPaths
+      const emptyPrf = path.join(tmpDir, 'empty.prfpset');
+      fs.writeFileSync(emptyPrf, '<PremiereData Version="3"></PremiereData>', 'utf8');
+      pickPrfSpy.mockResolvedValueOnce(emptyPrf);
+      await st.importPrfpsetFile();
+      expect(useAlbertStore.getState().effectsError).toContain('Nenhum preset válido');
+      expect(useAlbertStore.getState().config.prfpsetPaths ?? []).not.toContain(path.resolve(emptyPrf));
+
+      // 3b. Unique preset IDs within same millisecond & disk write failure reporting
+      useAlbertStore.setState({
+        activeTemplateKey: 'tpl-uniq',
+        presets: [],
+        propertyTree: [
+          {
+            id: 'p-1',
+            kind: 'property',
+            name: 'Text',
+            rawDisplayName: 'Text',
+            controlType: MogrtControlType.Text,
+            value: { text: 'Hi' },
+            children: [],
+          },
+        ],
+      });
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1700000000000);
+      try {
+        st.saveCurrentPreset('Preset A');
+        st.saveCurrentPreset('Preset B');
+        const createdPresets = useAlbertStore.getState().presets;
+        expect(createdPresets).toHaveLength(2);
+        expect(createdPresets[0].id).not.toBe(createdPresets[1].id);
+
+        await st.saveCatalogEffectsPreset('Fx A', [{ name: 'Gaussian Blur', kind: 'videoEffect' }]);
+        await st.saveCatalogEffectsPreset('Fx B', [{ name: 'Transform', kind: 'videoEffect' }]);
+        const fxPresets = useAlbertStore.getState().albertEffectPresets;
+        const lastTwoIds = fxPresets.slice(-2).map((p) => p.id);
+        expect(lastTwoIds[0]).not.toBe(lastTwoIds[1]);
+      } finally {
+        nowSpy.mockRestore();
+      }
+
+      const saveErrSpy = vi
+        .spyOn(ConfigStore.prototype, 'saveEffectPreset')
+        .mockImplementation(() => {
+          throw new Error('EPERM disk locked');
+        });
+      try {
+        const failedSave = await st.saveCatalogEffectsPreset('Blocked FX', [
+          { name: 'Glow', kind: 'videoEffect' },
+        ]);
+        expect(failedSave).toBe(false);
+        expect(useAlbertStore.getState().effectsError).toContain('EPERM disk locked');
+        expect(useAlbertStore.getState().errorMessage).toContain('EPERM disk locked');
+      } finally {
+        saveErrSpy.mockRestore();
+      }
+
+      // 4. Without Node available, Valet/Trays/addFolderPath report errors explicitly instead of silent return
+      const nodeSpy = vi.spyOn(fsBridge, 'isNodeAvailable').mockReturnValue(false);
+      try {
+        const savedOk = st.upsertValetButton({
+          id: 'btn-no-node',
+          order: 0,
+          normal: {
+            label: 'Test',
+            iconType: 'lucide',
+            iconValue: 'Sparkles',
+            action: { kind: 'tool', toolId: 'adj-layer' },
+          },
+        });
+        expect(savedOk).toBe(false);
+        expect(useAlbertStore.getState().valetError).toBeTruthy();
+
+        const capNoNode = await st.captureTrayFromTimeline({ name: 'Fail No Node' });
+        expect(capNoNode).toBeNull();
+        expect(useAlbertStore.getState().traysError).toBeTruthy();
+
+        const folderNoNode = await st.addFolderPath('D:\\SomeFolder');
+        expect(folderNoNode).toBe(false);
+        expect(useAlbertStore.getState().errorMessage).toBeTruthy();
+      } finally {
+        nodeSpy.mockRestore();
+      }
+    } finally {
+      snapSpy.mockRestore();
+      captureSpy.mockRestore();
+      pickPrfSpy.mockRestore();
+      useAlbertStore.setState({
+        config: prevConfig,
+        traysError: null,
+        traysWarning: null,
+        traysStatus: null,
+        traysBusy: false,
+        valetStatus: null,
+        valetWarning: null,
+        valetError: null,
+        effectsError: null,
+        effectsStatusNote: null,
+        errorMessage: null,
+      });
+      (globalThis as Record<string, unknown>).__adobe_cep__ = prevCep;
+      process.env.LOCALAPPDATA = prevAppData;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('passes exact SyntheticMediaPrprojSpec fields (including non-adjustment aegraphic), handles export dialog/no-Node safely, rejects empty/malformed disk imports, and decodes file:// .prfpset paths', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'albert-phase3-crossreview-'));
+    const prevAppData = process.env.LOCALAPPDATA;
+    const prevCepRuntime = (globalThis as Record<string, unknown>).__adobe_cep__;
+    const prevCepFs = (globalThis as Record<string, unknown>).cep;
+    const prevConfig = useAlbertStore.getState().config;
+    process.env.LOCALAPPDATA = tmpDir;
+
+    const snapSpy = vi.spyOn(cepBridge.hostApi, 'getSequenceSnapshotInfo').mockResolvedValue({
+      hasProject: true,
+      hasSequence: true,
+      sequenceID: 'seq-p3',
+      sequenceName: 'Main',
+      width: 1920,
+      height: 1080,
+      frameRate: 23.976,
+      pixelAspectNum: 1,
+      pixelAspectDen: 1,
+      projectPath: path.join(tmpDir, 'P3.prproj'),
+      playheadTicks: '0',
+      playheadSeconds: 0,
+      hasSelection: false,
+      selectedCount: 0,
+    });
+    const capturedSpecs: valetPrprojBuilder.SyntheticMediaPrprojSpec[] = [];
+    const synthSpy = vi
+      .spyOn(valetPrprojBuilder, 'ensureSyntheticMediaPrprojFile')
+      .mockImplementation((_dir, spec) => {
+        capturedSpecs.push(spec);
+        return path.join(tmpDir, `${spec.kind}-${spec.isAdjustmentLayer ? 'adj' : 'no'}.prproj`);
+      });
+    const pkgSpy = vi
+      .spyOn(mogrtPackager, 'ensurePackagedMogrtFromAegraphic')
+      .mockResolvedValue(path.join(tmpDir, 'pkg.mogrt'));
+    const planSpy = vi
+      .spyOn(cepBridge.hostApi, 'resolveTrayPlacementPlan')
+      .mockResolvedValue({ ok: false });
+    const csPingSpy = vi
+      .spyOn(controlSurfaceClient, 'pingControlSurface')
+      .mockResolvedValue({ ok: true, transportAvailable: true });
+    const insertSpy = vi.spyOn(cepBridge.hostApi, 'insertTraySelection').mockResolvedValue({
+      ok: true,
+      mode: 'insert',
+      insertedCount: 2,
+      skippedClips: [],
+      warnings: [],
+    });
+    const pickPrfSpy = vi.spyOn(cepBridge, 'pickPrfpsetFileDialog');
+
+    try {
+      (globalThis as Record<string, unknown>).__adobe_cep__ = { evalScript: () => {} };
+      const st = useAlbertStore.getState();
+      await st.refreshTrays();
+      st.loadValetProfiles();
+
+      // 1. Both non-adjustment .aegraphic (isAdjustmentLayer: false) and adjustment .aegraphic match SyntheticMediaPrprojSpec
+      const nonAdjAe = path.join(tmpDir, 'Simple Shapes 1.aegraphic');
+      const adjAe = path.join(tmpDir, 'Map Stripes.aegraphic');
+      await st.insertTrayItem({
+        id: 'tray-spec-check',
+        name: 'Spec Check',
+        folder: 'Geral',
+        host: 'PPRO',
+        createdAt: '2026-12-06T00:00:00Z',
+        updatedAt: '2026-12-06T00:00:00Z',
+        totalDurationTicks: String(TICKS_PER_SECOND),
+        videoClipCount: 2,
+        audioClipCount: 0,
+        savedStartTicks: '0',
+        defaultInsertOptions: {
+          action: 'insert',
+          alignAt: 'playhead',
+          durationMode: 'saved',
+          trackPlacement: 'relative',
+          collisionMode: 'stack-up',
+        },
+        clips: [
+          {
+            id: 'c-non-adj',
+            clipName: 'Simple Shapes 1',
+            kind: 'mogrt',
+            isAudio: false,
+            isAdjustmentLayer: false,
+            startOffsetTicks: '0',
+            durationTicks: String(TICKS_PER_SECOND),
+            inPointTicks: '0',
+            outPointTicks: String(TICKS_PER_SECOND),
+            videoTrackOffset: 0,
+            audioTrackOffset: 0,
+            mogrtPath: nonAdjAe,
+            syntheticSpec: { kind: 'adjustment', width: 1920, height: 1080 },
+            effects: [],
+          },
+          {
+            id: 'c-adj-ae',
+            clipName: 'Map Stripes',
+            kind: 'mogrt',
+            isAudio: false,
+            isAdjustmentLayer: true,
+            startOffsetTicks: '0',
+            durationTicks: String(TICKS_PER_SECOND),
+            inPointTicks: '0',
+            outPointTicks: String(TICKS_PER_SECOND),
+            videoTrackOffset: 1,
+            audioTrackOffset: 0,
+            mogrtPath: adjAe,
+            syntheticSpec: { kind: 'adjustment', width: 1280, height: 720 },
+            effects: [],
+          },
+        ],
+      });
+
+      expect(capturedSpecs).toHaveLength(3);
+      expect(capturedSpecs[0]).toMatchObject({
+        kind: 'adjustment',
+        width: 1920,
+        height: 1080,
+        frameRate: 23.976,
+        pixelAspectRatio: { num: 1, den: 1 },
+        aegraphicMediaPath: nonAdjAe,
+        isAdjustmentLayer: false,
+        name: 'Simple Shapes 1',
+      });
+      expect(capturedSpecs[1]).toMatchObject({
+        kind: 'adjustment',
+        width: 1280,
+        height: 720,
+        aegraphicMediaPath: adjAe,
+        isAdjustmentLayer: true,
+        name: 'Map Stripes',
+      });
+      expect(capturedSpecs[2]).toMatchObject({
+        kind: 'adjustment',
+        width: 1280,
+        height: 720,
+        isAdjustmentLayer: true,
+        name: 'Map Stripes',
+      });
+      expect(capturedSpecs[2].aegraphicMediaPath).toBeUndefined();
+      expect(insertSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          syntheticPathsByKey: expect.objectContaining({
+            'c-non-adj': expect.any(String),
+            'c-adj-ae': expect.any(String),
+            'adjfallback:c-adj-ae': expect.any(String),
+          }),
+        }),
+      );
+
+      // 2. On-disk BOM-empty & malformed JSON profile imports report errors consistently
+      const emptyValetJson = path.join(tmpDir, 'empty-bom.valet.json');
+      const badTrayJson = path.join(tmpDir, 'bad.trays.json');
+      fs.writeFileSync(emptyValetJson, '\uFEFF   ', 'utf8');
+      fs.writeFileSync(badTrayJson, '{not-valid-json', 'utf8');
+
+      await st.importValetProfileFromFile(emptyValetJson);
+      expect(useAlbertStore.getState().valetError).toContain('vazio');
+      await st.importTraysProfileFromFile(badTrayJson);
+      expect(useAlbertStore.getState().traysError).toContain('malformado');
+
+      // 3. Whitespace-only .prfpset via file:///...%23... URI decodes path and rejects before persisting
+      const hashPrfDir = path.join(tmpDir, 'Sub #1');
+      fs.mkdirSync(hashPrfDir, { recursive: true });
+      const hashPrfPath = path.join(hashPrfDir, 'blank.prfpset');
+      fs.writeFileSync(hashPrfPath, '   \r\n  ', 'utf8');
+      const hashPrfUrl =
+        'file:///' + hashPrfPath.replace(/\\/g, '/').replace(/ /g, '%20').replace(/#/g, '%23');
+      pickPrfSpy.mockResolvedValueOnce(hashPrfUrl);
+      await st.importPrfpsetFile();
+      expect(useAlbertStore.getState().effectsError).toContain('vazio');
+      expect(useAlbertStore.getState().config.prfpsetPaths ?? []).toHaveLength(0);
+
+      // 4. exportValetProfileToFile / exportTraysProfileToFile cancel (err:0), error fallback (err:1 -> exports dir), and no-Node safety
+      const valetProfId = useAlbertStore.getState().valetProfiles[0]?.id ?? 'default';
+      const traysProfId = useAlbertStore.getState().activeTraysProfileId;
+
+      (globalThis as Record<string, unknown>).cep = {
+        fs: { showSaveDialogEx: () => ({ err: 0, data: '' }) },
+      };
+      expect(st.exportValetProfileToFile(valetProfId)).toBeNull();
+      expect(useAlbertStore.getState().valetError).toBeNull();
+
+      (globalThis as Record<string, unknown>).cep = {
+        fs: { showSaveDialogEx: () => ({ err: 1, data: '' }) },
+      };
+      const fbExport = st.exportTraysProfileToFile(traysProfId);
+      expect(fbExport).toBeTruthy();
+      expect(fbExport!).toContain(`${path.sep}exports${path.sep}`);
+      expect(fs.existsSync(fbExport!)).toBe(true);
+
+      const noNodeSpy = vi.spyOn(fsBridge, 'isNodeAvailable').mockReturnValue(false);
+      try {
+        expect(st.exportValetProfileToFile(valetProfId)).toBeNull();
+        expect(useAlbertStore.getState().valetError).toBeTruthy();
+        expect(st.exportTraysProfileToFile(traysProfId)).toBeNull();
+        expect(useAlbertStore.getState().traysError).toBeTruthy();
+      } finally {
+        noNodeSpy.mockRestore();
+      }
+    } finally {
+      snapSpy.mockRestore();
+      synthSpy.mockRestore();
+      pkgSpy.mockRestore();
+      planSpy.mockRestore();
+      csPingSpy.mockRestore();
+      insertSpy.mockRestore();
+      pickPrfSpy.mockRestore();
+      (globalThis as Record<string, unknown>).__adobe_cep__ = prevCepRuntime;
+      (globalThis as Record<string, unknown>).cep = prevCepFs;
+      useAlbertStore.setState({
+        config: prevConfig,
+        traysError: null,
+        traysWarning: null,
+        traysStatus: null,
+        traysBusy: false,
+        valetStatus: null,
+        valetWarning: null,
+        valetError: null,
+        effectsError: null,
+        effectsStatusNote: null,
+        errorMessage: null,
+      });
+      process.env.LOCALAPPDATA = prevAppData;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('converts pending Adjustment Layer .aegraphic MOGRTs via ControlSurface on insert & Bricks drop without calling UXP importSequences', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'albert-cs-store-'));
+    const prevAppData = process.env.LOCALAPPDATA;
+    const prevCep = (globalThis as Record<string, unknown>).__adobe_cep__;
+    const prevConfig = useAlbertStore.getState().config;
+    process.env.LOCALAPPDATA = tmpDir;
+
+    const mapAePath = path.join(tmpDir, 'Map - Random Rotating Stripes (ae64f693).aegraphic');
+    fs.writeFileSync(mapAePath, Buffer.from('not-a-zip-still-valid-fallback'), 'utf8');
+
+    const tray: TrayItem = {
+      id: 'tray-cs-1',
+      name: 'Simple Shapes Map',
+      folder: '',
+      host: 'PPRO',
+      createdAt: '2026-12-06T00:00:00Z',
+      updatedAt: '2026-12-06T00:00:00Z',
+      totalDurationTicks: '67805337600',
+      videoClipCount: 1,
+      audioClipCount: 0,
+      savedStartTicks: '0',
+      defaultInsertOptions: {
+        action: 'insert',
+        alignAt: 'playhead',
+        durationMode: 'saved',
+        trackPlacement: 'relative',
+        collisionMode: 'stack-up',
+      },
+      clips: [
+        {
+          id: 'clip-map',
+          clipName: 'Map - Random Rotating Stripes (ae64f693)',
+          kind: 'mogrt',
+          isAudio: false,
+          isAdjustmentLayer: true,
+          startOffsetTicks: '0',
+          durationTicks: '67805337600',
+          inPointTicks: '8475667200',
+          outPointTicks: '76281004800',
+          videoTrackOffset: 1,
+          audioTrackOffset: 0,
+          mogrtPath: mapAePath,
+          syntheticSpec: { kind: 'adjustment', width: 3840, height: 2160 },
+          effects: [],
+        },
+      ],
+    };
+
+    const pingSpy = vi.spyOn(controlSurfaceClient, 'pingControlSurface');
+    const execSpy = vi.spyOn(controlSurfaceClient, 'execControlSurfaceCommand');
+    const installedSpy = vi.spyOn(controlSurfaceClient, 'isControlSurfacePluginInstalled');
+    const ensureXmlSpy = vi
+      .spyOn(controlSurfaceClient, 'ensureControlSurfaceSettingsXml')
+      .mockReturnValue({ updatedFiles: [], unchangedFiles: [], errors: [] });
+    const snapSpy = vi.spyOn(cepBridge.hostApi, 'getSequenceSnapshotInfo').mockResolvedValue({
+      hasProject: true,
+      hasSequence: true,
+      sequenceID: 'seq-cs-1',
+      sequenceName: '4K Seq',
+      width: 3840,
+      height: 2160,
+      frameRate: 29.97,
+      pixelAspectNum: 1,
+      pixelAspectDen: 1,
+      projectPath: path.join(tmpDir, 'Proj.prproj'),
+      playheadTicks: '0',
+      playheadSeconds: 0,
+      hasSelection: false,
+      selectedCount: 0,
+    });
+    const synthSpy = vi
+      .spyOn(valetPrprojBuilder, 'ensureSyntheticMediaPrprojFile')
+      .mockReturnValue(path.join(tmpDir, 'synth-fallback.prproj'));
+    const pkgSpy = vi
+      .spyOn(mogrtPackager, 'ensurePackagedMogrtFromAegraphic')
+      .mockResolvedValue(path.join(tmpDir, 'packaged.mogrt'));
+    const insertSpy = vi.spyOn(cepBridge.hostApi, 'insertTraySelection');
+    const dropSpy = vi.spyOn(cepBridge.hostApi, 'dropBricksTray');
+    const selectTargetSpy = vi.spyOn(cepBridge.hostApi, 'selectTrayAdjustmentTarget');
+    const finalizeTargetSpy = vi.spyOn(cepBridge.hostApi, 'finalizeTrayAdjustmentTarget');
+
+    try {
+      (globalThis as Record<string, unknown>).__adobe_cep__ = { evalScript: () => {} };
+      const st = useAlbertStore.getState();
+
+      // 1. Online ControlSurface -> inserts with allowPendingAdjustmentLayer, isolates selection, runs cmd.clip.adjustmentlayer, finalizes & restores selection
+      pingSpy.mockResolvedValueOnce({ ok: true, transportAvailable: true, commandCount: 900 });
+      insertSpy.mockResolvedValueOnce({
+        ok: true,
+        mode: 'insert',
+        insertedCount: 2,
+        skippedClips: [],
+        warnings: [],
+        pendingAdjustmentClips: [
+          {
+            clipId: 'clip-map',
+            clipName: 'Map - Random Rotating Stripes (ae64f693)',
+            trackIndex: 2,
+            startTicks: '254016000000',
+            endTicks: '321821337600',
+            nodeId: 'map-node-1',
+          },
+        ],
+        placedClipLocators: [
+          { trackType: 'video', trackIndex: 1, startTicks: '254016000000', nodeId: 'ss-node-1' },
+          { trackType: 'video', trackIndex: 2, startTicks: '254016000000', nodeId: 'map-node-1' },
+        ],
+      });
+      selectTargetSpy.mockResolvedValueOnce({
+        ok: true,
+        found: true,
+        alreadyAdjustment: false,
+        statusBefore: false,
+      });
+      execSpy.mockResolvedValueOnce({
+        ok: true,
+        transportAvailable: true,
+        op: 'exec',
+        commandId: 'cmd.clip.adjustmentlayer',
+        contextId: 'Timeline',
+        spErr: 0,
+      });
+      finalizeTargetSpy.mockResolvedValueOnce({
+        ok: true,
+        converted: true,
+        removed: false,
+        statusAfter: true,
+      });
+
+      await st.insertTrayItem(tray);
+
+      expect(insertSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          allowPendingAdjustmentLayer: true,
+        }),
+      );
+      expect(selectTargetSpy).toHaveBeenCalledWith({
+        trackType: 'video',
+        trackIndex: 2,
+        startTicks: '254016000000',
+        nodeId: 'map-node-1',
+        clipName: 'Map - Random Rotating Stripes (ae64f693)',
+      });
+      expect(execSpy).toHaveBeenCalledWith('cmd.clip.adjustmentlayer', { timeoutMs: 3500 });
+      expect(finalizeTargetSpy).toHaveBeenCalledWith({
+        trackType: 'video',
+        trackIndex: 2,
+        startTicks: '254016000000',
+        nodeId: 'map-node-1',
+        clipName: 'Map - Random Rotating Stripes (ae64f693)',
+        commandOk: true,
+        removeOnFailure: false,
+        restoreClipLocators: [
+          { trackType: 'video', trackIndex: 1, startTicks: '254016000000', nodeId: 'ss-node-1' },
+          { trackType: 'video', trackIndex: 2, startTicks: '254016000000', nodeId: 'map-node-1' },
+        ],
+      });
+      expect(useAlbertStore.getState().traysError).toBeNull();
+      expect(useAlbertStore.getState().traysWarning).toBeNull();
+      expect(useAlbertStore.getState().traysStatus).toContain('2 clipe(s)');
+
+      // 2. Bricks drop executes dropBricksTray with allowPendingAdjustmentLayer and completes ControlSurface toggle
+      pingSpy.mockResolvedValueOnce({ ok: true, transportAvailable: true });
+      dropSpy.mockResolvedValueOnce({
+        ok: true,
+        dropped: true,
+        mode: 'insert',
+        insertedCount: 1,
+        pendingAdjustmentClips: [
+          {
+            clipId: 'clip-map',
+            clipName: 'Map - Random Rotating Stripes (ae64f693)',
+            trackIndex: 1,
+            startTicks: '508032000000',
+            endTicks: '575837337600',
+          },
+        ],
+        placedClipLocators: [{ trackType: 'video', trackIndex: 1, startTicks: '508032000000' }],
+      });
+      selectTargetSpy.mockResolvedValueOnce({ ok: true, found: true, alreadyAdjustment: false });
+      execSpy.mockResolvedValueOnce({ ok: true, transportAvailable: true, spErr: 0 });
+      finalizeTargetSpy.mockResolvedValueOnce({ ok: true, converted: true, removed: false });
+
+      const dummyDropFile = path.join(tmpDir, 'drop.bricks.mov');
+      fs.writeFileSync(dummyDropFile, 'dummy', 'utf8');
+      await st.finishTrayBricksDrop({
+        tray,
+        tempBricksPath: dummyDropFile,
+        droppedInsideAlbert: false,
+      });
+
+      expect(dropSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          allowPendingAdjustmentLayer: true,
+          isDropContext: true,
+        }),
+      );
+      expect(execSpy).toHaveBeenCalledTimes(2);
+      expect(useAlbertStore.getState().traysError).toBeNull();
+
+      // 3. Offline ControlSurface (plugin NOT installed) -> fails fast without touching timeline
+      pingSpy.mockResolvedValueOnce({ ok: false, transportAvailable: false, error: 'ENOENT' });
+      installedSpy.mockReturnValueOnce(false);
+      insertSpy.mockClear();
+      await st.insertTrayItem(tray);
+      expect(insertSpy).not.toHaveBeenCalled();
+      expect(useAlbertStore.getState().traysError).toContain('install-control-surface.ps1');
+
+      // 4. Offline ControlSurface (plugin IS installed) -> repairs XML and instructs restart
+      pingSpy.mockResolvedValueOnce({ ok: false, transportAvailable: false, error: 'ENOENT' });
+      installedSpy.mockReturnValueOnce(true);
+      await st.insertTrayItem(tray);
+      expect(ensureXmlSpy).toHaveBeenCalledTimes(1);
+      expect(insertSpy).not.toHaveBeenCalled();
+      expect(useAlbertStore.getState().traysError).toContain('Reinicie o Premiere Pro');
+
+      // 5. Conversion rejection inside Premiere removes un-converted clip and decrements insertedCount cleanly
+      pingSpy.mockResolvedValueOnce({ ok: true, transportAvailable: true });
+      insertSpy.mockResolvedValueOnce({
+        ok: true,
+        mode: 'insert',
+        insertedCount: 1,
+        pendingAdjustmentClips: [
+          {
+            clipId: 'clip-map',
+            clipName: 'Map - Random Rotating Stripes (ae64f693)',
+            trackIndex: 1,
+            startTicks: '0',
+            endTicks: '67805337600',
+          },
+        ],
+      });
+      selectTargetSpy.mockResolvedValueOnce({ ok: true, found: true, alreadyAdjustment: false });
+      execSpy.mockResolvedValueOnce({ ok: false, transportAvailable: true, error: 'SPErr=-1' });
+      finalizeTargetSpy.mockResolvedValueOnce({
+        ok: false,
+        converted: false,
+        removed: true,
+        statusAfter: false,
+        message: 'MOGRT colocado não preservou Adjustment Layer (SPErr=-1).',
+      });
+      await st.insertTrayItem(tray);
+      expect(useAlbertStore.getState().traysStatus).toBeNull();
+      expect(useAlbertStore.getState().traysError).toContain('Nenhum clipe');
+      expect(useAlbertStore.getState().traysError).toContain('SPErr=-1');
+
+      // 5b. CEP panel focus no-op triggers uif.window.Timelines focus retry and converts cleanly
+      pingSpy.mockResolvedValueOnce({ ok: true, transportAvailable: true });
+      insertSpy.mockResolvedValueOnce({
+        ok: true,
+        mode: 'insert',
+        insertedCount: 1,
+        pendingAdjustmentClips: [
+          {
+            clipId: 'clip-map',
+            clipName: 'Map - Random Rotating Stripes (ae64f693)',
+            trackIndex: 2,
+            startTicks: '254016000000',
+            endTicks: '321821337600',
+            nodeId: 'map-node-retry',
+          },
+        ],
+        placedClipLocators: [
+          { trackType: 'video', trackIndex: 2, startTicks: '254016000000', nodeId: 'map-node-retry' },
+        ],
+      });
+      execSpy.mockClear();
+      selectTargetSpy.mockResolvedValueOnce({ ok: true, found: true, alreadyAdjustment: false, statusBefore: false });
+      selectTargetSpy.mockResolvedValueOnce({ ok: true, found: true, alreadyAdjustment: false, statusBefore: false });
+      execSpy
+        .mockResolvedValueOnce({ ok: true, transportAvailable: true, spErr: 0 })
+        .mockResolvedValueOnce({ ok: true, transportAvailable: true, spErr: 0, commandId: 'uif.window.Timelines' })
+        .mockResolvedValueOnce({ ok: true, transportAvailable: true, spErr: 0, commandId: 'cmd.clip.adjustmentlayer' });
+      finalizeTargetSpy
+        .mockResolvedValueOnce({ ok: false, converted: false, removed: false, statusAfter: false })
+        .mockResolvedValueOnce({ ok: true, converted: true, removed: false, statusAfter: true });
+
+      await st.insertTrayItem(tray);
+      expect(execSpy).toHaveBeenNthCalledWith(2, 'uif.window.Timelines', {
+        contextId: 'global',
+        timeoutMs: 2500,
+      });
+      expect(execSpy).toHaveBeenNthCalledWith(3, 'cmd.clip.adjustmentlayer', {
+        contextId: 'global',
+        timeoutMs: 3500,
+      });
+      expect(useAlbertStore.getState().traysError).toBeNull();
+      expect(useAlbertStore.getState().traysStatus).toContain('1 clipe(s)');
+
+      // 6. captureTrayFromTimeline enriches ExtendScript Hold (0 -> 4) keyframes from UXP Bridge
+      const uxpEnsureSpy = vi.spyOn(uxpBridgeServer, 'ensureUxpBridgeServer').mockResolvedValue({
+        url: 'http://127.0.0.1:12345',
+        port: 12345,
+        token: 'tok-test',
+        pid: process.pid,
+        startedAt: '2026-12-07T00:00:00.000Z',
+      });
+      const capSpy = vi.spyOn(cepBridge, 'hostApi', 'get').mockReturnValue({
+        ...cepBridge.hostApi,
+        captureTraySelection: async () => ({
+          ok: true,
+          capture: {
+            id: 'tray-hold-1',
+            name: 'Hold Test',
+            folder: '',
+            host: 'PPRO',
+            savedStartTicks: '3305510208000',
+            totalDurationTicks: '67805337600',
+            transitionCutOffsetTicks: '33902668800',
+            videoClipCount: 1,
+            audioClipCount: 0,
+            defaultInsertOptions: {
+              action: 'insert' as const,
+              alignAt: 'playhead' as const,
+              durationMode: 'saved' as const,
+              trackPlacement: 'relative' as const,
+              collisionMode: 'overwrite' as const,
+            },
+            clips: [
+              {
+                id: '000f42a7',
+                clipName: 'Map - Random Rotating Stripes (ae64f693)',
+                kind: 'mogrt',
+                isAudio: false,
+                startOffsetTicks: '0',
+                durationTicks: '67805337600',
+                inPointTicks: '8475667200',
+                outPointTicks: '76281004800',
+                videoTrackOffset: 0,
+                audioTrackOffset: 0,
+                isAdjustmentLayer: true,
+                effects: [
+                  {
+                    effectName: 'Transform',
+                    matchName: 'AE.ADBE Geometry2',
+                    isAudio: false,
+                    enabled: true,
+                    properties: [
+                      {
+                        paramIndex: 3,
+                        displayName: 'Scale Height',
+                        kind: 'number' as const,
+                        value: 120,
+                        isTimeVarying: true,
+                        keyframes: [
+                          {
+                            ticks: '8475667200',
+                            offsetRatio: 0,
+                            relSeconds: 0,
+                            value: 120,
+                            interp: 0,
+                          },
+                          {
+                            ticks: '25427001600',
+                            offsetRatio: 0.25,
+                            relSeconds: 0.0667,
+                            value: 130,
+                            interp: 0,
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      });
+      const uxpConnSpy = vi.spyOn(uxpBridgeServer, 'isUxpBridgeConnected').mockReturnValue(true);
+      const uxpSendSpy = vi.spyOn(uxpBridgeServer, 'sendUxpBridgeCommand').mockResolvedValueOnce({
+        id: 'uxp-inspect',
+        ok: true,
+        clips: [
+          {
+            trackType: 'video',
+            trackIndex: 3,
+            startTicks: '3305510208000',
+            clipName: 'Map - Random Rotating Stripes (ae64f693)',
+            components: [
+              {
+                chainIndex: 2,
+                displayName: 'Transform',
+                matchName: 'AE.ADBE Geometry2',
+                occurrence: 0,
+                params: [
+                  {
+                    paramIndex: 3,
+                    displayName: 'Scale Height',
+                    keyframes: [
+                      { ticks: '8475667200', interp: 4 },
+                      { ticks: '25427001600', interp: 4 },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+      try {
+        const savedHoldTray = await st.captureTrayFromTimeline({ name: 'Hold Test' });
+        expect(uxpEnsureSpy).toHaveBeenCalledTimes(1);
+        expect(uxpSendSpy).toHaveBeenCalledWith(
+          { type: 'inspectClipKeyframes', payload: {} },
+          { timeoutMs: 2500 },
+        );
+        expect(savedHoldTray?.clips[0].effects?.[0].properties[0].keyframes?.map((k) => k.interp)).toEqual([
+          4,
+          4,
+        ]);
+      } finally {
+        capSpy.mockRestore();
+        uxpEnsureSpy.mockRestore();
+        uxpConnSpy.mockRestore();
+        uxpSendSpy.mockRestore();
+      }
+    } finally {
+      pingSpy.mockRestore();
+      execSpy.mockRestore();
+      installedSpy.mockRestore();
+      ensureXmlSpy.mockRestore();
+      snapSpy.mockRestore();
+      synthSpy.mockRestore();
+      pkgSpy.mockRestore();
+      insertSpy.mockRestore();
+      dropSpy.mockRestore();
+      selectTargetSpy.mockRestore();
+      finalizeTargetSpy.mockRestore();
+      (globalThis as Record<string, unknown>).__adobe_cep__ = prevCep;
+      useAlbertStore.setState({
+        config: prevConfig,
+        traysError: null,
+        traysWarning: null,
+        traysStatus: null,
+        traysBusy: false,
+        errorMessage: null,
+      });
+      process.env.LOCALAPPDATA = prevAppData;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('useAlbertStore i18n localization', () => {
+  it('defaults to English (en) for idle status, effects, trays, valet, and cepBridge, and switches to pt-BR on updateConfig', async () => {
+    const prevConfig = useAlbertStore.getState().config;
+    const prevStatus = useAlbertStore.getState().statusMessage;
+    const prevEffectsNote = useAlbertStore.getState().effectsStatusNote;
+    const prevTraysError = useAlbertStore.getState().traysError;
+    const prevValetError = useAlbertStore.getState().valetError;
+    const prevErr = useAlbertStore.getState().errorMessage;
+
+    const nodeAvailSpy = vi.spyOn(fsBridge, 'isNodeAvailable').mockReturnValue(false);
+    const applyStackSpy = vi.spyOn(cepBridge.hostApi, 'applyEffectStackPreset').mockResolvedValue({
+      appliedComponents: 2,
+      skippedComponents: [],
+      updatedParams: 3,
+    });
+    const insertTraySpy = vi.spyOn(cepBridge.hostApi, 'insertTraySelection').mockResolvedValue({
+      ok: true,
+      mode: 'insert',
+      insertedCount: 0,
+      skippedClips: ['Clip A'],
+      warnings: ['No active sequence'],
+    });
+    const seqSnapSpy = vi.spyOn(cepBridge.hostApi, 'getSequenceSnapshotInfo').mockResolvedValue({
+      hasProject: true,
+      hasSequence: false,
+      sequenceID: null,
+      sequenceName: null,
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+      pixelAspectNum: 1,
+      pixelAspectDen: 1,
+      projectPath: null,
+      playheadTicks: '0',
+      playheadSeconds: 0,
+      hasSelection: false,
+      selectedCount: 0,
+    });
+
+    try {
+      // Reset to default English config and Ready state
+      useAlbertStore.setState({
+        statusMessage: 'Pronto',
+        effectsStatusNote: null,
+        traysError: null,
+        valetError: null,
+        errorMessage: null,
+      });
+      useAlbertStore.getState().updateConfig({ language: 'en' });
+      expect(useAlbertStore.getState().config.language).toBe('en');
+      expect(useAlbertStore.getState().statusMessage).toBe('Ready');
+
+      // English effects status
+      await useAlbertStore.getState().applyEffectStackPreset({
+        id: 'en-preset',
+        name: 'Clean Look',
+        folderPath: '',
+        source: 'albert',
+        createdAt: '2026-12-06T00:00:00Z',
+        components: [
+          {
+            displayName: 'Glow',
+            matchName: 'AE.Glow',
+            mediaType: 'video',
+            params: [],
+          },
+        ],
+      });
+      expect(useAlbertStore.getState().effectsStatusNote).toBe(
+        'Preset "Clean Look": 2 effect(s) applied, 3 param(s).',
+      );
+
+      // English tray error when 0 clips inserted
+      await useAlbertStore.getState().insertTrayItem({
+        id: 'tray-en-1',
+        name: 'Intro Pack',
+        folder: '',
+        host: 'PPRO',
+        createdAt: '2026-12-06T00:00:00Z',
+        updatedAt: '2026-12-06T00:00:00Z',
+        totalDurationTicks: '0',
+        videoClipCount: 1,
+        audioClipCount: 0,
+        savedStartTicks: '0',
+        defaultInsertOptions: {
+          action: 'insert',
+          alignAt: 'playhead',
+          durationMode: 'saved',
+          trackPlacement: 'relative',
+          collisionMode: 'stack-up',
+        },
+        clips: [],
+      });
+      expect(useAlbertStore.getState().traysError).toContain('No clips from "Intro Pack" were inserted.');
+      expect(useAlbertStore.getState().traysError).toContain('Skipped: Clip A');
+
+      // English no-sequence error in Valet
+      await useAlbertStore.getState().runValetSlotAction(
+        { kind: 'tool', toolId: 'adj-layer' },
+        'Adjustment Layer',
+      );
+      expect(useAlbertStore.getState().valetError).toBe('Open an active sequence in Premiere Pro.');
+
+      // English cepBridge standalone error
+      await expect(cepBridge.callJsx('getSelectionState')).rejects.toThrow(
+        'Outside Adobe Premiere Pro (standalone browser mode)',
+      );
+
+      // English workspace commands, concierge items, and missing-tab pane title
+      expect(getBuiltinWorkspaceCommands('en')[0].label).toBe('Auto-Tile BSP (Split largest pane)');
+      expect(getPaneTitleForTab(createSinglePaneWorkspace('browse'), 'missing-tab', 'en')).toBe('Pane');
+      const enCandidates = buildConciergeCandidates({
+        language: 'en',
+        effectsCatalog: {
+          videoEffects: ['Gaussian Blur'],
+          audioEffects: [],
+          videoTransitions: [],
+          audioTransitions: [],
+        },
+        albertEffectPresets: [],
+        premiereEffectPresets: [],
+        workspacePresets: [{ id: 'p1', name: 'My Layout' }],
+        valetProfiles: [],
+        activeValetProfileId: 'default',
+        traysItems: [],
+        traysScope: 'general',
+      });
+      expect(enCandidates.find((c) => c.id === 'videoEffect:Gaussian Blur')?.meta).toMatchObject({
+        subtitle: 'Video Effect',
+      });
+      expect(enCandidates.find((c) => c.id === 'custom-p1')?.name).toBe('Saved Layout: My Layout');
+
+      // Switch to pt-BR and verify idle statusMessage refreshes cleanly
+      useAlbertStore.setState({ statusMessage: 'Ready' });
+      useAlbertStore.getState().updateConfig({ language: 'pt-BR' });
+      expect(useAlbertStore.getState().config.language).toBe('pt-BR');
+      expect(useAlbertStore.getState().statusMessage).toBe('Pronto');
+
+      await useAlbertStore.getState().applyEffectStackPreset({
+        id: 'pt-preset',
+        name: 'Clean Look',
+        folderPath: '',
+        source: 'albert',
+        createdAt: '2026-12-06T00:00:00Z',
+        components: [
+          {
+            displayName: 'Glow',
+            matchName: 'AE.Glow',
+            mediaType: 'video',
+            params: [],
+          },
+        ],
+      });
+      expect(useAlbertStore.getState().effectsStatusNote).toBe(
+        'Preset "Clean Look": 2 efeito(s) aplicado(s), 3 param(s).',
+      );
+
+      await useAlbertStore.getState().runValetSlotAction(
+        { kind: 'tool', toolId: 'adj-layer' },
+        'Camada de Ajuste',
+      );
+      expect(useAlbertStore.getState().valetError).toBe('Abra uma sequência ativa no Premiere Pro.');
+
+      await expect(cepBridge.callJsx('getSelectionState')).rejects.toThrow(
+        'Fora do Adobe Premiere Pro (modo browser standalone)',
+      );
+
+      expect(getBuiltinWorkspaceCommands('pt-BR')[0].label).toBe('Auto-Tile BSP (Divide maior painel)');
+      expect(getPaneTitleForTab(createSinglePaneWorkspace('browse'), 'missing-tab', 'pt-BR')).toBe('Painel');
+    } finally {
+      nodeAvailSpy.mockRestore();
+      applyStackSpy.mockRestore();
+      insertTraySpy.mockRestore();
+      seqSnapSpy.mockRestore();
+      useAlbertStore.setState({
+        config: prevConfig,
+        statusMessage: prevStatus,
+        effectsStatusNote: prevEffectsNote,
+        traysError: prevTraysError,
+        valetError: prevValetError,
+        errorMessage: prevErr,
+      });
+      cepBridge.setCepBridgeLanguage(prevConfig.language);
+    }
+  });
+
+  it('includes valetPinnedBottom/valetPinnedHeight defaults and resolves text-mogrt fallback path when valetTextMogrtPath is empty', async () => {
+    const prevConfig = useAlbertStore.getState().config;
+    const prevValetError = useAlbertStore.getState().valetError;
+    expect(prevConfig.valetPinnedBottom).toBe(false);
+    expect(prevConfig.valetPinnedHeight).toBe(96);
+
+    const resolveMogrtSpy = vi
+      .spyOn(valetPrprojBuilder, 'resolveDefaultTextMogrtPath')
+      .mockReturnValue('C:\\Program Files\\Adobe\\Adobe Premiere Pro 2026\\Essential Graphics\\Basic Title.mogrt');
+    const execValetSpy = vi.spyOn(cepBridge.hostApi, 'executeValetTool').mockResolvedValue({
+      ok: true,
+      toolId: 'text-mogrt',
+      data: { trackIndex: 1 },
+    });
+
+    try {
+      useAlbertStore.setState((s) => ({
+        config: { ...s.config, valetTextMogrtPath: '' },
+        valetError: null,
+      }));
+      await useAlbertStore.getState().runValetSlotAction({ kind: 'tool', toolId: 'text-mogrt' }, 'Texto');
+      expect(resolveMogrtSpy).toHaveBeenCalledWith('');
+      expect(execValetSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          toolId: 'text-mogrt',
+          mogrtPath: 'C:\\Program Files\\Adobe\\Adobe Premiere Pro 2026\\Essential Graphics\\Basic Title.mogrt',
+        }),
+      );
+
+      // Graceful fallback when Node is unavailable: passes configured valetTextMogrtPath directly
+      const nodeAvailSpy = vi.spyOn(fsBridge, 'isNodeAvailable').mockReturnValue(false);
+      try {
+        useAlbertStore.setState((s) => ({
+          config: { ...s.config, valetTextMogrtPath: 'D:\\Custom\\Title.mogrt' },
+        }));
+        await useAlbertStore.getState().runValetSlotAction({ kind: 'tool', toolId: 'text-mogrt' }, 'Texto');
+        expect(execValetSpy).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            toolId: 'text-mogrt',
+            mogrtPath: 'D:\\Custom\\Title.mogrt',
+          }),
+        );
+      } finally {
+        nodeAvailSpy.mockRestore();
+      }
+    } finally {
+      resolveMogrtSpy.mockRestore();
+      execValetSpy.mockRestore();
+      useAlbertStore.setState({
+        config: prevConfig,
+        valetError: prevValetError,
+      });
     }
   });
 });

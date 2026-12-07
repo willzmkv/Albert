@@ -307,6 +307,11 @@ describe('workspaceTree', () => {
       module: 'effects',
       effectsSubView: 'presets',
     });
+    expect(parseWorkspaceCommand('open effects:plates')).toEqual({
+      type: 'open-tab',
+      module: 'effects',
+      effectsSubView: 'plates',
+    });
     expect(parseWorkspaceCommand('unstack')).toEqual({ type: 'unstack' });
     expect(parseWorkspaceCommand('zoom')).toEqual({ type: 'toggle-zoom' });
     expect(parseWorkspaceCommand('close')).toEqual({ type: 'close-tab' });

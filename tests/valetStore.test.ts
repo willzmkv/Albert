@@ -184,9 +184,10 @@ describe('ValetStore', () => {
     expect(reloaded[0].name).toBe('Padrão Albert');
     expect(reloaded[0].buttons).toHaveLength(14);
 
-    // Recovers cleanly when valet-profiles.json is corrupt or empty
+    // Recovers cleanly when valet-profiles.json is corrupt or empty, backing up corrupt file
     fs.writeFileSync(jsonPath, '{corrupted', 'utf8');
     expect(store.loadProfiles()[0].id).toBe('default-albert');
+    expect(fs.readdirSync(dataDir).some((f) => f.startsWith('valet-profiles.json.corrupt.'))).toBe(true);
     fs.writeFileSync(jsonPath, '[]', 'utf8');
     expect(store.loadProfiles()[0].buttons).toHaveLength(14);
 
@@ -625,5 +626,47 @@ describe('ValetStore', () => {
     expect(sanitizeValetProfile({ id: 'p', name: 'CMin', host: 'PPRO', columns: -3, buttons: [] })?.columns).toBe(0);
     expect(store.createProfile('Clamped Columns', { columns: 99 }).columns).toBe(16);
     expect(store.createProfile('Clamped Min', { columns: -3 }).columns).toBe(0);
+  });
+
+  it('strips BOM, supports direct ValetProfile import, case-insensitive lookup, and rejects all-invalid non-empty buttons', () => {
+    const store = new ValetStore({ dataDir: path.join(tmpDir, 'data-bom') });
+
+    // Direct ValetProfile JSON with UTF-8 BOM (no envelope)
+    const directPayload =
+      '\uFEFF' +
+      JSON.stringify({
+        name: 'Direct Valet',
+        host: 'PPRO',
+        buttons: [
+          {
+            id: 'btn-1',
+            order: 0,
+            normal: {
+              label: 'Corte',
+              iconType: 'lucide',
+              iconValue: 'Scissors',
+              action: { kind: 'tool', toolId: 'close-gaps' },
+            },
+          },
+        ],
+      });
+    const imported = store.importProfileJson(directPayload, { targetProfileId: 'CaseTest' });
+    expect(imported.id).toBe('CaseTest');
+    expect(imported.buttons).toHaveLength(1);
+
+    // Case-insensitive lookup and delete support
+    const updated = store.removeButton('casetest', 'btn-1');
+    expect(updated.id).toBe('CaseTest');
+    expect(updated.buttons).toHaveLength(0);
+
+    // Reject non-empty buttons array when all entries are invalid
+    expect(() =>
+      store.importProfileJson(
+        JSON.stringify({
+          name: 'All Invalid Buttons',
+          buttons: [{ id: 'bad', order: 0, normal: { iconType: 'lucide', iconValue: 'Film', action: { kind: 'tool', toolId: 'bogus' } } }],
+        }),
+      ),
+    ).toThrow(/Nenhum botao valido/i);
   });
 });

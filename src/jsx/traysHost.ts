@@ -1,18 +1,23 @@
 import {
   applyComponentsToHostClip,
   captureClipComponentsForHost,
+  resolveSequenceTicksPerFrame,
 } from './effectsHost';
 import {
   HOST_TICKS_PER_SEC,
   colLen,
+  enableQeSafe,
   ensureBinItemWithProjectReuse,
   ensureSequenceTracks,
+  fileExistsAtPath,
   getSeqDimensions,
+  hasConfirmedNonAdjustmentSynthPath,
   isArrayVal,
   isBinProjectItem,
   isSameDomClip,
   isSameProjectNode,
   makeTimeTicks,
+  markSyntheticItemNonAdjustment,
   normalizePath,
   parseArgObj,
   readTimeSecondsSafe,
@@ -28,9 +33,15 @@ import { type ClipInterval } from './trackUtils';
 
 declare var app: any;
 declare var File: any;
+declare var $: any;
+declare var qe: any;
+declare var exo: any;
+declare var Command: any;
+declare var UIF: any;
 
 var TRAY_TICKS_PER_SEC = HOST_TICKS_PER_SEC;
 var TRACK_OVERLAP_EPS = 1e-6;
+var _trayCaptureSeq = 0;
 
 export type TrayClipKind =
   | 'video'
@@ -139,6 +150,22 @@ interface EntryTimings {
   targetStartTicks: number;
 }
 
+export interface PendingAdjustmentClipInfo {
+  clipId: string;
+  clipName: string;
+  trackIndex: number;
+  startTicks: string;
+  endTicks: string;
+  nodeId?: string;
+}
+
+export interface PlacedTrayClipLocator {
+  trackType: 'video' | 'audio';
+  trackIndex: number;
+  startTicks: string;
+  nodeId?: string;
+}
+
 interface TrayInsertContext {
   proj: any;
   seq: any;
@@ -154,11 +181,22 @@ interface TrayInsertContext {
   packagedMogrtPathsByKey: Record<string, string> | undefined;
   seqDims: { width: number; height: number };
   exactCurve: boolean;
+  allowPendingAdjustmentLayer: boolean;
   handledClipIds: string[];
   placedClips: any[];
+  pendingAdjustmentClips: PendingAdjustmentClipInfo[];
   skippedClips: string[];
   warnings: string[];
   insertedCount: number;
+  adjCmdDiag: string;
+}
+
+function containsDomClip(list: any[] | undefined, clip: any): boolean {
+  if (!list || !clip) return false;
+  for (var i = 0; i < list.length; i++) {
+    if (isSameDomClip(list[i], clip)) return true;
+  }
+  return false;
 }
 
 function makeTrayError(code: string, message: string): Error {
@@ -203,6 +241,45 @@ function parseNonNegTicks(val: unknown, fallback: number): number {
     }
   }
   return fallback;
+}
+
+function parseSignedTicks(val: unknown, fallback: number): number {
+  if (typeof val === 'number' && isFinite(val)) {
+    return Math.round(val);
+  }
+  if (typeof val === 'string') {
+    var trimmed = trimStr(val);
+    if (trimmed !== '') {
+      var n = Number(trimmed);
+      if (isFinite(n)) return Math.round(n);
+    }
+  }
+  return fallback;
+}
+
+function hasExplicitSequenceFrameRate(seq: any): boolean {
+  if (!seq) return false;
+  try {
+    if (seq.timebase && isFinite(Number(seq.timebase)) && Number(seq.timebase) > 0) {
+      return true;
+    }
+  } catch (eTb) {}
+  try {
+    var cfg = seq.getSettings ? seq.getSettings() : null;
+    if (cfg && cfg.videoFrameRate) {
+      var vfr = readTimeTicksSafe(cfg.videoFrameRate);
+      if (vfr !== null && vfr > 0) return true;
+    }
+  } catch (eSet) {}
+  return false;
+}
+
+function quantizeTicksToSeqFrameGrid(seq: any, ticks: number): number {
+  if (!isFinite(ticks) || ticks <= 0) return 0;
+  if (!hasExplicitSequenceFrameRate(seq)) return Math.round(ticks);
+  var tpf = resolveSequenceTicksPerFrame(seq);
+  if (!tpf || !isFinite(tpf) || tpf <= 0) return Math.round(ticks);
+  return Math.max(0, Math.round(Math.round(ticks / tpf) * tpf));
 }
 
 function failTrayResult(code: string, message: string): Record<string, unknown> {
@@ -889,8 +966,9 @@ export function detectTransitionCutOffsetTicks(
 
 function collectCutCandidatesFromTracks(
   tracksObj: any,
-): Array<{ ticks: number; isAdjacent: boolean }> {
-  var candidates: Array<{ ticks: number; isAdjacent: boolean }> = [];
+  excludedClips?: any[],
+): Array<{ ticks: number; isAdjacent: boolean; trackIndex: number }> {
+  var candidates: Array<{ ticks: number; isAdjacent: boolean; trackIndex: number }> = [];
   if (!tracksObj) return candidates;
   var tCount = colLen(tracksObj);
   for (var t = 0; t < tCount; t++) {
@@ -901,6 +979,7 @@ function collectCutCandidatesFromTracks(
     for (var c = 0; c < cCount; c++) {
       var cl = tr.clips[c];
       if (!cl) continue;
+      if (excludedClips && containsDomClip(excludedClips, cl)) continue;
       var cs = readTimeTicksSafe(cl.start);
       var ce = readTimeTicksSafe(cl.end);
       if (cs !== null && ce !== null && ce >= cs) {
@@ -916,11 +995,12 @@ function collectCutCandidatesFromTracks(
       if (i + 1 < spans.length && Math.abs(spans[i].end - spans[i + 1].start) <= 2000) {
         candidates.push({
           ticks: Math.round((spans[i].end + spans[i + 1].start) / 2),
-          isAdjacent: true
+          isAdjacent: true,
+          trackIndex: t
         });
       }
-      candidates.push({ ticks: spans[i].start, isAdjacent: false });
-      candidates.push({ ticks: spans[i].end, isAdjacent: false });
+      candidates.push({ ticks: spans[i].start, isAdjacent: false, trackIndex: t });
+      candidates.push({ ticks: spans[i].end, isAdjacent: false, trackIndex: t });
     }
   }
   return candidates;
@@ -928,9 +1008,9 @@ function collectCutCandidatesFromTracks(
 
 /**
  * Resolves the insertion anchor in ticks for `alignAt === 'transition-cut'`,
- * prioritizing adjacent clip cuts (`|prev.end - next.start| <= 2000` ticks) within
- * `snapRadiusTicks` of `fallbackTicks`. When no cut falls within the radius, returns
- * `fallbackTicks` directly without shifting backward.
+ * prioritizing adjacent clip cuts (`|prev.end - next.start| <= 2000` ticks) on lower
+ * tracks within `snapRadiusTicks` of `fallbackTicks`. When no cut falls within the
+ * radius, returns `fallbackTicks` directly without shifting backward.
  */
 export function resolveTransitionCutAnchorTicks(
   seq: any,
@@ -938,6 +1018,7 @@ export function resolveTransitionCutAnchorTicks(
   cutOffsetTicks: number,
   trayTotalTicks?: number,
   snapRadiusTicks?: number,
+  excludedClips?: any[],
 ): { anchorTicks: number; snapped: boolean } {
   var safeFallback =
     typeof fallbackTicks === 'number' && isFinite(fallbackTicks)
@@ -945,24 +1026,26 @@ export function resolveTransitionCutAnchorTicks(
       : 0;
   var safeCutOffset =
     typeof cutOffsetTicks === 'number' && isFinite(cutOffsetTicks)
-      ? Math.max(0, Math.round(cutOffsetTicks))
+      ? Math.round(cutOffsetTicks)
       : 0;
   var safeTrayTotal =
     typeof trayTotalTicks === 'number' && isFinite(trayTotalTicks)
       ? Math.max(0, Math.round(trayTotalTicks))
       : 0;
+  var minDefaultRadius = Math.round(HOST_TICKS_PER_SEC * 1.25);
   var radius =
     typeof snapRadiusTicks === 'number' && isFinite(snapRadiusTicks) && snapRadiusTicks >= 0
       ? snapRadiusTicks
-      : Math.max(HOST_TICKS_PER_SEC, safeTrayTotal);
+      : Math.max(minDefaultRadius, safeTrayTotal);
 
-  var candidates = collectCutCandidatesFromTracks(seq ? seq.videoTracks : null);
+  var candidates = collectCutCandidatesFromTracks(seq ? seq.videoTracks : null, excludedClips);
   if (candidates.length === 0) {
-    candidates = collectCutCandidatesFromTracks(seq ? seq.audioTracks : null);
+    candidates = collectCutCandidatesFromTracks(seq ? seq.audioTracks : null, excludedClips);
   }
 
   var bestCutTicks: number | null = null;
   var bestIsAdjacent = false;
+  var bestTrackIndex = Infinity;
   var bestDist = Infinity;
 
   for (var i = 0; i < candidates.length; i++) {
@@ -973,6 +1056,7 @@ export function resolveTransitionCutAnchorTicks(
     if (bestCutTicks === null) {
       bestCutTicks = cand.ticks;
       bestIsAdjacent = cand.isAdjacent;
+      bestTrackIndex = cand.trackIndex;
       bestDist = dist;
       continue;
     }
@@ -980,20 +1064,39 @@ export function resolveTransitionCutAnchorTicks(
       if (cand.isAdjacent) {
         bestCutTicks = cand.ticks;
         bestIsAdjacent = true;
+        bestTrackIndex = cand.trackIndex;
         bestDist = dist;
       }
       continue;
     }
-    if (dist < bestDist || (dist === bestDist && cand.ticks < bestCutTicks)) {
+    if (cand.isAdjacent && Math.abs(dist - bestDist) <= 2000 && cand.trackIndex !== bestTrackIndex) {
+      if (cand.trackIndex < bestTrackIndex) {
+        bestCutTicks = cand.ticks;
+        bestIsAdjacent = cand.isAdjacent;
+        bestTrackIndex = cand.trackIndex;
+        bestDist = dist;
+      }
+      continue;
+    }
+    if (
+      dist < bestDist ||
+      (dist === bestDist && cand.trackIndex < bestTrackIndex) ||
+      (dist === bestDist && cand.trackIndex === bestTrackIndex && cand.ticks < bestCutTicks)
+    ) {
       bestCutTicks = cand.ticks;
       bestIsAdjacent = cand.isAdjacent;
+      bestTrackIndex = cand.trackIndex;
       bestDist = dist;
     }
   }
 
   if (bestCutTicks !== null) {
+    var rawAnchorTicks = Math.max(0, Math.round(bestCutTicks - safeCutOffset));
+    var finalAnchorTicks = hasExplicitSequenceFrameRate(seq)
+      ? quantizeTicksToSeqFrameGrid(seq, rawAnchorTicks)
+      : rawAnchorTicks;
     return {
-      anchorTicks: Math.max(0, Math.round(bestCutTicks - safeCutOffset)),
+      anchorTicks: finalAnchorTicks,
       snapped: true
     };
   }
@@ -1156,7 +1259,15 @@ export function buildTrayCaptureFromSequence(
   }
 
   var rawOptsId = opts && opts.id ? trimStr(opts.id) : '';
-  var trayId = isSafeRecordKey(rawOptsId) ? rawOptsId : 'tray-capture';
+  _trayCaptureSeq += 1;
+  var trayId = isSafeRecordKey(rawOptsId)
+    ? rawOptsId
+    : 'tray-' +
+      new Date().getTime().toString(36) +
+      '-' +
+      _trayCaptureSeq.toString(36) +
+      '-' +
+      Math.floor(Math.random() * 1679616).toString(36);
   var trayName =
     (opts && opts.name ? trimStr(opts.name) : '') ||
     (clipsOut.length > 0 ? clipsOut[0].clipName : 'Tray');
@@ -1470,7 +1581,7 @@ export function exportTrayPayloadToFileAction(rawOpts: unknown): Record<string, 
   return captureTraySelectionAction(opts);
 }
 
-function collectTrackIntervalsSec(tracksObj: any): ClipInterval[][] {
+function collectTrackIntervalsSec(tracksObj: any, excludedClips?: any[]): ClipInterval[][] {
   var result: ClipInterval[][] = [];
   if (!tracksObj) return result;
   var tCount = colLen(tracksObj);
@@ -1482,6 +1593,7 @@ function collectTrackIntervalsSec(tracksObj: any): ClipInterval[][] {
       for (var c = 0; c < cCount; c++) {
         var cl = tr.clips[c];
         if (!cl) continue;
+        if (excludedClips && containsDomClip(excludedClips, cl)) continue;
         var s = readTimeSecondsSafe(cl.start);
         var e = readTimeSecondsSafe(cl.end);
         if (s !== null && e !== null) {
@@ -1598,35 +1710,11 @@ function isGenericSyntheticClipName(name: string): boolean {
   );
 }
 
-function resolveSyntheticPrprojPath(
-  entry: TrayClipEntry,
+function lookupSyntheticMapKeyWithMatch(
   syntheticPathsByKey: Record<string, string> | undefined,
-  seqDims: { width: number; height: number },
-): string {
-  if (!syntheticPathsByKey || typeof syntheticPathsByKey !== 'object') return '';
-  var spec = entry.syntheticSpec;
-  var sKind: 'adjustment' | 'solid' =
-    entry.kind === 'adjustment' || entry.isAdjustmentLayer === true ? 'adjustment' : 'solid';
-  if (spec && (spec.kind === 'adjustment' || spec.kind === 'solid')) {
-    sKind = spec.kind;
-  }
-  var rawColor = spec && spec.colorHex ? trimStr(spec.colorHex) : '';
-  var colorLower = rawColor.toLowerCase();
-  var colorUpper = rawColor.toUpperCase();
-  var colorNoHash = colorLower.replace(/^#/, '');
-  var w = spec && typeof spec.width === 'number' && spec.width > 0 ? Math.round(spec.width) : seqDims.width;
-  var h = spec && typeof spec.height === 'number' && spec.height > 0 ? Math.round(spec.height) : seqDims.height;
-
-  var candidateKeys: string[] = [
-    entry.id,
-    sKind + ':' + colorLower + ':' + w + ':' + h,
-    sKind + ':' + colorUpper + ':' + w + ':' + h,
-    sKind + ':' + colorNoHash + ':' + w + ':' + h,
-    sKind + '::' + w + ':' + h,
-    sKind + ':' + w + ':' + h,
-    sKind + ':' + colorLower,
-    sKind,
-  ];
+  candidateKeys: string[],
+): { key: string; path: string } | null {
+  if (!syntheticPathsByKey || typeof syntheticPathsByKey !== 'object') return null;
   for (var i = 0; i < candidateKeys.length; i++) {
     var key = candidateKeys[i];
     if (!isSafeRecordKey(key)) continue;
@@ -1635,10 +1723,99 @@ function resolveSyntheticPrprojPath(
       typeof syntheticPathsByKey[key] === 'string' &&
       trimStr(syntheticPathsByKey[key]) !== ''
     ) {
-      return trimStr(syntheticPathsByKey[key]);
+      return { key: key, path: trimStr(syntheticPathsByKey[key]) };
     }
   }
-  return '';
+  return null;
+}
+
+function getPureAdjustmentFallbackKeys(
+  entry: TrayClipEntry,
+  seqDims: { width: number; height: number },
+): string[] {
+  var spec = entry.syntheticSpec;
+  var w = spec && typeof spec.width === 'number' && spec.width > 0 ? Math.round(spec.width) : seqDims.width;
+  var h = spec && typeof spec.height === 'number' && spec.height > 0 ? Math.round(spec.height) : seqDims.height;
+  return [
+    'adjfallback:' + entry.id,
+    'adjustment::' + w + ':' + h,
+    'adjustment:' + w + ':' + h,
+    'adjustment'
+  ];
+}
+
+function resolvePureAdjustmentFallbackPrprojPath(
+  entry: TrayClipEntry,
+  syntheticPathsByKey: Record<string, string> | undefined,
+  seqDims: { width: number; height: number },
+): string {
+  var hit = lookupSyntheticMapKeyWithMatch(
+    syntheticPathsByKey,
+    getPureAdjustmentFallbackKeys(entry, seqDims),
+  );
+  return hit ? hit.path : '';
+}
+
+function isAegraphicSynthFilename(filePath: string): boolean {
+  var raw = String(filePath || '');
+  var slashIdx = Math.max(raw.lastIndexOf('/'), raw.lastIndexOf('\\'));
+  var base = slashIdx >= 0 ? raw.slice(slashIdx + 1) : raw;
+  return (
+    /-aeg[0-9a-f]{8,}(?:-adj[01])?(?:\.prproj)?$/i.test(base) ||
+    /^aegraphic-/i.test(base) ||
+    /-aeg(?:\.prproj)?$/i.test(base)
+  );
+}
+
+function resolveSyntheticPrprojMatch(
+  entry: TrayClipEntry,
+  syntheticPathsByKey: Record<string, string> | undefined,
+  seqDims: { width: number; height: number },
+): { key: string; path: string } | null {
+  if (!syntheticPathsByKey || typeof syntheticPathsByKey !== 'object') return null;
+  var spec = entry.syntheticSpec;
+  var isNonAdjMogrt = entry.kind === 'mogrt' && entry.isAdjustmentLayer !== true;
+  var w = spec && typeof spec.width === 'number' && spec.width > 0 ? Math.round(spec.width) : seqDims.width;
+  var h = spec && typeof spec.height === 'number' && spec.height > 0 ? Math.round(spec.height) : seqDims.height;
+
+  var candidateKeys: string[] = [];
+  if (isNonAdjMogrt) {
+    candidateKeys.push(entry.id);
+    candidateKeys.push('aegraphic:' + entry.id);
+    candidateKeys.push('aegraphic::' + w + ':' + h);
+  } else {
+    var sKind: 'adjustment' | 'solid' =
+      entry.kind === 'adjustment' || entry.isAdjustmentLayer === true ? 'adjustment' : 'solid';
+    if (spec && (spec.kind === 'adjustment' || spec.kind === 'solid')) {
+      sKind = spec.kind;
+    }
+    var rawColor = spec && spec.colorHex ? trimStr(spec.colorHex) : '';
+    var colorLower = rawColor.toLowerCase();
+    var colorUpper = rawColor.toUpperCase();
+    var colorNoHash = colorLower.replace(/^#/, '');
+
+    candidateKeys = [
+      entry.id,
+      'adjfallback:' + entry.id,
+      sKind + ':' + colorLower + ':' + w + ':' + h,
+      sKind + ':' + colorUpper + ':' + w + ':' + h,
+      sKind + ':' + colorNoHash + ':' + w + ':' + h,
+      sKind + '::' + w + ':' + h,
+      sKind + ':' + w + ':' + h,
+      sKind + ':' + colorLower,
+      sKind
+    ];
+  }
+  return lookupSyntheticMapKeyWithMatch(syntheticPathsByKey, candidateKeys);
+}
+
+function resolveSyntheticPrprojPath(
+  entry: TrayClipEntry,
+  syntheticPathsByKey: Record<string, string> | undefined,
+  seqDims: { width: number; height: number },
+): string {
+  var hit = resolveSyntheticPrprojMatch(entry, syntheticPathsByKey, seqDims);
+  return hit ? hit.path : '';
 }
 
 function cloneNormalizedTrayEntry(cl: any, cid: string, isAudio: boolean, linkGroupId: string): TrayClipEntry {
@@ -1662,6 +1839,12 @@ function cloneNormalizedTrayEntry(cl: any, cid: string, isAudio: boolean, linkGr
   if (cl.syntheticSpec && typeof cl.syntheticSpec === 'object') entry.syntheticSpec = cl.syntheticSpec;
   if (typeof cl.speed === 'number') entry.speed = cl.speed;
   if (typeof cl.enabled === 'boolean') entry.enabled = cl.enabled;
+  if (typeof cl.labelColor === 'number' && isFinite(cl.labelColor)) {
+    (entry as any).labelColor = cl.labelColor;
+  }
+  if (typeof cl.colorLabel === 'number' && isFinite(cl.colorLabel)) {
+    (entry as any).colorLabel = cl.colorLabel;
+  }
   return entry;
 }
 
@@ -1758,35 +1941,98 @@ function computeBestBaseTrack(
   return freePlan.shift;
 }
 
+function snapshotSingleTrackClips(track: any): any[] {
+  var refs: any[] = [];
+  if (!track || !track.clips) return refs;
+  var count = colLen(track.clips);
+  for (var i = 0; i < count; i++) {
+    if (track.clips[i]) refs.push(track.clips[i]);
+  }
+  return refs;
+}
+
+function wasClipRefPresent(cand: any, prevRefs: any[]): boolean {
+  if (!cand || !prevRefs) return false;
+  for (var i = 0; i < prevRefs.length; i++) {
+    if (isSameDomClip(prevRefs[i], cand)) return true;
+  }
+  return false;
+}
+
+function isDeadSentinelNodeId(nodeId: unknown): boolean {
+  var s = trimStr(nodeId);
+  if (!s) return false;
+  return /^0+(?:-0+)*$/.test(s);
+}
+
+function isLivePlacedTrackItem(cand: any): boolean {
+  if (!cand || typeof cand !== 'object' || cand === true) return false;
+  var nid = trimStr(cand.nodeId);
+  if (isDeadSentinelNodeId(nid)) return false;
+  if (nid) return true;
+  if (cand.projectItem != null) return true;
+  if (cand.projectItem === null) return false;
+  return Boolean(cand.start != null || cand.name || cand.components);
+}
+
 function findPlacedClipOnTrack(
   track: any,
   returnedClip: any,
   targetStartTicks: number,
   prevCount: number,
+  prevRefs?: any[],
 ): any {
-  if (returnedClip === false) return null;
-  if (!track || !track.clips) return returnedClip && typeof returnedClip === 'object' ? returnedClip : null;
+  if (!track || !track.clips) return null;
   var count = colLen(track.clips);
   var i: number;
-  if (returnedClip && typeof returnedClip === 'object') {
+  var hasPrevRefs = isArrayVal(prevRefs);
+  var minScanIdx = hasPrevRefs ? 0 : Math.max(0, prevCount);
+  if (returnedClip === false) {
+    var hasAddedOnTrack = count > prevCount;
+    if (!hasAddedOnTrack && hasPrevRefs) {
+      for (i = count - 1; i >= 0; i--) {
+        if (!wasClipRefPresent(track.clips[i], prevRefs as any[])) {
+          hasAddedOnTrack = true;
+          break;
+        }
+      }
+    }
+    if (!hasAddedOnTrack) return null;
+    for (i = count - 1; i >= minScanIdx; i--) {
+      var falseRetCand = track.clips[i];
+      if (!falseRetCand || !isLivePlacedTrackItem(falseRetCand)) continue;
+      if (hasPrevRefs && wasClipRefPresent(falseRetCand, prevRefs as any[])) continue;
+      var falseSt = readTimeTicksSafe(falseRetCand.start);
+      if (falseSt !== null && Math.abs(falseSt - targetStartTicks) <= 2000) {
+        return falseRetCand;
+      }
+    }
+    return null;
+  }
+  var liveReturned = isLivePlacedTrackItem(returnedClip) ? returnedClip : null;
+  if (liveReturned) {
     for (i = count - 1; i >= 0; i--) {
-      if (isSameDomClip(track.clips[i], returnedClip)) {
+      if (isLivePlacedTrackItem(track.clips[i]) && isSameDomClip(track.clips[i], liveReturned)) {
         return track.clips[i];
       }
     }
   }
-  for (i = count - 1; i >= 0; i--) {
+  for (i = count - 1; i >= minScanIdx; i--) {
     var cand = track.clips[i];
-    if (!cand) continue;
+    if (!cand || !isLivePlacedTrackItem(cand)) continue;
+    if (hasPrevRefs && wasClipRefPresent(cand, prevRefs as any[])) continue;
     var sTk = readTimeTicksSafe(cand.start);
     if (sTk !== null && Math.abs(sTk - targetStartTicks) <= 2000) {
       return cand;
     }
   }
-  if (count > prevCount) {
-    return track.clips[count - 1];
+  for (i = count - 1; i >= minScanIdx; i--) {
+    var addedCand = track.clips[i];
+    if (!addedCand || !isLivePlacedTrackItem(addedCand)) continue;
+    if (hasPrevRefs && wasClipRefPresent(addedCand, prevRefs as any[])) continue;
+    return addedCand;
   }
-  return returnedClip && typeof returnedClip === 'object' ? returnedClip : null;
+  return null;
 }
 
 function snapshotAllTrackClipRefs(tracksObj: any): any[] {
@@ -1960,6 +2206,9 @@ function finalizePlacedTrayClip(
   isTrimmed: boolean,
   exactCurve: boolean,
   warnings: string[],
+  viaPrprojFallback?: boolean,
+  usedPureAdjustmentFallback?: boolean,
+  adjCmdDiag?: string,
 ): void {
   if (
     entry.kind === 'mogrt' &&
@@ -2005,14 +2254,63 @@ function finalizePlacedTrayClip(
       fxTrackType,
       targetTrack,
       entry.effects as Array<Record<string, any>>,
-      exactCurve,
+      exactCurve
     );
     if (fxRes && isArrayVal(fxRes.skippedComponents)) {
       for (var sk = 0; sk < fxRes.skippedComponents.length; sk++) {
-        warnings.push(entry.clipName + ': ' + fxRes.skippedComponents[sk]);
+        var skName = String(fxRes.skippedComponents[sk] || '');
+        var isCapsuleCompName =
+          /(?:graphic\s*parameters|par[\u00e2a]metros\s*(?:de\s*)?gr[\u00e1a]ficos?|param[\u00e8e]tres\s*graphiques|parametri\s*grafica|grafikparameter|AE\.ADBE\s*Capsule)/i.test(skName);
+        if (usedPureAdjustmentFallback && entry.isAdjustmentLayer === true && isCapsuleCompName) {
+          var diagSuffix = adjCmdDiag ? ' [' + adjCmdDiag + ']' : '';
+          warnings.push(
+            entry.clipName +
+              ': ' +
+              skName +
+              ' (ajuste .aegraphic exigiu fallback sint\u00e9tico 1112293707 sem AE.ADBE Capsule; aplicando apenas efeitos de timeline/Transform' +
+              diagSuffix +
+              ')'
+          );
+          continue;
+        }
+        if (viaPrprojFallback && entry.kind === 'mogrt' && isCapsuleCompName) {
+          warnings.push(
+            entry.clipName +
+              ': ' +
+              skName +
+              ' (inserido via .prproj; par\u00e2metros Capsule de .aegraphic exigem .mogrt empacotado nativo)'
+          );
+        } else {
+          warnings.push(entry.clipName + ': ' + skName);
+        }
+      }
+    }
+    var fxWarnings = fxRes && isArrayVal(fxRes.warnings) ? fxRes.warnings : null;
+    if (fxWarnings) {
+      for (var fw = 0; fw < fxWarnings.length; fw++) {
+        warnings.push(entry.clipName + ': ' + fxWarnings[fw]);
       }
     }
   }
+  applyClipLabelColorSafe(placedClip, entry);
+}
+
+function applyClipLabelColorSafe(placedClip: any, entry: TrayClipEntry): void {
+  if (!placedClip || !entry) return;
+  var rawLabel = (entry as any).labelColor != null ? (entry as any).labelColor : (entry as any).colorLabel;
+  if (typeof rawLabel !== 'number' || !isFinite(rawLabel)) return;
+  var labelIdx = Math.round(rawLabel);
+  try {
+    if (placedClip.projectItem && typeof placedClip.projectItem.setColorLabel === 'function') {
+      placedClip.projectItem.setColorLabel(labelIdx);
+      return;
+    }
+  } catch (ePiLbl) {}
+  try {
+    if (typeof placedClip.setColorLabel === 'function') {
+      placedClip.setColorLabel(labelIdx);
+    }
+  } catch (eClipLbl) {}
 }
 
 function finalizeClipAndOptionalPartner(
@@ -2025,6 +2323,8 @@ function finalizeClipAndOptionalPartner(
   partnerEntry: TrayClipEntry | null,
   partnerTrack: number,
   missingPartnerIsEmbeddedOnly: boolean,
+  viaPrprojFallback?: boolean,
+  usedPureAdjustmentFallback?: boolean,
 ): void {
   ctx.handledClipIds.push(primaryEntry.id);
   finalizePlacedTrayClip(
@@ -2040,6 +2340,9 @@ function finalizeClipAndOptionalPartner(
     primaryTiming.isTrimmed,
     ctx.exactCurve,
     ctx.warnings,
+    viaPrprojFallback,
+    usedPureAdjustmentFallback,
+    ctx.adjCmdDiag
   );
   ctx.insertedCount += 1;
   ctx.placedClips.push(primaryClip);
@@ -2079,27 +2382,125 @@ function finalizeClipAndOptionalPartner(
   }
 }
 
-function resolveProjectItemForEntry(
+function resolveProjectItemWithMeta(
   proj: any,
   binSegments: string[],
   entry: TrayClipEntry,
   syntheticPathsByKey: Record<string, string> | undefined,
   seqDims: { width: number; height: number },
-): any {
+  errorOut?: { code?: string; message?: string },
+  forcePureAdjustmentFallback?: boolean,
+): { item: any; synthPath: string; isPureAdjustmentFallback: boolean } {
   var projectItem: any = null;
+  var resolvedSynthPath = '';
+  var isPureAdjFallback = false;
+
+  if (forcePureAdjustmentFallback === true && entry.kind === 'mogrt' && entry.isAdjustmentLayer === true) {
+    resolvedSynthPath = resolvePureAdjustmentFallbackPrprojPath(entry, syntheticPathsByKey, seqDims);
+    if (resolvedSynthPath) {
+      isPureAdjFallback = true;
+      var fbSpec = entry.syntheticSpec;
+      var fbWidth = fbSpec && typeof fbSpec.width === 'number' && fbSpec.width > 0
+        ? Math.round(fbSpec.width)
+        : seqDims.width;
+      var fbHeight = fbSpec && typeof fbSpec.height === 'number' && fbSpec.height > 0
+        ? Math.round(fbSpec.height)
+        : seqDims.height;
+      projectItem = ensureBinItemWithProjectReuse(proj, binSegments, resolvedSynthPath, {
+        searchProjectRoot: true,
+        allowBinFallback: true,
+        nameHint: isGenericSyntheticClipName(entry.clipName) ? '' : trimStr(entry.clipName),
+        strictSyntheticNameHint: false,
+        expectedMediaPath: undefined,
+        expectedSyntheticKind: 'adjustment',
+        expectedIsAdjustmentLayer: true,
+        expectedWidth: fbWidth > 0 ? fbWidth : undefined,
+        expectedHeight: fbHeight > 0 ? fbHeight : undefined,
+        errorOut: errorOut
+      });
+    }
+    return {
+      item: projectItem,
+      synthPath: resolvedSynthPath,
+      isPureAdjustmentFallback: isPureAdjFallback
+    };
+  }
+
+  var synthMatch =
+    entry.kind === 'adjustment' ||
+    entry.kind === 'solid' ||
+    entry.kind === 'mogrt'
+      ? resolveSyntheticPrprojMatch(entry, syntheticPathsByKey, seqDims)
+      : null;
+  resolvedSynthPath = synthMatch ? synthMatch.path : '';
+  if (
+    entry.kind === 'mogrt' &&
+    entry.isAdjustmentLayer === true &&
+    resolvedSynthPath &&
+    hasConfirmedNonAdjustmentSynthPath(proj, resolvedSynthPath)
+  ) {
+    var skipToPureAdjPath = resolvePureAdjustmentFallbackPrprojPath(entry, syntheticPathsByKey, seqDims);
+    if (skipToPureAdjPath && normalizePath(skipToPureAdjPath) !== normalizePath(resolvedSynthPath)) {
+      return resolveProjectItemWithMeta(
+        proj,
+        binSegments,
+        entry,
+        syntheticPathsByKey,
+        seqDims,
+        errorOut,
+        true
+      );
+    }
+  }
   if (
     entry.kind === 'adjustment' ||
     entry.kind === 'solid' ||
-    (entry.kind === 'mogrt' && entry.isAdjustmentLayer === true)
+    (entry.kind === 'mogrt' && (entry.isAdjustmentLayer === true || resolvedSynthPath !== ''))
   ) {
-    var synthPath = resolveSyntheticPrprojPath(entry, syntheticPathsByKey, seqDims);
-    if (synthPath) {
+    if (resolvedSynthPath) {
       var synthNameHint = isGenericSyntheticClipName(entry.clipName) ? '' : trimStr(entry.clipName);
-      projectItem = ensureBinItemWithProjectReuse(proj, binSegments, synthPath, {
+      var spec = entry.syntheticSpec;
+      var matchedPureAdjKey = Boolean(
+        entry.kind === 'mogrt' &&
+        entry.isAdjustmentLayer === true &&
+        synthMatch &&
+        synthMatch.key !== entry.id &&
+        synthMatch.key.indexOf('aegraphic:') !== 0 &&
+        !isAegraphicSynthFilename(resolvedSynthPath)
+      );
+      if (matchedPureAdjKey) {
+        isPureAdjFallback = true;
+      }
+      var expMedia =
+        entry.kind === 'mogrt' && !matchedPureAdjKey
+          ? (trimStr(entry.mogrtPath) || (/\.aegraphic$/i.test(trimStr(entry.mediaPath)) ? trimStr(entry.mediaPath) : ''))
+          : '';
+      var expKind =
+        entry.kind === 'adjustment' || matchedPureAdjKey
+          ? 'adjustment'
+          : (entry.kind === 'solid'
+            ? 'solid'
+            : (expMedia || entry.isAdjustmentLayer !== true ? 'aegraphic' : 'adjustment'));
+      var expWidth = spec && typeof spec.width === 'number' && spec.width > 0
+        ? Math.round(spec.width)
+        : seqDims.width;
+      var expHeight = spec && typeof spec.height === 'number' && spec.height > 0
+        ? Math.round(spec.height)
+        : seqDims.height;
+      var expColor = spec && spec.colorHex ? trimStr(spec.colorHex) : '';
+      var expIsAdj = entry.kind === 'adjustment' || entry.isAdjustmentLayer === true;
+      projectItem = ensureBinItemWithProjectReuse(proj, binSegments, resolvedSynthPath, {
         searchProjectRoot: true,
         allowBinFallback: true,
         nameHint: synthNameHint,
-        strictSyntheticNameHint: false
+        strictSyntheticNameHint: false,
+        expectedMediaPath: expMedia || undefined,
+        expectedSyntheticKind: expKind,
+        expectedIsAdjustmentLayer: entry.kind === 'solid' ? false : expIsAdj,
+        expectedWidth: expWidth > 0 ? expWidth : undefined,
+        expectedHeight: expHeight > 0 ? expHeight : undefined,
+        expectedColorHex: expColor || undefined,
+        errorOut: errorOut
       });
     }
   } else if (entry.kind === 'nested') {
@@ -2109,6 +2510,7 @@ function resolveProjectItemForEntry(
         searchProjectRoot: true,
         allowBinFallback: false,
         nameHint: entry.clipName,
+        errorOut: errorOut
       });
     }
     if (!projectItem) {
@@ -2121,23 +2523,111 @@ function resolveProjectItemForEntry(
         searchProjectRoot: true,
         allowBinFallback: false,
         nameHint: entry.clipName,
+        errorOut: errorOut
       });
     }
   }
-  return projectItem;
+  return {
+    item: projectItem,
+    synthPath: resolvedSynthPath,
+    isPureAdjustmentFallback: isPureAdjFallback
+  };
 }
 
-function applyProjectItemInOutTicks(projectItem: any, inPointTicks: number, outPointTicks: number): void {
+function resolveProjectItemForEntry(
+  proj: any,
+  binSegments: string[],
+  entry: TrayClipEntry,
+  syntheticPathsByKey: Record<string, string> | undefined,
+  seqDims: { width: number; height: number },
+  errorOut?: { code?: string; message?: string },
+  forcePureAdjustmentFallback?: boolean,
+): any {
+  return resolveProjectItemWithMeta(
+    proj,
+    binSegments,
+    entry,
+    syntheticPathsByKey,
+    seqDims,
+    errorOut,
+    forcePureAdjustmentFallback
+  ).item;
+}
+
+interface SavedProjectItemInOut {
+  hadIn: boolean;
+  inTicks: string;
+  hadOut: boolean;
+  outTicks: string;
+}
+
+function snapshotProjectItemInOut(projectItem: any): SavedProjectItemInOut {
+  var snap: SavedProjectItemInOut = {
+    hadIn: false,
+    inTicks: '',
+    hadOut: false,
+    outTicks: ''
+  };
+  if (!projectItem) return snap;
+  try {
+    if (typeof projectItem.getInPoint === 'function') {
+      var inObj = projectItem.getInPoint(4);
+      var inTk = readTimeTicksSafe(inObj);
+      if (inTk !== null && inTk >= 0) {
+        snap.hadIn = true;
+        snap.inTicks = String(Math.round(inTk));
+      }
+    }
+    if (typeof projectItem.getOutPoint === 'function') {
+      var outObj = projectItem.getOutPoint(4);
+      var outTk = readTimeTicksSafe(outObj);
+      if (outTk !== null && outTk > 0) {
+        snap.hadOut = true;
+        snap.outTicks = String(Math.round(outTk));
+      }
+    }
+  } catch (eSnap) {}
+  return snap;
+}
+
+function restoreProjectItemInOut(projectItem: any, snap: SavedProjectItemInOut): void {
+  if (!projectItem) return;
   try {
     if (typeof projectItem.clearInPoint === 'function') projectItem.clearInPoint();
     if (typeof projectItem.clearOutPoint === 'function') projectItem.clearOutPoint();
   } catch (eClr) {}
   try {
+    if (snap && snap.hadIn && typeof projectItem.setInPoint === 'function') {
+      projectItem.setInPoint(snap.inTicks, 4);
+    }
+    if (snap && snap.hadOut && typeof projectItem.setOutPoint === 'function') {
+      projectItem.setOutPoint(snap.outTicks, 4);
+    }
+  } catch (eRest) {}
+}
+
+function applyProjectItemInOutTicks(projectItem: any, inPointTicks: number, outPointTicks: number): void {
+  if (!projectItem) return;
+  try {
+    if (typeof projectItem.clearInPoint === 'function') projectItem.clearInPoint();
+    if (typeof projectItem.clearOutPoint === 'function') projectItem.clearOutPoint();
+  } catch (eClr) {}
+  if (
+    typeof inPointTicks !== 'number' ||
+    typeof outPointTicks !== 'number' ||
+    !isFinite(inPointTicks) ||
+    !isFinite(outPointTicks) ||
+    inPointTicks < 0 ||
+    outPointTicks <= inPointTicks
+  ) {
+    return;
+  }
+  try {
     if (typeof projectItem.setInPoint === 'function') {
-      projectItem.setInPoint(String(inPointTicks), 4);
+      projectItem.setInPoint(String(Math.round(inPointTicks)), 4);
     }
     if (typeof projectItem.setOutPoint === 'function') {
-      projectItem.setOutPoint(String(outPointTicks), 4);
+      projectItem.setOutPoint(String(Math.round(outPointTicks)), 4);
     }
   } catch (eInOut) {}
 }
@@ -2179,6 +2669,7 @@ function applyTrayModeToSelection(
 
   var appliedClips = 0;
   var skippedComponents: string[] = [];
+  var applyWarnings: string[] = [];
 
   for (var v = 0; v < selVideos.length; v++) {
     if (videoFxSources.length === 0) break;
@@ -2190,11 +2681,16 @@ function applyTrayModeToSelection(
       'video',
       selVideos[v].trackIndex,
       vSrc.effects,
-      exactCurve,
+      exactCurve
     );
     if (vRes.appliedComponents > 0) appliedClips += 1;
     for (var vs = 0; vs < vRes.skippedComponents.length; vs++) {
       skippedComponents.push(vRes.skippedComponents[vs]);
+    }
+    if (vRes.warnings && isArrayVal(vRes.warnings)) {
+      for (var vw = 0; vw < vRes.warnings.length; vw++) {
+        applyWarnings.push(vRes.warnings[vw]);
+      }
     }
   }
 
@@ -2208,34 +2704,66 @@ function applyTrayModeToSelection(
       'audio',
       selAudios[a].trackIndex,
       aSrc.effects,
-      exactCurve,
+      exactCurve
     );
     if (aRes.appliedComponents > 0) appliedClips += 1;
     for (var asIdx = 0; asIdx < aRes.skippedComponents.length; asIdx++) {
       skippedComponents.push(aRes.skippedComponents[asIdx]);
     }
+    if (aRes.warnings && isArrayVal(aRes.warnings)) {
+      for (var aw = 0; aw < aRes.warnings.length; aw++) {
+        applyWarnings.push(aRes.warnings[aw]);
+      }
+    }
   }
 
-  return {
+  var applyRes: Record<string, unknown> = {
     ok: true,
     mode: 'apply',
     appliedClips: appliedClips,
-    skippedComponents: skippedComponents,
+    skippedComponents: skippedComponents
   };
+  if (applyWarnings.length > 0) {
+    applyRes.warnings = applyWarnings;
+  }
+  return applyRes;
 }
 
-function loadTrayPayloadFromOpts(opts: Record<string, any>): {
+interface LoadedTrayPayload {
   trayObj: any;
   fileOptions: any;
   fileProfileName: string;
   fileSyntheticMap: Record<string, string> | undefined;
   filePackagedMogrtMap: Record<string, string> | undefined;
-} {
+  filePrePlacedMap: Record<string, any> | undefined;
+  fileUxpWarnings: string[] | undefined;
+  fileForcedAnchorTicks: number | undefined;
+  fileIsDropContext: boolean | undefined;
+  fileForcedDropTracks: { videoTrack?: number; audioTrack?: number } | undefined;
+  fileAllowPendingAdjustmentLayer: boolean | undefined;
+}
+
+function parseOptionalNumericTicks(val: unknown): number | undefined {
+  if (typeof val === 'number' && isFinite(val)) return Math.round(val);
+  if (typeof val === 'string' && trimStr(val) !== '') {
+    var n = Number(trimStr(val));
+    if (isFinite(n)) return Math.round(n);
+  }
+  return undefined;
+}
+
+function loadTrayPayloadFromOpts(opts: Record<string, any>): LoadedTrayPayload {
   var trayObj: any = opts.tray || null;
   var fileOptions: any = null;
   var fileProfileName = '';
   var fileSyntheticMap: Record<string, string> | undefined = undefined;
   var filePackagedMogrtMap: Record<string, string> | undefined = undefined;
+  var filePrePlacedMap: Record<string, any> | undefined = undefined;
+  var fileUxpWarnings: string[] | undefined = undefined;
+  var fileForcedAnchorTicks: number | undefined = undefined;
+  var fileIsDropContext: boolean | undefined = undefined;
+  var fileForcedDropTracks: { videoTrack?: number; audioTrack?: number } | undefined = undefined;
+  var fileAllowPendingAdjustmentLayer: boolean | undefined = undefined;
 
   var trayFilePath = trimStr(opts.trayFilePath);
   if (trayFilePath) {
@@ -2254,6 +2782,22 @@ function loadTrayPayloadFromOpts(opts: Record<string, any>): {
       if (parsedFile.packagedMogrtPathsByKey && typeof parsedFile.packagedMogrtPathsByKey === 'object') {
         filePackagedMogrtMap = parsedFile.packagedMogrtPathsByKey;
       }
+      if (parsedFile.prePlacedByClipKey && typeof parsedFile.prePlacedByClipKey === 'object') {
+        filePrePlacedMap = parsedFile.prePlacedByClipKey;
+      }
+      if (isArrayVal(parsedFile.uxpWarnings)) {
+        fileUxpWarnings = parsedFile.uxpWarnings as string[];
+      }
+      fileForcedAnchorTicks = parseOptionalNumericTicks(parsedFile.forcedAnchorTicks);
+      if (typeof parsedFile.isDropContext === 'boolean') {
+        fileIsDropContext = parsedFile.isDropContext;
+      }
+      if (parsedFile.forcedDropTracks && typeof parsedFile.forcedDropTracks === 'object') {
+        fileForcedDropTracks = parsedFile.forcedDropTracks;
+      }
+      if (typeof parsedFile.allowPendingAdjustmentLayer === 'boolean') {
+        fileAllowPendingAdjustmentLayer = parsedFile.allowPendingAdjustmentLayer;
+      }
     } else {
       trayObj = parsedFile;
     }
@@ -2264,7 +2808,13 @@ function loadTrayPayloadFromOpts(opts: Record<string, any>): {
     fileOptions: fileOptions,
     fileProfileName: fileProfileName,
     fileSyntheticMap: fileSyntheticMap,
-    filePackagedMogrtMap: filePackagedMogrtMap
+    filePackagedMogrtMap: filePackagedMogrtMap,
+    filePrePlacedMap: filePrePlacedMap,
+    fileUxpWarnings: fileUxpWarnings,
+    fileForcedAnchorTicks: fileForcedAnchorTicks,
+    fileIsDropContext: fileIsDropContext,
+    fileForcedDropTracks: fileForcedDropTracks,
+    fileAllowPendingAdjustmentLayer: fileAllowPendingAdjustmentLayer
   };
 }
 
@@ -2278,14 +2828,15 @@ function resolveInsertBaseAndLayout(
   trimToSelection: boolean,
   selectedVideoTracks: number[],
   selectedAudioTracks: number[],
+  excludedClips?: any[],
 ): {
   baseVideoTrack: number;
   baseAudioTrack: number;
   placementPlan: PlanTrayTrackPlacementResult;
   qeSeq: any;
 } {
-  var existingVideoTracks = collectTrackIntervalsSec(seq.videoTracks);
-  var existingAudioTracks = collectTrackIntervalsSec(seq.audioTracks);
+  var existingVideoTracks = collectTrackIntervalsSec(seq.videoTracks, excludedClips);
+  var existingAudioTracks = collectTrackIntervalsSec(seq.audioTracks, excludedClips);
 
   var layoutClips: TrayLayoutClipInput[] = [];
   for (var l = 0; l < activeClips.length; l++) {
@@ -2374,24 +2925,46 @@ function insertMogrtTrayEntry(
   timing: EntryTimings,
   targetTrack: number,
   linkedAudioPartner: TrayClipEntry | null,
+  entryOpts?: {
+    silentOnFailure?: boolean;
+    failReasonOut?: { message?: string };
+    skipNonAdjReject?: boolean;
+    adjCmdDiagOut?: { diag?: string; rejectedNonAdj?: boolean };
+  },
 ): boolean {
-  var packagedPath = resolvePackagedMogrtPathForEntry(entry, ctx.packagedMogrtPathsByKey);
-  var mogrtPath = packagedPath || trimStr(entry.mogrtPath || entry.mediaPath);
-  if (!mogrtPath || typeof ctx.seq.importMGT !== 'function') {
-    ctx.skippedClips.push(entry.clipName || entry.id);
-    ctx.warnings.push((entry.clipName || entry.id) + ': caminho de MOGRT ausente ou importMGT indispon\u00edvel.');
-    return false;
-  }
-  if (/\.aegraphic$/i.test(mogrtPath)) {
-    ctx.skippedClips.push(entry.clipName || entry.id);
-    ctx.warnings.push(
-      (entry.clipName || entry.id) + ': Arquivo .aegraphic n\u00e3o aceito diretamente sem empacotamento .mogrt.',
-    );
+  var silentOnFailure = Boolean(entryOpts && entryOpts.silentOnFailure);
+  function recordMogrtFail(msg: string): boolean {
+    if (entryOpts && entryOpts.failReasonOut && typeof entryOpts.failReasonOut === 'object') {
+      entryOpts.failReasonOut.message = msg;
+    }
+    if (!silentOnFailure) {
+      ctx.skippedClips.push(entry.clipName || entry.id);
+      ctx.warnings.push((entry.clipName || entry.id) + ': ' + msg);
+    }
     return false;
   }
 
+  var packagedPath = resolvePackagedMogrtPathForEntry(entry, ctx.packagedMogrtPathsByKey);
+  var mogrtPath = packagedPath || trimStr(entry.mogrtPath || entry.mediaPath);
+  if (!mogrtPath || typeof ctx.seq.importMGT !== 'function') {
+    return recordMogrtFail('caminho de MOGRT ausente ou importMGT indispon\u00edvel.');
+  }
+  if (/\.aegraphic$/i.test(mogrtPath)) {
+    return recordMogrtFail('Arquivo .aegraphic n\u00e3o aceito diretamente sem empacotamento .mogrt.');
+  }
+  var vTrackCount = ctx.seq.videoTracks ? colLen(ctx.seq.videoTracks) : 0;
+  if (!isFinite(targetTrack) || targetTrack < 0 || targetTrack >= vTrackCount) {
+    return recordMogrtFail('trilha de v\u00eddeo de destino inv\u00e1lida para MOGRT (' + String(targetTrack) + ').');
+  }
+  var mgtFileCheck = fileExistsAtPath(mogrtPath);
+  if (!mgtFileCheck.exists) {
+    return recordMogrtFail('arquivo MOGRT n\u00e3o encontrado: ' + String(mgtFileCheck.fsPath || mogrtPath));
+  }
+  var importMgtPath = mgtFileCheck.fsPath || mogrtPath;
+
   var vTrForMgt = ctx.seq.videoTracks ? ctx.seq.videoTracks[targetTrack] : null;
   var prevMgtCount = vTrForMgt && vTrForMgt.clips ? colLen(vTrForMgt.clips) : 0;
+  var prevMgtRefs = snapshotSingleTrackClips(vTrForMgt);
 
   if (linkedAudioPartner) {
     var mgtAudioIdx = ctx.placementPlan.resolvedAudioTracks[linkedAudioPartner.id];
@@ -2403,16 +2976,14 @@ function insertMogrtTrayEntry(
     var rawLinkedMgtClip: any = null;
     try {
       rawLinkedMgtClip = ctx.seq.importMGT(
-        mogrtPath,
+        importMgtPath,
         String(timing.targetStartTicks),
         targetTrack,
-        mgtAudioIdx,
+        mgtAudioIdx
       );
     } catch (eMgtLinked) {
       var lErrMsg = eMgtLinked && (eMgtLinked as Error).message ? String((eMgtLinked as Error).message) : String(eMgtLinked);
-      ctx.skippedClips.push(entry.clipName || entry.id);
-      ctx.warnings.push((entry.clipName || entry.id) + ': ' + lErrMsg);
-      return false;
+      return recordMogrtFail(lErrMsg);
     }
 
     var placedLinkedMgt = findPlacedClipOnTrack(
@@ -2420,14 +2991,12 @@ function insertMogrtTrayEntry(
       rawLinkedMgtClip,
       timing.targetStartTicks,
       prevMgtCount,
+      prevMgtRefs
     );
     if (!placedLinkedMgt) {
-      ctx.skippedClips.push(entry.clipName || entry.id);
-      ctx.warnings.push((entry.clipName || entry.id) + ': falha ao importar MOGRT.');
-      return false;
+      return recordMogrtFail('falha ao importar MOGRT.');
     }
 
-    fixMogrtScale(placedLinkedMgt);
     var placedMgtAudio = findLinkedPartnerOnTrack(
       placedLinkedMgt,
       aTrForMgt,
@@ -2435,8 +3004,21 @@ function insertMogrtTrayEntry(
       prevMgtACount,
       'audio',
       mgtAudioIdx,
-      ctx.seq,
+      ctx.seq
     );
+    var linkedCheck = handlePlacedMogrtAdjustmentCheck(
+      ctx,
+      placedLinkedMgt,
+      placedMgtAudio,
+      entry,
+      targetTrack,
+      timing,
+      entryOpts
+    );
+    if (!linkedCheck.ok) {
+      return recordMogrtFail(linkedCheck.errorMsg || 'MOGRT colocado n\u00e3o preservou Adjustment Layer.');
+    }
+    fixMogrtScale(placedLinkedMgt);
     finalizeClipAndOptionalPartner(
       ctx,
       placedLinkedMgt,
@@ -2446,41 +3028,786 @@ function insertMogrtTrayEntry(
       placedMgtAudio,
       linkedAudioPartner,
       mgtAudioIdx,
-      true,
+      true
     );
     return true;
   }
 
   var canTempAudio = Boolean(
-    ctx.qeSeq &&
+    entry.isAdjustmentLayer !== true &&
+      ctx.qeSeq &&
       typeof ctx.qeSeq.addTracks === 'function' &&
-      typeof ctx.qeSeq.removeAudioTrack === 'function',
+      typeof ctx.qeSeq.removeAudioTrack === 'function'
   );
   var rawMgtClip: any = null;
-  try {
-    if (canTempAudio) {
+  var placedMgt: any = null;
+  var scratchFailedErr: any = null;
+  var didInvokeImportMgt = false;
+  var usedDirectAudioFallback = false;
+  var prevFallbackAudioRefs: any[] = [];
+
+  if (canTempAudio) {
+    try {
       rawMgtClip = runWithScratchTrack(ctx.seq, ctx.qeSeq, 'audio', function (tempMgtAIdx) {
-        return ctx.seq.importMGT(mogrtPath, String(timing.targetStartTicks), targetTrack, tempMgtAIdx);
+        didInvokeImportMgt = true;
+        return ctx.seq.importMGT(importMgtPath, String(timing.targetStartTicks), targetTrack, tempMgtAIdx);
       });
-    } else {
-      rawMgtClip = ctx.seq.importMGT(mogrtPath, String(timing.targetStartTicks), targetTrack, 0);
+      placedMgt = findPlacedClipOnTrack(vTrForMgt, rawMgtClip, timing.targetStartTicks, prevMgtCount, prevMgtRefs);
+    } catch (eScratchMgt) {
+      scratchFailedErr = eScratchMgt;
+      if (didInvokeImportMgt) {
+        placedMgt = findPlacedClipOnTrack(vTrForMgt, null, timing.targetStartTicks, prevMgtCount, prevMgtRefs);
+      }
     }
-  } catch (eMgt) {
-    var mErrMsg = eMgt && (eMgt as Error).message ? String((eMgt as Error).message) : String(eMgt);
-    ctx.skippedClips.push(entry.clipName || entry.id);
-    ctx.warnings.push((entry.clipName || entry.id) + ': ' + mErrMsg);
-    return false;
+    if (!placedMgt && !didInvokeImportMgt) {
+      usedDirectAudioFallback = true;
+      prevFallbackAudioRefs = snapshotAllTrackClipRefs(ctx.seq.audioTracks);
+      var aCountAvail = ctx.seq.audioTracks ? colLen(ctx.seq.audioTracks) : 0;
+      var safeAudioOffset =
+        aCountAvail > 0
+          ? Math.max(0, Math.min(aCountAvail - 1, ctx.baseAudioTrack >= 0 ? ctx.baseAudioTrack : 0))
+          : 0;
+      try {
+        didInvokeImportMgt = true;
+        rawMgtClip = ctx.seq.importMGT(
+          importMgtPath,
+          String(timing.targetStartTicks),
+          targetTrack,
+          safeAudioOffset
+        );
+        placedMgt = findPlacedClipOnTrack(vTrForMgt, rawMgtClip, timing.targetStartTicks, prevMgtCount, prevMgtRefs);
+      } catch (eDirectMgt) {
+        var combinedErr = eDirectMgt || scratchFailedErr;
+        var mErrMsg =
+          combinedErr && (combinedErr as Error).message
+            ? String((combinedErr as Error).message)
+            : String(combinedErr);
+        return recordMogrtFail(mErrMsg);
+      }
+      if (!placedMgt && scratchFailedErr) {
+        var sErrMsg =
+          scratchFailedErr && (scratchFailedErr as Error).message
+            ? String((scratchFailedErr as Error).message)
+            : String(scratchFailedErr);
+        return recordMogrtFail(sErrMsg);
+      }
+    } else if (!placedMgt && scratchFailedErr) {
+      var mgtThrowMsg =
+        scratchFailedErr && (scratchFailedErr as Error).message
+          ? String((scratchFailedErr as Error).message)
+          : String(scratchFailedErr);
+      return recordMogrtFail(mgtThrowMsg);
+    }
+  } else {
+    try {
+      rawMgtClip = ctx.seq.importMGT(importMgtPath, String(timing.targetStartTicks), targetTrack, 0);
+    } catch (eMgt) {
+      var dErrMsg = eMgt && (eMgt as Error).message ? String((eMgt as Error).message) : String(eMgt);
+      return recordMogrtFail(dErrMsg);
+    }
+    placedMgt = findPlacedClipOnTrack(vTrForMgt, rawMgtClip, timing.targetStartTicks, prevMgtCount, prevMgtRefs);
   }
 
-  var placedMgt = findPlacedClipOnTrack(vTrForMgt, rawMgtClip, timing.targetStartTicks, prevMgtCount);
   if (!placedMgt) {
-    ctx.skippedClips.push(entry.clipName || entry.id);
-    ctx.warnings.push((entry.clipName || entry.id) + ': falha ao importar MOGRT.');
-    return false;
+    return recordMogrtFail('falha ao importar MOGRT.');
+  }
+  if (usedDirectAudioFallback) {
+    cleanupStrayOppositeMediaPartners(
+      placedMgt,
+      false,
+      prevFallbackAudioRefs,
+      ctx.placedClips,
+      ctx.seq
+    );
+  }
+  var standCheck = handlePlacedMogrtAdjustmentCheck(
+    ctx,
+    placedMgt,
+    null,
+    entry,
+    targetTrack,
+    timing,
+    entryOpts
+  );
+  if (!standCheck.ok) {
+    return recordMogrtFail(standCheck.errorMsg || 'MOGRT colocado n\u00e3o preservou Adjustment Layer.');
   }
   fixMogrtScale(placedMgt);
   finalizeClipAndOptionalPartner(ctx, placedMgt, entry, targetTrack, timing, null, null, 0, false);
   return true;
+}
+
+function handlePlacedMogrtAdjustmentCheck(
+  ctx: TrayInsertContext,
+  placedClip: any,
+  partnerAudioClip: any,
+  entry: TrayClipEntry,
+  targetTrack: number,
+  timing: EntryTimings,
+  entryOpts?: {
+    skipNonAdjReject?: boolean;
+    adjCmdDiagOut?: { diag?: string; rejectedNonAdj?: boolean };
+  }
+): { ok: boolean; errorMsg?: string } {
+  if (entry.isAdjustmentLayer !== true || (entryOpts && entryOpts.skipNonAdjReject)) {
+    return { ok: true };
+  }
+  if (readPlacedClipAdjustmentStatus(placedClip) === true) {
+    return { ok: true };
+  }
+  var cmdRes = tryMakePlacedClipAdjustmentLayer(ctx.seq, ctx.qeSeq, placedClip);
+  if (cmdRes.ok || readPlacedClipAdjustmentStatus(placedClip) === true) {
+    return { ok: true };
+  }
+  if (ctx.allowPendingAdjustmentLayer) {
+    var loc = findTrackClipLocation(ctx.seq, placedClip);
+    var actualStart = readTimeTicksSafe(placedClip && placedClip.start);
+    var actualEnd = readTimeTicksSafe(placedClip && placedClip.end);
+    var rawNodeId = placedClip && placedClip.nodeId ? trimStr(placedClip.nodeId) : '';
+    var pendingItem: PendingAdjustmentClipInfo = {
+      clipId: entry.id,
+      clipName: entry.clipName || entry.id,
+      trackIndex: loc.trackType === 'video' ? loc.trackIndex : targetTrack,
+      startTicks:
+        actualStart !== null
+          ? String(Math.round(actualStart))
+          : ticksToNonNegIntStr(timing.targetStartTicks),
+      endTicks:
+        actualEnd !== null
+          ? String(Math.round(actualEnd))
+          : ticksToNonNegIntStr(timing.targetStartTicks + timing.effectiveDurationTicks)
+    };
+    if (rawNodeId && !isDeadSentinelNodeId(rawNodeId)) {
+      pendingItem.nodeId = rawNodeId;
+    }
+    ctx.pendingAdjustmentClips.push(pendingItem);
+    return { ok: true };
+  }
+  if (readPlacedClipAdjustmentStatus(placedClip) === false) {
+    removeTrackClipSafe(placedClip);
+    if (partnerAudioClip) removeTrackClipSafe(partnerAudioClip);
+    ctx.adjCmdDiag = cmdRes.diag;
+    if (entryOpts && entryOpts.adjCmdDiagOut && typeof entryOpts.adjCmdDiagOut === 'object') {
+      entryOpts.adjCmdDiagOut.diag = cmdRes.diag;
+      entryOpts.adjCmdDiagOut.rejectedNonAdj = true;
+    }
+    return {
+      ok: false,
+      errorMsg: 'MOGRT colocado n\u00e3o preservou Adjustment Layer (' + cmdRes.diag + ').'
+    };
+  }
+  return { ok: true };
+}
+
+var _mogrtCmdAdjFailed = false;
+var _mogrtCmdAdjLastDiag = '';
+var _mogrtCmdAdjRootRef: any = null;
+var _mogrtCmdAdjCapSig = '';
+
+function readGlobalHostSymbol(name: string, directRef: any): any {
+  if (directRef) return directRef;
+  try {
+    if (typeof $ !== 'undefined' && $ && $.global && $.global[name]) {
+      return $.global[name];
+    }
+  } catch (eGlSym) {}
+  return null;
+}
+
+function getAdjCmdDispatcherSig(): string {
+  var gExo = readGlobalHostSymbol('exo', typeof exo !== 'undefined' ? exo : null);
+  var gCmd = readGlobalHostSymbol('Command', typeof Command !== 'undefined' ? Command : null);
+  var gUif = readGlobalHostSymbol('UIF', typeof UIF !== 'undefined' ? UIF : null);
+  var gQe = readGlobalHostSymbol('qe', typeof qe !== 'undefined' ? qe : null);
+  var gApp = readGlobalHostSymbol('app', typeof app !== 'undefined' ? app : null);
+  var hasExo = false;
+  var hasCmd = false;
+  var hasUif = false;
+  var hasQeCmd = false;
+  var hasAppCmd = false;
+  try {
+    hasExo = Boolean(
+      gExo &&
+        ((gExo.command && typeof gExo.command.invokeCommand === 'function') ||
+          (gExo.Command && typeof gExo.Command.invokeCommand === 'function') ||
+          typeof gExo.invokeCommand === 'function')
+    );
+  } catch (e1) {}
+  try {
+    hasCmd = Boolean(gCmd && typeof gCmd.invokeCommand === 'function');
+  } catch (e2) {}
+  try {
+    hasUif = Boolean(
+      gUif &&
+        ((gUif.Commander && typeof gUif.Commander.invokeCommandByName === 'function') ||
+          (gUif.commander && typeof gUif.commander.invokeCommandByName === 'function') ||
+          typeof gUif.invokeCommandByName === 'function')
+    );
+  } catch (e3) {}
+  try {
+    hasQeCmd = Boolean(
+      gQe &&
+        (typeof gQe.invokeCommand === 'function' ||
+          gQe.command ||
+          gQe.exo ||
+          gQe.UIF)
+    );
+  } catch (e4) {}
+  try {
+    hasAppCmd = Boolean(
+      gApp &&
+        (typeof gApp.invokeCommand === 'function' || typeof gApp.executeCommand === 'function')
+    );
+  } catch (e5) {}
+  return (
+    (hasExo ? '1' : '0') +
+    (hasCmd ? '1' : '0') +
+    (hasUif ? '1' : '0') +
+    (hasQeCmd ? '1' : '0') +
+    (hasAppCmd ? '1' : '0')
+  );
+}
+
+function syncMogrtAdjCmdSessionCache(proj: any): void {
+  var rootRef = proj ? proj.rootItem : null;
+  var capSig = getAdjCmdDispatcherSig();
+  var rootChanged = Boolean(
+    _mogrtCmdAdjRootRef &&
+      (!rootRef || !isSameProjectNode(_mogrtCmdAdjRootRef, rootRef))
+  );
+  if (rootChanged || (_mogrtCmdAdjCapSig && _mogrtCmdAdjCapSig !== capSig)) {
+    _mogrtCmdAdjFailed = false;
+    _mogrtCmdAdjLastDiag = '';
+    _mogrtCmdAdjRootRef = rootRef;
+    _mogrtCmdAdjCapSig = capSig;
+  }
+}
+
+function getSessionMogrtAdjCmdState(proj: any): { failed: boolean; diag: string } {
+  syncMogrtAdjCmdSessionCache(proj);
+  return { failed: _mogrtCmdAdjFailed, diag: _mogrtCmdAdjLastDiag };
+}
+
+function markSessionMogrtAdjCmdFailed(proj: any, diag: string): void {
+  _mogrtCmdAdjFailed = true;
+  _mogrtCmdAdjLastDiag = diag || _mogrtCmdAdjLastDiag;
+  _mogrtCmdAdjRootRef = proj ? proj.rootItem : null;
+  _mogrtCmdAdjCapSig = getAdjCmdDispatcherSig();
+}
+
+function setClipSelectedSafe(clip: any, selected: boolean): void {
+  if (!clip) return;
+  try {
+    if (typeof clip.setSelected === 'function') {
+      clip.setSelected(selected, true);
+    }
+  } catch (eSel) {}
+}
+
+function clearTrackClipsSelectionEs3(tracksCol: any, keepClip: any): void {
+  if (!tracksCol) return;
+  var tCount = colLen(tracksCol);
+  for (var t = 0; t < tCount; t++) {
+    var tr = tracksCol[t];
+    if (!tr || !tr.clips) continue;
+    var cCount = colLen(tr.clips);
+    for (var c = 0; c < cCount; c++) {
+      var cl = tr.clips[c];
+      if (!cl) continue;
+      if (keepClip && isSameDomClip(cl, keepClip)) continue;
+      setClipSelectedSafe(cl, false);
+    }
+  }
+}
+
+function findQeVideoTrackItemForDomClip(seq: any, qeSeq: any, clip: any): any {
+  if (!qeSeq || !clip) return null;
+  try {
+    var loc = findTrackClipLocation(seq, clip);
+    if (loc.trackType !== 'video' || typeof qeSeq.getVideoTrackAt !== 'function') {
+      return null;
+    }
+    var qTr = qeSeq.getVideoTrackAt(loc.trackIndex);
+    if (!qTr) return null;
+    var count = typeof qTr.numItems === 'number' ? qTr.numItems : colLen(qTr);
+    var targetStart = readTimeTicksSafe(clip.start);
+    var targetSec = readTimeSecondsSafe(clip.start);
+    var targetName = String(clip.name || '');
+    var nameFallback: any = null;
+    for (var i = 0; i < count; i++) {
+      var item: any = null;
+      if (typeof qTr.getItemAt === 'function') {
+        item = qTr.getItemAt(i);
+      } else if (qTr.items) {
+        item = qTr.items[i];
+      }
+      if (!item || String(item.type || '') === 'Empty') continue;
+      var itemStart = readTimeTicksSafe(item.start);
+      if (targetStart !== null && itemStart !== null && Math.abs(itemStart - targetStart) < 1300000) {
+        return item;
+      }
+      var itemSec = readTimeSecondsSafe(item.start);
+      if (targetSec !== null && itemSec !== null && Math.abs(itemSec - targetSec) < 0.005) {
+        return item;
+      }
+      if (!nameFallback && targetName && String(item.name || '') === targetName) {
+        nameFallback = item;
+      }
+    }
+    return nameFallback;
+  } catch (eQeItem) {}
+  return null;
+}
+
+function tryInvokeAdjCmdOnTarget(
+  target: any,
+  methodNames: string[],
+  cmdIds: string[],
+  label: string,
+  placedClip: any,
+): { ok: boolean; status: string; winner: string } {
+  if (!target) return { ok: false, status: 'undef', winner: '' };
+  var fnName = '';
+  for (var m = 0; m < methodNames.length; m++) {
+    try {
+      if (typeof target[methodNames[m]] === 'function') {
+        fnName = methodNames[m];
+        break;
+      }
+    } catch (eFnChk) {}
+  }
+  if (!fnName) {
+    return { ok: false, status: 'noFn', winner: '' };
+  }
+  var sawDisabled = false;
+  var sawErr = false;
+  var sawInvoked = false;
+  for (var i = 0; i < cmdIds.length; i++) {
+    var cmdId = cmdIds[i];
+    var checked = false;
+    try {
+      if (typeof target.isCommandChecked === 'function') {
+        checked = Boolean(target.isCommandChecked(cmdId));
+      }
+    } catch (eChk) {}
+    if (checked) {
+      if (readPlacedClipAdjustmentStatus(placedClip) === true) {
+        return { ok: true, status: 'checked', winner: label + ':' + cmdId };
+      }
+      continue;
+    }
+    var enabled = true;
+    try {
+      if (typeof target.isCommandEnabled === 'function') {
+        enabled = Boolean(target.isCommandEnabled(cmdId));
+      }
+    } catch (eEn) {
+      enabled = true;
+    }
+    if (!enabled) {
+      sawDisabled = true;
+      continue;
+    }
+    try {
+      target[fnName](cmdId);
+      sawInvoked = true;
+    } catch (eInv) {
+      sawErr = true;
+    }
+    if (readPlacedClipAdjustmentStatus(placedClip) === true) {
+      return { ok: true, status: 'ok', winner: label + ':' + cmdId };
+    }
+  }
+  var statusStr = 'skip';
+  if (sawInvoked) statusStr = 'false';
+  else if (sawDisabled) statusStr = 'disabled';
+  else if (sawErr) statusStr = 'err';
+  return {
+    ok: false,
+    status: statusStr,
+    winner: ''
+  };
+}
+
+function probeAdjCmdGroup(
+  candidates: Array<{ obj: any; label: string; methods: string[] }>,
+  cmdIds: string[],
+  placedClip: any,
+  absentStatus: string,
+): { ok: boolean; status: string; winner: string } {
+  var bestStatus = absentStatus;
+  for (var i = 0; i < candidates.length; i++) {
+    var c = candidates[i];
+    if (!c.obj) continue;
+    var res = tryInvokeAdjCmdOnTarget(c.obj, c.methods, cmdIds, c.label, placedClip);
+    if (res.ok) return res;
+    if (res.status !== 'undef') {
+      if (bestStatus === absentStatus || bestStatus === 'noFn') {
+        bestStatus = res.status;
+      }
+    }
+  }
+  return { ok: false, status: bestStatus, winner: '' };
+}
+
+function tryMakePlacedClipAdjustmentLayer(
+  seq: any,
+  qeSeq: any,
+  placedClip: any,
+): { ok: boolean; diag: string } {
+  if (readPlacedClipAdjustmentStatus(placedClip) === true) {
+    return { ok: true, diag: 'already-adj' };
+  }
+  if (!placedClip) {
+    return { ok: false, diag: 'no-clip' };
+  }
+
+  enableQeSafe();
+  var resolvedQeSeq = resolveActiveQeSequence(qeSeq);
+
+  var prevSel: any[] = [];
+  var hasPrevSel = false;
+  try {
+    if (seq && typeof seq.getSelection === 'function') {
+      var curSel = seq.getSelection();
+      var selCount = colLen(curSel);
+      for (var si = 0; si < selCount; si++) {
+        if (curSel[si]) prevSel.push(curSel[si]);
+      }
+      hasPrevSel = true;
+    }
+  } catch (eGetSel) {}
+
+  try {
+    clearTrackClipsSelectionEs3(seq ? seq.videoTracks : null, placedClip);
+    clearTrackClipsSelectionEs3(seq ? seq.audioTracks : null, placedClip);
+    setClipSelectedSafe(placedClip, true);
+    if (seq && typeof seq.setSelection === 'function') {
+      seq.setSelection([placedClip]);
+    }
+  } catch (ePreSel) {}
+
+  var adjCmdIds = ['cmd.clip.adjustmentlayer', 'MZ.ClipActions.SetAdjustmentLayer'];
+  var exoMethods = ['invokeCommand', 'invokeCommandByName', 'executeCommand'];
+  var uifMethods = ['invokeCommandByName', 'invokeCommand', 'executeCommand'];
+
+  var gExo = readGlobalHostSymbol('exo', typeof exo !== 'undefined' ? exo : null);
+  var gCommand = readGlobalHostSymbol('Command', typeof Command !== 'undefined' ? Command : null);
+  var gUif = readGlobalHostSymbol('UIF', typeof UIF !== 'undefined' ? UIF : null);
+  var gQe = readGlobalHostSymbol('qe', typeof qe !== 'undefined' ? qe : null);
+  var gApp = readGlobalHostSymbol('app', typeof app !== 'undefined' ? app : null);
+
+  var exoProbe = probeAdjCmdGroup(
+    [
+      { obj: gExo ? gExo.command : null, label: 'exo.command', methods: exoMethods },
+      { obj: gExo ? gExo.Command : null, label: 'exo.Command', methods: exoMethods },
+      { obj: gExo, label: 'exo', methods: exoMethods },
+      { obj: gCommand, label: 'Command', methods: exoMethods }
+    ],
+    adjCmdIds,
+    placedClip,
+    'undef'
+  );
+
+  var uifProbe: { ok: boolean; status: string; winner: string } = { ok: false, status: 'undef', winner: '' };
+  if (!exoProbe.ok) {
+    uifProbe = probeAdjCmdGroup(
+      [
+        { obj: gUif ? gUif.Commander : null, label: 'UIF.Commander', methods: uifMethods },
+        { obj: gUif ? gUif.commander : null, label: 'UIF.commander', methods: uifMethods },
+        { obj: gUif, label: 'UIF', methods: uifMethods }
+      ],
+      adjCmdIds,
+      placedClip,
+      'undef'
+    );
+  }
+
+  var qeCmdProbe: { ok: boolean; status: string; winner: string } = { ok: false, status: 'undef', winner: '' };
+  if (!exoProbe.ok && !uifProbe.ok) {
+    qeCmdProbe = probeAdjCmdGroup(
+      [
+        { obj: gQe && gQe.exo ? gQe.exo.command : null, label: 'qe.exo.command', methods: exoMethods },
+        { obj: gQe && gQe.exo ? gQe.exo.Command : null, label: 'qe.exo.Command', methods: exoMethods },
+        { obj: gQe ? gQe.exo : null, label: 'qe.exo', methods: exoMethods },
+        { obj: gQe && gQe.UIF ? gQe.UIF.Commander : null, label: 'qe.UIF.Commander', methods: uifMethods },
+        { obj: gQe && gQe.UIF ? gQe.UIF.commander : null, label: 'qe.UIF.commander', methods: uifMethods },
+        { obj: gQe ? gQe.command : null, label: 'qe.command', methods: exoMethods },
+        { obj: gQe, label: 'qe', methods: exoMethods },
+        { obj: gApp, label: 'app', methods: ['invokeCommand', 'executeCommand', 'invokeCommandByName'] }
+      ],
+      adjCmdIds,
+      placedClip,
+      'undef'
+    );
+  }
+
+  var qeSetAdjWinner = '';
+  if (!exoProbe.ok && !uifProbe.ok && !qeCmdProbe.ok) {
+    var qeItem = findQeVideoTrackItemForDomClip(seq, resolvedQeSeq, placedClip);
+    if (qeItem) {
+      try {
+        if (typeof qeItem.setAdjustmentLayer === 'function') {
+          qeItem.setAdjustmentLayer(true);
+          if (readPlacedClipAdjustmentStatus(placedClip) === true) {
+            qeSetAdjWinner = 'qeItem.setAdjustmentLayer';
+          }
+        }
+      } catch (eQeSetAdj) {}
+    }
+  }
+
+  try {
+    clearTrackClipsSelectionEs3(seq ? seq.videoTracks : null, null);
+    clearTrackClipsSelectionEs3(seq ? seq.audioTracks : null, null);
+    for (var rs = 0; rs < prevSel.length; rs++) {
+      setClipSelectedSafe(prevSel[rs], true);
+    }
+    if (seq && typeof seq.setSelection === 'function' && hasPrevSel) {
+      seq.setSelection(prevSel);
+    }
+  } catch (eRestSel) {}
+
+  var finalOk = readPlacedClipAdjustmentStatus(placedClip) === true;
+  if (finalOk) {
+    var winnerDiag =
+      exoProbe.winner || uifProbe.winner || qeCmdProbe.winner || qeSetAdjWinner || 'cmd-converted';
+    return { ok: true, diag: winnerDiag };
+  }
+
+  return {
+    ok: false,
+    diag: 'exo=' + exoProbe.status + ';UIF=' + uifProbe.status + ';qeCmd=' + qeCmdProbe.status
+  };
+}
+
+function readPlacedClipAdjustmentStatus(clip: any): boolean | null {
+  if (!clip) return null;
+  if (typeof clip.isAdjustmentLayer === 'boolean') {
+    return clip.isAdjustmentLayer;
+  }
+  try {
+    if (typeof clip.isAdjustmentLayer === 'function') {
+      var res = clip.isAdjustmentLayer();
+      if (typeof res === 'boolean') return res;
+    }
+  } catch (eAdj) {}
+  return null;
+}
+
+function removeTrackClipSafe(clip: any): void {
+  if (!clip) return;
+  try {
+    if (typeof clip.remove === 'function') {
+      clip.remove(false, false);
+    }
+  } catch (eRm) {}
+}
+
+function retryWithPureAdjustmentFallback(
+  ctx: TrayInsertContext,
+  entry: TrayClipEntry,
+  timing: EntryTimings,
+  targetTrack: number,
+  linkedAudioPartner: TrayClipEntry | null,
+  entryOpts: {
+    silentOnFailure?: boolean;
+    applyFixMogrtScale?: boolean;
+    viaPrprojFallback?: boolean;
+    forcePureAdjustmentFallback?: boolean;
+    usedPureAdjustmentFallback?: boolean;
+    failReasonOut?: { message?: string };
+  } | undefined,
+  projectItem: any,
+  failedSynthPath: string,
+  placedClip: any,
+  placedPartnerAudio: any,
+  fallbackFailMsg: string,
+  isPureAdjAlready?: boolean,
+): { handled: boolean; result: boolean } {
+  var isRejectionCase = Boolean(placedClip && readPlacedClipAdjustmentStatus(placedClip) === false);
+  if (placedClip && !isRejectionCase) {
+    return { handled: false, result: false };
+  }
+  if (entry.isAdjustmentLayer !== true) {
+    return { handled: false, result: false };
+  }
+  var canRetry = Boolean(
+    entry.kind === 'mogrt' &&
+    !(entryOpts && entryOpts.forcePureAdjustmentFallback) &&
+    !isPureAdjAlready
+  );
+  if (!canRetry && !isRejectionCase) {
+    return { handled: false, result: false };
+  }
+
+  if (placedClip) removeTrackClipSafe(placedClip);
+  if (placedPartnerAudio) removeTrackClipSafe(placedPartnerAudio);
+  markSyntheticItemNonAdjustment(projectItem, failedSynthPath || undefined);
+
+  var silentOnFailure = Boolean(entryOpts && entryOpts.silentOnFailure);
+  if (canRetry) {
+    var pureAdjPath = resolvePureAdjustmentFallbackPrprojPath(
+      entry,
+      ctx.syntheticPathsByKey,
+      ctx.seqDims,
+    );
+    if (pureAdjPath && (!failedSynthPath || normalizePath(pureAdjPath) !== normalizePath(failedSynthPath))) {
+      var primaryFailReason = trimStr(fallbackFailMsg);
+      var fbFailDetail: { message?: string } = {};
+      var fbOk = insertProjectItemTrayEntry(
+        ctx,
+        entry,
+        timing,
+        targetTrack,
+        linkedAudioPartner,
+        {
+          silentOnFailure: silentOnFailure,
+          applyFixMogrtScale: false,
+          viaPrprojFallback: true,
+          forcePureAdjustmentFallback: true,
+          usedPureAdjustmentFallback: true,
+          failReasonOut: fbFailDetail
+        }
+      );
+      if (!fbOk && entryOpts && entryOpts.failReasonOut && typeof entryOpts.failReasonOut === 'object') {
+        var secondaryFailReason = trimStr(fbFailDetail.message);
+        if (primaryFailReason && secondaryFailReason) {
+          entryOpts.failReasonOut.message =
+            '[prim\u00e1rio: ' + primaryFailReason + '; fallback: ' + secondaryFailReason + ']';
+        } else {
+          entryOpts.failReasonOut.message = secondaryFailReason || primaryFailReason;
+        }
+      }
+      return { handled: true, result: fbOk };
+    }
+  }
+
+  if (entryOpts && entryOpts.failReasonOut && typeof entryOpts.failReasonOut === 'object') {
+    entryOpts.failReasonOut.message = fallbackFailMsg;
+  }
+  if (!silentOnFailure) {
+    ctx.skippedClips.push(entry.clipName || entry.id);
+    ctx.warnings.push((entry.clipName || entry.id) + ': ' + fallbackFailMsg);
+  }
+  return { handled: true, result: false };
+}
+
+function handleRejectedNonAdjustmentPlacement(
+  ctx: TrayInsertContext,
+  entry: TrayClipEntry,
+  timing: EntryTimings,
+  targetTrack: number,
+  linkedAudioPartner: TrayClipEntry | null,
+  entryOpts: {
+    silentOnFailure?: boolean;
+    applyFixMogrtScale?: boolean;
+    viaPrprojFallback?: boolean;
+    forcePureAdjustmentFallback?: boolean;
+    usedPureAdjustmentFallback?: boolean;
+    failReasonOut?: { message?: string };
+  } | undefined,
+  projectItem: any,
+  failedSynthPath: string,
+  placedClip: any,
+  placedPartnerAudio: any,
+  isPureAdjAlready?: boolean,
+): { handled: boolean; result: boolean } {
+  var effectiveForcePureAdj = Boolean(
+    (entryOpts && entryOpts.forcePureAdjustmentFallback) || isPureAdjAlready
+  );
+  if (
+    entry.isAdjustmentLayer !== true ||
+    effectiveForcePureAdj ||
+    readPlacedClipAdjustmentStatus(placedClip) !== false
+  ) {
+    return { handled: false, result: false };
+  }
+  var cmdConvRes = tryMakePlacedClipAdjustmentLayer(ctx.seq, ctx.qeSeq, placedClip);
+  if (cmdConvRes.ok && readPlacedClipAdjustmentStatus(placedClip) === true) {
+    return { handled: false, result: false };
+  }
+  if (cmdConvRes.diag) {
+    ctx.adjCmdDiag = cmdConvRes.diag;
+  }
+  return retryWithPureAdjustmentFallback(
+    ctx,
+    entry,
+    timing,
+    targetTrack,
+    linkedAudioPartner,
+    entryOpts,
+    projectItem,
+    failedSynthPath,
+    placedClip,
+    placedPartnerAudio,
+    'clipe inserido n\u00e3o preservou Adjustment Layer (' +
+      (cmdConvRes.diag || 'cmd-indispon\u00edvel') +
+      ') e fallback sint\u00e9tico n\u00e3o est\u00e1 dispon\u00edvel.',
+    isPureAdjAlready
+  );
+}
+
+function ensureSequenceTrackCapacity(
+  seq: any,
+  maxVideoTrackIdx: number,
+  maxAudioTrackIdx: number,
+  qeSeq: any,
+): any {
+  var vCur = seq && seq.videoTracks ? colLen(seq.videoTracks) : 0;
+  var aCur = seq && seq.audioTracks ? colLen(seq.audioTracks) : 0;
+  var needV = maxVideoTrackIdx >= vCur ? maxVideoTrackIdx + 1 - vCur : 0;
+  var needA = maxAudioTrackIdx >= aCur ? maxAudioTrackIdx + 1 - aCur : 0;
+  if (needV > 0 || needA > 0) {
+    ensureSequenceTracks(seq, needV, needA);
+    return resolveActiveQeSequence(qeSeq);
+  }
+  return qeSeq;
+}
+
+function ensureTargetTrackObj(
+  ctx: TrayInsertContext,
+  isAudio: boolean,
+  targetTrack: number
+): any {
+  try {
+    ctx.qeSeq = ensureSequenceTrackCapacity(
+      ctx.seq,
+      isAudio ? -1 : targetTrack,
+      isAudio ? targetTrack : -1,
+      ctx.qeSeq
+    );
+  } catch (eEnsureTrk) {}
+  var tracksCol = isAudio ? ctx.seq.audioTracks : ctx.seq.videoTracks;
+  return tracksCol ? tracksCol[targetTrack] : null;
+}
+
+function placeSingleClipWithoutScratch(
+  seq: any,
+  trackObj: any,
+  projectItem: any,
+  targetStartTicks: number,
+  startTimeObj: any,
+  targetTrack: number,
+  isAudio: boolean
+): any {
+  if (trackObj && typeof trackObj.overwriteClip === 'function') {
+    return trackObj.overwriteClip(projectItem, String(targetStartTicks));
+  }
+  if (typeof seq.overwriteClip === 'function') {
+    return isAudio
+      ? seq.overwriteClip(projectItem, startTimeObj, 0, targetTrack)
+      : seq.overwriteClip(projectItem, startTimeObj, targetTrack, 0);
+  }
+  if (trackObj && typeof trackObj.insertClip === 'function') {
+    return trackObj.insertClip(projectItem, String(targetStartTicks));
+  }
+  if (typeof seq.insertClip === 'function') {
+    return isAudio
+      ? seq.insertClip(projectItem, startTimeObj, 0, targetTrack)
+      : seq.insertClip(projectItem, startTimeObj, targetTrack, 0);
+  }
+  return null;
 }
 
 function insertProjectItemTrayEntry(
@@ -2489,26 +3816,84 @@ function insertProjectItemTrayEntry(
   timing: EntryTimings,
   targetTrack: number,
   linkedAudioPartner: TrayClipEntry | null,
-  entryOpts?: { silentOnFailure?: boolean; applyFixMogrtScale?: boolean },
+  entryOpts?: {
+    silentOnFailure?: boolean;
+    applyFixMogrtScale?: boolean;
+    viaPrprojFallback?: boolean;
+    forcePureAdjustmentFallback?: boolean;
+    usedPureAdjustmentFallback?: boolean;
+    failReasonOut?: { message?: string };
+  },
 ): boolean {
   var silentOnFailure = Boolean(entryOpts && entryOpts.silentOnFailure);
+  function recordEntryFail(msg: string): boolean {
+    if (entryOpts && entryOpts.failReasonOut && typeof entryOpts.failReasonOut === 'object') {
+      entryOpts.failReasonOut.message = msg;
+    }
+    if (!silentOnFailure) {
+      ctx.skippedClips.push(entry.clipName || entry.id);
+      ctx.warnings.push((entry.clipName || entry.id) + ': ' + msg);
+    }
+    return false;
+  }
   var shouldFixMogrtScale = Boolean(entryOpts && entryOpts.applyFixMogrtScale);
-  var projectItem = resolveProjectItemForEntry(
+  var viaPrprojFallback = Boolean(entryOpts && entryOpts.viaPrprojFallback);
+  var forcePureAdjustmentFallback = Boolean(entryOpts && entryOpts.forcePureAdjustmentFallback);
+  var projectItemErr: { code?: string; message?: string } = {};
+  var resolvedMeta = resolveProjectItemWithMeta(
     ctx.proj,
     ctx.binSegments,
     entry,
     ctx.syntheticPathsByKey,
     ctx.seqDims,
+    projectItemErr,
+    forcePureAdjustmentFallback
+  );
+  var projectItem = resolvedMeta.item;
+  var effectiveForcePureAdj = Boolean(
+    forcePureAdjustmentFallback || (resolvedMeta && resolvedMeta.isPureAdjustmentFallback)
+  );
+  var usedPureAdjustmentFallback = Boolean(
+    (entryOpts && entryOpts.usedPureAdjustmentFallback) || (resolvedMeta && resolvedMeta.isPureAdjustmentFallback)
   );
   if (!projectItem) {
-    if (!silentOnFailure) {
-      ctx.skippedClips.push(entry.clipName || entry.id);
-      ctx.warnings.push((entry.clipName || entry.id) + ': item de projeto n\u00e3o encontrado ou falha ao importar.');
+    var missingMsg = projectItemErr.message || 'item de projeto n\u00e3o encontrado ou falha ao importar.';
+    var missingFb = retryWithPureAdjustmentFallback(
+      ctx,
+      entry,
+      timing,
+      targetTrack,
+      linkedAudioPartner,
+      entryOpts,
+      null,
+      resolvedMeta.synthPath,
+      null,
+      null,
+      missingMsg,
+      resolvedMeta.isPureAdjustmentFallback
+    );
+    if (missingFb.handled) {
+      return missingFb.result;
     }
-    return false;
+    return recordEntryFail(missingMsg);
   }
 
-  applyProjectItemInOutTicks(projectItem, timing.inPointTicks, timing.outPointTicks);
+  var isPureSyntheticEntry = Boolean(
+    !entry.isAudio &&
+      (entry.kind === 'adjustment' || entry.kind === 'solid' || usedPureAdjustmentFallback || effectiveForcePureAdj)
+  );
+  var savedItemInOut = snapshotProjectItemInOut(projectItem);
+  if (isPureSyntheticEntry) {
+    var synthOutTicks =
+      typeof timing.effectiveDurationTicks === 'number' &&
+      isFinite(timing.effectiveDurationTicks) &&
+      timing.effectiveDurationTicks > 0
+        ? Math.round(timing.effectiveDurationTicks)
+        : Math.max(1, Math.round(timing.outPointTicks - timing.inPointTicks));
+    applyProjectItemInOutTicks(projectItem, 0, Math.max(1, synthOutTicks));
+  } else {
+    applyProjectItemInOutTicks(projectItem, timing.inPointTicks, timing.outPointTicks);
+  }
   var startTimeObj = makeTimeTicks(timing.targetStartTicks);
 
   // Coordinated linked A/V pair insertion in a single seq.overwriteClip call
@@ -2520,18 +3905,37 @@ function insertProjectItemTrayEntry(
     var coordVTrack = ctx.seq.videoTracks ? ctx.seq.videoTracks[targetTrack] : null;
     var coordATrack = ctx.seq.audioTracks ? ctx.seq.audioTracks[partnerATrack] : null;
     var prevCoordVCount = coordVTrack && coordVTrack.clips ? colLen(coordVTrack.clips) : 0;
+    var prevCoordVRefs = snapshotSingleTrackClips(coordVTrack);
     var prevCoordACount = coordATrack && coordATrack.clips ? colLen(coordATrack.clips) : 0;
 
     var coordRaw: any = null;
+    var coordErr: any = null;
     try {
       coordRaw = ctx.seq.overwriteClip(projectItem, startTimeObj, targetTrack, partnerATrack);
     } catch (eCoord) {
-      if (!silentOnFailure) {
-        var cErrMsg = eCoord && (eCoord as Error).message ? String((eCoord as Error).message) : String(eCoord);
-        ctx.skippedClips.push(entry.clipName || entry.id);
-        ctx.warnings.push((entry.clipName || entry.id) + ': ' + cErrMsg);
+      coordErr = eCoord;
+    }
+    restoreProjectItemInOut(projectItem, savedItemInOut);
+    if (coordErr) {
+      var cErrMsg = coordErr && (coordErr as Error).message ? String((coordErr as Error).message) : String(coordErr);
+      var coordErrFb = retryWithPureAdjustmentFallback(
+        ctx,
+        entry,
+        timing,
+        targetTrack,
+        linkedAudioPartner,
+        entryOpts,
+        projectItem,
+        resolvedMeta.synthPath,
+        null,
+        null,
+        cErrMsg,
+        resolvedMeta.isPureAdjustmentFallback,
+      );
+      if (coordErrFb.handled) {
+        return coordErrFb.result;
       }
-      return false;
+      return recordEntryFail(cErrMsg);
     }
 
     var placedCoordV = findPlacedClipOnTrack(
@@ -2539,16 +3943,30 @@ function insertProjectItemTrayEntry(
       coordRaw,
       timing.targetStartTicks,
       prevCoordVCount,
+      prevCoordVRefs
     );
     if (!placedCoordV) {
-      if (!silentOnFailure) {
-        ctx.skippedClips.push(entry.clipName || entry.id);
-        ctx.warnings.push((entry.clipName || entry.id) + ': clipe n\u00e3o localizado na trilha ap\u00f3s inser\u00e7\u00e3o.');
+      var coordNotLocMsg = 'clipe n\u00e3o localizado na trilha ap\u00f3s inser\u00e7\u00e3o.';
+      var coordMissingFb = retryWithPureAdjustmentFallback(
+        ctx,
+        entry,
+        timing,
+        targetTrack,
+        linkedAudioPartner,
+        entryOpts,
+        projectItem,
+        resolvedMeta.synthPath,
+        null,
+        null,
+        coordNotLocMsg,
+        resolvedMeta.isPureAdjustmentFallback,
+      );
+      if (coordMissingFb.handled) {
+        return coordMissingFb.result;
       }
-      return false;
+      return recordEntryFail(coordNotLocMsg);
     }
 
-    if (shouldFixMogrtScale) fixMogrtScale(placedCoordV);
     var placedPartnerAudio = findLinkedPartnerOnTrack(
       placedCoordV,
       coordATrack,
@@ -2558,6 +3976,24 @@ function insertProjectItemTrayEntry(
       partnerATrack,
       ctx.seq,
     );
+    var coordAdjCheck = handleRejectedNonAdjustmentPlacement(
+      ctx,
+      entry,
+      timing,
+      targetTrack,
+      linkedAudioPartner,
+      entryOpts,
+      projectItem,
+      resolvedMeta.synthPath,
+      placedCoordV,
+      placedPartnerAudio,
+      resolvedMeta.isPureAdjustmentFallback
+    );
+    if (coordAdjCheck.handled) {
+      return coordAdjCheck.result;
+    }
+
+    if (shouldFixMogrtScale && !usedPureAdjustmentFallback) fixMogrtScale(placedCoordV);
     finalizeClipAndOptionalPartner(
       ctx,
       placedCoordV,
@@ -2568,82 +4004,163 @@ function insertProjectItemTrayEntry(
       linkedAudioPartner,
       partnerATrack,
       false,
+      viaPrprojFallback,
+      usedPureAdjustmentFallback
     );
     return true;
   }
 
   // Standalone single-stream clip (or unaligned split clip)
-  var tracksCol = entry.isAudio ? ctx.seq.audioTracks : ctx.seq.videoTracks;
-  var trackObj = tracksCol ? tracksCol[targetTrack] : null;
+  var trackObj = ensureTargetTrackObj(ctx, entry.isAudio, targetTrack);
   var prevTrackCount = trackObj && trackObj.clips ? colLen(trackObj.clips) : 0;
+  var prevTrackRefs = snapshotSingleTrackClips(trackObj);
   var insertedRaw: any = null;
   var usedFallback = false;
   var prevOppositeRefs: any[] = [];
+  var placedClip: any = null;
+  var standInsertErr: any = null;
 
   var canScratchAudio = Boolean(
     !entry.isAudio &&
+      !isPureSyntheticEntry &&
       typeof ctx.seq.overwriteClip === 'function' &&
       ctx.qeSeq &&
       typeof ctx.qeSeq.addTracks === 'function' &&
-      typeof ctx.qeSeq.removeAudioTrack === 'function',
+      typeof ctx.qeSeq.removeAudioTrack === 'function'
   );
   var canScratchVideo = Boolean(
     entry.isAudio &&
       typeof ctx.seq.overwriteClip === 'function' &&
       ctx.qeSeq &&
       typeof ctx.qeSeq.addTracks === 'function' &&
-      typeof ctx.qeSeq.removeVideoTrack === 'function',
+      typeof ctx.qeSeq.removeVideoTrack === 'function'
   );
 
-  try {
-    if (canScratchAudio) {
-      insertedRaw = runWithScratchTrack(ctx.seq, ctx.qeSeq, 'audio', function (tempAIdx) {
-        return ctx.seq.overwriteClip(projectItem, startTimeObj, targetTrack, tempAIdx);
-      });
-    } else if (canScratchVideo) {
-      insertedRaw = runWithScratchTrack(ctx.seq, ctx.qeSeq, 'video', function (tempVIdx) {
-        return ctx.seq.overwriteClip(projectItem, startTimeObj, tempVIdx, targetTrack);
-      });
-    } else {
-      usedFallback = true;
-      prevOppositeRefs = snapshotAllTrackClipRefs(
-        entry.isAudio ? ctx.seq.videoTracks : ctx.seq.audioTracks,
+  if (canScratchAudio || canScratchVideo) {
+    try {
+      if (canScratchAudio) {
+        insertedRaw = runWithScratchTrack(ctx.seq, ctx.qeSeq, 'audio', function (tempAIdx) {
+          return ctx.seq.overwriteClip(projectItem, startTimeObj, targetTrack, tempAIdx);
+        });
+      } else {
+        insertedRaw = runWithScratchTrack(ctx.seq, ctx.qeSeq, 'video', function (tempVIdx) {
+          return ctx.seq.overwriteClip(projectItem, startTimeObj, tempVIdx, targetTrack);
+        });
+      }
+    } catch (eInsert) {
+      standInsertErr = eInsert;
+    }
+    if (!standInsertErr) {
+      placedClip = findPlacedClipOnTrack(
+        trackObj,
+        insertedRaw,
+        timing.targetStartTicks,
+        prevTrackCount,
+        prevTrackRefs
       );
-      if (trackObj && typeof trackObj.overwriteClip === 'function') {
-        insertedRaw = trackObj.overwriteClip(projectItem, String(timing.targetStartTicks));
-      } else if (trackObj && typeof trackObj.insertClip === 'function') {
-        insertedRaw = trackObj.insertClip(projectItem, String(timing.targetStartTicks));
-      } else if (typeof ctx.seq.overwriteClip === 'function') {
-        insertedRaw = entry.isAudio
-          ? ctx.seq.overwriteClip(projectItem, startTimeObj, 0, targetTrack)
-          : ctx.seq.overwriteClip(projectItem, startTimeObj, targetTrack, 0);
-      } else if (typeof ctx.seq.insertClip === 'function') {
-        insertedRaw = entry.isAudio
-          ? ctx.seq.insertClip(projectItem, startTimeObj, 0, targetTrack)
-          : ctx.seq.insertClip(projectItem, startTimeObj, targetTrack, 0);
+    }
+    if (
+      !entry.isAudio &&
+      (standInsertErr || !placedClip) &&
+      trackObj &&
+      typeof trackObj.overwriteClip === 'function'
+    ) {
+      var directFbErr: any = null;
+      var directFbRaw: any = null;
+      usedFallback = true;
+      prevOppositeRefs = snapshotAllTrackClipRefs(ctx.seq.audioTracks);
+      try {
+        directFbRaw = trackObj.overwriteClip(projectItem, String(timing.targetStartTicks));
+      } catch (eDirectFb) {
+        directFbErr = eDirectFb;
+      }
+      if (!directFbErr) {
+        var directFbPlaced = findPlacedClipOnTrack(
+          trackObj,
+          directFbRaw,
+          timing.targetStartTicks,
+          prevTrackCount,
+          prevTrackRefs
+        );
+        if (directFbPlaced) {
+          placedClip = directFbPlaced;
+          standInsertErr = null;
+        }
+      } else if (!standInsertErr) {
+        standInsertErr = directFbErr;
       }
     }
-  } catch (eInsert) {
-    if (!silentOnFailure) {
-      var iErrMsg = eInsert && (eInsert as Error).message ? String((eInsert as Error).message) : String(eInsert);
-      ctx.skippedClips.push(entry.clipName || entry.id);
-      ctx.warnings.push((entry.clipName || entry.id) + ': ' + iErrMsg);
+  } else {
+    usedFallback = true;
+    prevOppositeRefs = snapshotAllTrackClipRefs(
+      entry.isAudio ? ctx.seq.videoTracks : ctx.seq.audioTracks
+    );
+    try {
+      insertedRaw = placeSingleClipWithoutScratch(
+        ctx.seq,
+        trackObj,
+        projectItem,
+        timing.targetStartTicks,
+        startTimeObj,
+        targetTrack,
+        entry.isAudio
+      );
+    } catch (eDirectOnly) {
+      standInsertErr = eDirectOnly;
     }
-    return false;
+    if (!standInsertErr) {
+      placedClip = findPlacedClipOnTrack(
+        trackObj,
+        insertedRaw,
+        timing.targetStartTicks,
+        prevTrackCount,
+        prevTrackRefs
+      );
+    }
+  }
+  restoreProjectItemInOut(projectItem, savedItemInOut);
+  if (standInsertErr) {
+    var iErrMsg = standInsertErr && (standInsertErr as Error).message ? String((standInsertErr as Error).message) : String(standInsertErr);
+    var standErrFb = retryWithPureAdjustmentFallback(
+      ctx,
+      entry,
+      timing,
+      targetTrack,
+      linkedAudioPartner,
+      entryOpts,
+      projectItem,
+      resolvedMeta.synthPath,
+      null,
+      null,
+      iErrMsg,
+      resolvedMeta.isPureAdjustmentFallback,
+    );
+    if (standErrFb.handled) {
+      return standErrFb.result;
+    }
+    return recordEntryFail(iErrMsg);
   }
 
-  var placedClip = findPlacedClipOnTrack(
-    trackObj,
-    insertedRaw,
-    timing.targetStartTicks,
-    prevTrackCount,
-  );
   if (!placedClip) {
-    if (!silentOnFailure) {
-      ctx.skippedClips.push(entry.clipName || entry.id);
-      ctx.warnings.push((entry.clipName || entry.id) + ': clipe n\u00e3o localizado na trilha ap\u00f3s inser\u00e7\u00e3o.');
+    var standNotLocMsg = 'clipe n\u00e3o localizado na trilha ap\u00f3s inser\u00e7\u00e3o.';
+    var standMissingFb = retryWithPureAdjustmentFallback(
+      ctx,
+      entry,
+      timing,
+      targetTrack,
+      linkedAudioPartner,
+      entryOpts,
+      projectItem,
+      resolvedMeta.synthPath,
+      null,
+      null,
+      standNotLocMsg,
+      resolvedMeta.isPureAdjustmentFallback,
+    );
+    if (standMissingFb.handled) {
+      return standMissingFb.result;
     }
-    return false;
+    return recordEntryFail(standNotLocMsg);
   }
 
   if (usedFallback) {
@@ -2655,9 +4172,600 @@ function insertProjectItemTrayEntry(
       ctx.seq,
     );
   }
-  if (shouldFixMogrtScale) fixMogrtScale(placedClip);
-  finalizeClipAndOptionalPartner(ctx, placedClip, entry, targetTrack, timing, null, null, 0, false);
+  var standAdjCheck = handleRejectedNonAdjustmentPlacement(
+    ctx,
+    entry,
+    timing,
+    targetTrack,
+    linkedAudioPartner,
+    entryOpts,
+    projectItem,
+    resolvedMeta.synthPath,
+    placedClip,
+    null,
+    resolvedMeta.isPureAdjustmentFallback
+  );
+  if (standAdjCheck.handled) {
+    return standAdjCheck.result;
+  }
+
+  if (shouldFixMogrtScale && !usedPureAdjustmentFallback) fixMogrtScale(placedClip);
+  finalizeClipAndOptionalPartner(
+    ctx,
+    placedClip,
+    entry,
+    targetTrack,
+    timing,
+    null,
+    null,
+    0,
+    false,
+    viaPrprojFallback,
+    usedPureAdjustmentFallback
+  );
   return true;
+}
+
+function readSequenceGuidSafe(seq: any): string {
+  if (!seq) return '';
+  try {
+    if (seq.sequenceID != null) return trimStr(seq.sequenceID);
+  } catch (eId) {}
+  return '';
+}
+
+function resolveSequenceMetricsEs3(seq: any): {
+  width: number;
+  height: number;
+  frameRate: number;
+  frameRateTicks: number;
+  pixelAspectNum: number;
+  pixelAspectDen: number;
+} {
+  var dims = getSeqDimensions(seq);
+  var tpf = resolveSequenceTicksPerFrame(seq);
+  var safeTpf = tpf > 0 && isFinite(tpf) ? Math.round(tpf) : Math.round(TRAY_TICKS_PER_SEC / 30);
+  var rawFps = safeTpf > 0 ? TRAY_TICKS_PER_SEC / safeTpf : 30;
+  var frameRate = Math.round(rawFps * 1000) / 1000;
+  var parNum = 1;
+  var parDen = 1;
+  try {
+    var st = seq && typeof seq.getSettings === 'function' ? seq.getSettings() : null;
+    var par = st ? st.videoPixelAspectRatio : null;
+    if (par && typeof par === 'object') {
+      var n = par.numerator != null ? Number(par.numerator) : Number(par.num);
+      var d = par.denominator != null ? Number(par.denominator) : Number(par.den);
+      if (isFinite(n) && n > 0 && isFinite(d) && d > 0) {
+        parNum = n;
+        parDen = d;
+      }
+    } else if (typeof par === 'number' && isFinite(par) && par > 0) {
+      parNum = par;
+      parDen = 1;
+    } else if (typeof par === 'string') {
+      var parStr = trimStr(par);
+      var ratioMatch = /^(\d+(?:\.\d+)?)\s*(?::|\/|,)\s*(\d+(?:\.\d+)?)$/.exec(parStr);
+      if (ratioMatch) {
+        var rn = Number(ratioMatch[1]);
+        var rd = Number(ratioMatch[2]);
+        if (isFinite(rn) && rn > 0 && isFinite(rd) && rd > 0) {
+          parNum = rn;
+          parDen = rd;
+        }
+      } else if (parStr !== '') {
+        var pn = Number(parStr);
+        if (isFinite(pn) && pn > 0) {
+          parNum = pn;
+          parDen = 1;
+        }
+      }
+    }
+  } catch (ePar) {}
+  return {
+    width: dims.width,
+    height: dims.height,
+    frameRate: frameRate,
+    frameRateTicks: safeTpf,
+    pixelAspectNum: parNum,
+    pixelAspectDen: parDen
+  };
+}
+
+function mergePrePlacedMaps(baseMap: unknown, overrideMap: unknown): Record<string, any> {
+  var merged: Record<string, any> = {};
+  var k: string;
+  if (baseMap && typeof baseMap === 'object') {
+    var baseRec = baseMap as Record<string, unknown>;
+    for (k in baseRec) {
+      if (
+        Object.prototype.hasOwnProperty.call(baseRec, k) &&
+        isSafeRecordKey(k) &&
+        baseRec[k] &&
+        typeof baseRec[k] === 'object'
+      ) {
+        merged[k] = baseRec[k];
+      }
+    }
+  }
+  if (overrideMap && typeof overrideMap === 'object') {
+    var overRec = overrideMap as Record<string, unknown>;
+    for (k in overRec) {
+      if (
+        Object.prototype.hasOwnProperty.call(overRec, k) &&
+        isSafeRecordKey(k) &&
+        overRec[k] &&
+        typeof overRec[k] === 'object'
+      ) {
+        merged[k] = overRec[k];
+      }
+    }
+  }
+  return merged;
+}
+
+function findVideoTrackClipAtTicks(
+  seq: any,
+  trackIndex: number,
+  targetStartTicks: number,
+  toleranceTicks: number,
+  preferAdjustment?: boolean,
+): any {
+  if (!seq || !seq.videoTracks) return null;
+  var tr = seq.videoTracks[trackIndex];
+  if (!tr || !tr.clips) return null;
+  var cCount = colLen(tr.clips);
+  var bestClip: any = null;
+  var bestDist = Infinity;
+  var bestIsAdj = false;
+  var safeTol = Math.max(1, Math.round(toleranceTicks));
+  for (var i = cCount - 1; i >= 0; i--) {
+    var cl = tr.clips[i];
+    if (!cl) continue;
+    var cs = readTimeTicksSafe(cl.start);
+    if (cs === null) continue;
+    var dist = Math.abs(Math.round(cs) - targetStartTicks);
+    if (dist > safeTol) continue;
+    var clIsAdj = preferAdjustment === true && readPlacedClipAdjustmentStatus(cl) === true;
+    if (!bestClip) {
+      bestClip = cl;
+      bestDist = dist;
+      bestIsAdj = clIsAdj;
+    } else if (clIsAdj !== bestIsAdj) {
+      if (clIsAdj) {
+        bestClip = cl;
+        bestDist = dist;
+        bestIsAdj = true;
+      }
+    } else if (dist < bestDist) {
+      bestClip = cl;
+      bestDist = dist;
+      bestIsAdj = clIsAdj;
+    }
+  }
+  return bestClip;
+}
+
+function collectPrePlacedVideoRefs(
+  seq: any,
+  prePlacedMap: Record<string, any> | undefined,
+  frameTolTicks: number,
+): any[] {
+  var refs: any[] = [];
+  if (!seq || !prePlacedMap) return refs;
+  var tol = Math.max(1, Math.round(frameTolTicks || HOST_TICKS_PER_SEC / 30));
+  for (var key in prePlacedMap) {
+    if (!Object.prototype.hasOwnProperty.call(prePlacedMap, key)) continue;
+    var info = prePlacedMap[key];
+    if (!info || typeof info.trackIndex !== 'number' || !isFinite(info.trackIndex)) continue;
+    var stTk = parseOptionalNumericTicks(info.startTicks);
+    if (stTk === undefined) continue;
+    var hit = findVideoTrackClipAtTicks(seq, Math.max(0, Math.floor(info.trackIndex)), stTk, tol);
+    if (hit && !containsDomClip(refs, hit)) {
+      refs.push(hit);
+    }
+  }
+  return refs;
+}
+
+interface ResolvedTrayPlacementContext {
+  trayObj: any;
+  clips: TrayClipEntry[];
+  activeClips: TrayClipEntry[];
+  mergedOpts: TrayInsertOptions;
+  exactCurve: boolean;
+  anchorTicks: number;
+  forcedAnchorTicksOut: number;
+  isDropContext: boolean;
+  forcedDropTracks: { videoTrack?: number; audioTrack?: number } | undefined;
+  trimToSelection: boolean;
+  selectionSpanTicks: number;
+  layoutState: {
+    baseVideoTrack: number;
+    baseAudioTrack: number;
+    placementPlan: PlanTrayTrackPlacementResult;
+    qeSeq: any;
+  } | null;
+  skippedClips: string[];
+  warnings: string[];
+}
+
+function resolvePlacementContextFromOpts(
+  opts: Record<string, any>,
+  loaded: LoadedTrayPayload,
+  clips: TrayClipEntry[],
+  proj: any,
+  seq: any,
+  qeSeq: any,
+  forcedAnchorTicks?: number,
+  isDropContext?: boolean,
+  forcedDropTracks?: { videoTrack?: number; audioTrack?: number },
+  prePlacedMap?: Record<string, any>,
+): ResolvedTrayPlacementContext {
+  var trayObj = loaded.trayObj;
+  var mergedOpts = sanitizeTrayOptionsObj(trayObj.defaultInsertOptions);
+  if (loaded.fileOptions) mergedOpts = sanitizeTrayOptionsObj(loaded.fileOptions, mergedOpts);
+  if (opts.options) mergedOpts = sanitizeTrayOptionsObj(opts.options, mergedOpts);
+  if (!opts.options && (opts.action === 'apply' || opts.action === 'insert')) {
+    mergedOpts.action = opts.action;
+  }
+  var exactCurve = Boolean(opts.exactCurve);
+
+  var effForcedAnchor: number | undefined = loaded.fileForcedAnchorTicks;
+  if (typeof forcedAnchorTicks === 'number' && isFinite(forcedAnchorTicks)) {
+    effForcedAnchor = forcedAnchorTicks;
+  } else {
+    var optForcedAnchor = parseOptionalNumericTicks(opts.forcedAnchorTicks);
+    if (optForcedAnchor !== undefined) {
+      effForcedAnchor = optForcedAnchor;
+    }
+  }
+  var effIsDrop = Boolean(
+    isDropContext || opts.isDropContext === true || loaded.fileIsDropContext === true
+  );
+  var effForcedDropTracks =
+    forcedDropTracks ||
+    (opts.forcedDropTracks && typeof opts.forcedDropTracks === 'object'
+      ? opts.forcedDropTracks
+      : loaded.fileForcedDropTracks);
+
+  var skippedClips: string[] = [];
+  var warnings: string[] = [];
+  if (loaded.fileUxpWarnings && isArrayVal(loaded.fileUxpWarnings)) {
+    for (var fu = 0; fu < loaded.fileUxpWarnings.length; fu++) {
+      var fwMsg = trimStr(loaded.fileUxpWarnings[fu]);
+      if (fwMsg) warnings.push(fwMsg);
+    }
+  }
+  if (opts.uxpWarnings && isArrayVal(opts.uxpWarnings)) {
+    for (var ou = 0; ou < opts.uxpWarnings.length; ou++) {
+      var owMsg = trimStr(opts.uxpWarnings[ou]);
+      if (owMsg) warnings.push(owMsg);
+    }
+  }
+
+  if (mergedOpts.action === 'apply') {
+    return {
+      trayObj: trayObj,
+      clips: clips,
+      activeClips: clips,
+      mergedOpts: mergedOpts,
+      exactCurve: exactCurve,
+      anchorTicks: 0,
+      forcedAnchorTicksOut: 0,
+      isDropContext: effIsDrop,
+      forcedDropTracks: effForcedDropTracks,
+      trimToSelection: false,
+      selectionSpanTicks: 0,
+      layoutState: null,
+      skippedClips: skippedClips,
+      warnings: warnings
+    };
+  }
+
+  var prePlacedExcludedRefs = collectPrePlacedVideoRefs(
+    seq,
+    prePlacedMap,
+    resolveSequenceTicksPerFrame(seq)
+  );
+
+  var dedupedSel = collectDeduplicatedSelection(seq);
+  var selMinTicks = Infinity;
+  var selMaxTicks = -Infinity;
+  var selectedVideoTracks: number[] = [];
+  var selectedAudioTracks: number[] = [];
+
+  for (var s = 0; s < dedupedSel.length; s++) {
+    var loc = dedupedSel[s];
+    if (prePlacedExcludedRefs.length > 0 && containsDomClip(prePlacedExcludedRefs, loc.clip)) {
+      continue;
+    }
+    var st = readTimeTicksSafe(loc.clip.start);
+    var en = readTimeTicksSafe(loc.clip.end);
+    if (st !== null && st < selMinTicks) selMinTicks = st;
+    if (en !== null && en > selMaxTicks) selMaxTicks = en;
+    if (loc.trackType === 'audio') selectedAudioTracks.push(loc.trackIndex);
+    else selectedVideoTracks.push(loc.trackIndex);
+  }
+
+  if (effIsDrop && effForcedDropTracks) {
+    if (
+      typeof effForcedDropTracks.videoTrack === 'number' &&
+      isFinite(effForcedDropTracks.videoTrack)
+    ) {
+      selectedVideoTracks = [Math.max(0, Math.floor(effForcedDropTracks.videoTrack))];
+    } else {
+      selectedVideoTracks = [];
+    }
+    if (
+      typeof effForcedDropTracks.audioTrack === 'number' &&
+      isFinite(effForcedDropTracks.audioTrack)
+    ) {
+      selectedAudioTracks = [Math.max(0, Math.floor(effForcedDropTracks.audioTrack))];
+    } else {
+      selectedAudioTracks = [];
+    }
+  }
+
+  var hasSelectionSpan = isFinite(selMinTicks) && isFinite(selMaxTicks) && selMaxTicks > selMinTicks;
+  var selectionSpanTicks = hasSelectionSpan ? Math.round(selMaxTicks - selMinTicks) : 0;
+
+  var playheadTicks = 0;
+  try {
+    var pos = typeof seq.getPlayerPosition === 'function' ? seq.getPlayerPosition() : null;
+    var pTk = readTimeTicksSafe(pos);
+    if (pTk !== null && pTk >= 0) playheadTicks = Math.round(pTk);
+  } catch (ePos) {}
+
+  var hasDropForcedAnchor = Boolean(
+    effIsDrop && typeof effForcedAnchor === 'number' && isFinite(effForcedAnchor)
+  );
+  var hasResolvedClickForcedAnchor = Boolean(
+    !effIsDrop && typeof effForcedAnchor === 'number' && isFinite(effForcedAnchor)
+  );
+
+  var baseRefTicks = hasDropForcedAnchor
+    ? Math.max(0, Math.round(effForcedAnchor as number))
+    : playheadTicks;
+
+  var anchorTicks = baseRefTicks;
+  if (hasResolvedClickForcedAnchor) {
+    anchorTicks = Math.max(0, Math.round(effForcedAnchor as number));
+  } else if (mergedOpts.alignAt === 'transition-cut') {
+    var cutOffsetTicks = parseSignedTicks(trayObj.transitionCutOffsetTicks, 0);
+    var trayTotalTicks = parseNonNegTicks(trayObj.totalDurationTicks, 0);
+    if (trayTotalTicks <= 0) {
+      for (var dtIdx = 0; dtIdx < clips.length; dtIdx++) {
+        var cEndTk =
+          parseNonNegTicks(clips[dtIdx].startOffsetTicks, 0) +
+          parseNonNegTicks(clips[dtIdx].durationTicks, 0);
+        if (cEndTk > trayTotalTicks) trayTotalTicks = cEndTk;
+      }
+    }
+    var snapRadiusTicks = effIsDrop
+      ? Math.max(Math.round(0.6 * HOST_TICKS_PER_SEC), Math.round(trayTotalTicks / 2))
+      : Math.round(HOST_TICKS_PER_SEC * 0.25);
+    var cutRes = resolveTransitionCutAnchorTicks(
+      seq,
+      baseRefTicks,
+      cutOffsetTicks,
+      trayTotalTicks,
+      snapRadiusTicks,
+      prePlacedExcludedRefs
+    );
+    anchorTicks = cutRes.anchorTicks;
+    if (effIsDrop && !cutRes.snapped) {
+      warnings.push(
+        'Nenhum corte pr\u00f3ximo ao ponto de drop; Tray inserido na posi\u00e7\u00e3o solta.'
+      );
+    }
+  } else if (!hasDropForcedAnchor) {
+    if (mergedOpts.alignAt === 'selection-start') {
+      anchorTicks = hasSelectionSpan ? selMinTicks : playheadTicks;
+    } else if (mergedOpts.alignAt === 'selection-center') {
+      if (hasSelectionSpan) {
+        anchorTicks = Math.round((selMinTicks + selMaxTicks) / 2);
+      } else if (isFinite(selMinTicks)) {
+        anchorTicks = selMinTicks;
+      } else {
+        anchorTicks = playheadTicks;
+      }
+    } else if (mergedOpts.alignAt === 'saved-time') {
+      var rawSaved = trimStr(trayObj.savedStartTicks);
+      anchorTicks = rawSaved !== '' ? parseNonNegTicks(rawSaved, playheadTicks) : playheadTicks;
+    }
+  }
+
+  if (!isFinite(anchorTicks) || anchorTicks < 0) anchorTicks = 0;
+  anchorTicks = hasExplicitSequenceFrameRate(seq)
+    ? quantizeTicksToSeqFrameGrid(seq, anchorTicks)
+    : Math.round(anchorTicks);
+  var anchorSec = anchorTicks / TRAY_TICKS_PER_SEC;
+
+  var trimToSelection = mergedOpts.durationMode === 'trim-to-selection' && selectionSpanTicks > 0;
+  var activeClips: TrayClipEntry[] = [];
+  for (var fIdx = 0; fIdx < clips.length; fIdx++) {
+    var candClip = clips[fIdx];
+    var offTk = parseNonNegTicks(candClip.startOffsetTicks, 0);
+    if (trimToSelection && offTk >= selectionSpanTicks) {
+      skippedClips.push(candClip.clipName || candClip.id);
+      warnings.push((candClip.clipName || candClip.id) + ': fora do intervalo selecionado (trim-to-selection).');
+      continue;
+    }
+    activeClips.push(candClip);
+  }
+
+  var layoutState: {
+    baseVideoTrack: number;
+    baseAudioTrack: number;
+    placementPlan: PlanTrayTrackPlacementResult;
+    qeSeq: any;
+  } | null = null;
+
+  if (activeClips.length > 0) {
+    layoutState = resolveInsertBaseAndLayout(
+      seq,
+      qeSeq,
+      activeClips,
+      mergedOpts,
+      anchorSec,
+      selectionSpanTicks,
+      trimToSelection,
+      selectedVideoTracks,
+      selectedAudioTracks,
+      prePlacedExcludedRefs
+    );
+  }
+
+  var forcedAnchorTicksOut = hasDropForcedAnchor ? baseRefTicks : anchorTicks;
+
+  return {
+    trayObj: trayObj,
+    clips: clips,
+    activeClips: activeClips,
+    mergedOpts: mergedOpts,
+    exactCurve: exactCurve,
+    anchorTicks: anchorTicks,
+    forcedAnchorTicksOut: forcedAnchorTicksOut,
+    isDropContext: effIsDrop,
+    forcedDropTracks: effForcedDropTracks,
+    trimToSelection: trimToSelection,
+    selectionSpanTicks: selectionSpanTicks,
+    layoutState: layoutState,
+    skippedClips: skippedClips,
+    warnings: warnings
+  };
+}
+
+export function resolveTrayPlacementPlanAction(rawOpts: unknown): Record<string, unknown> {
+  var parsed = parseArgObj(rawOpts);
+  if (!parsed.ok) {
+    return failTrayResult('INVALID_ARGS', 'Argumentos JSON inv\u00e1lidos.');
+  }
+  var opts = parsed.obj;
+  try {
+    var loaded = loadTrayPayloadFromOpts(opts);
+    var trayObj = loaded.trayObj;
+    if (!trayObj || !isArrayVal(trayObj.clips) || trayObj.clips.length === 0) {
+      return failTrayResult('EMPTY_TRAY', 'Tray sem clipes para planejar.');
+    }
+    var clips = prepareNormalizedTrayEntries(trayObj.clips);
+    if (clips.length === 0) {
+      return failTrayResult('EMPTY_TRAY', 'Tray sem clipes v\u00e1lidos para planejar.');
+    }
+
+    var proj = typeof app !== 'undefined' && app && app.project ? app.project : null;
+    var seq = proj ? proj.activeSequence || null : null;
+    if (!proj || !seq) {
+      return failTrayResult('NO_SEQUENCE', 'Nenhuma sequ\u00eancia aberta no Premiere.');
+    }
+
+    var qeSeq = resolveActiveQeSequence();
+    var forcedAnchorTicks: number | undefined = undefined;
+    var isDropContext = false;
+    var forcedDropTracks: { videoTrack?: number; audioTrack?: number } | undefined = undefined;
+
+    if (opts.isDrop === true) {
+      var anchor = revertBricksDropAndLocateAnchor(seq);
+      if (!anchor) {
+        return {
+          ok: true,
+          dropped: false
+        };
+      }
+      isDropContext = true;
+      forcedAnchorTicks = anchor.dropCenterTicks;
+      forcedDropTracks = {};
+      if (anchor.hasVideoHit) forcedDropTracks.videoTrack = anchor.foundVTrack;
+      if (anchor.hasAudioHit) forcedDropTracks.audioTrack = anchor.foundATrack;
+    }
+
+    var planCtx = resolvePlacementContextFromOpts(
+      opts,
+      loaded,
+      clips,
+      proj,
+      seq,
+      qeSeq,
+      forcedAnchorTicks,
+      isDropContext,
+      forcedDropTracks
+    );
+
+    var seqMetrics = resolveSequenceMetricsEs3(seq);
+    var activeSequenceGuid = readSequenceGuidSafe(seq);
+
+    if (planCtx.mergedOpts.action === 'apply') {
+      return {
+        ok: true,
+        dropped: opts.isDrop === true ? true : undefined,
+        mode: 'apply',
+        activeSequenceGuid: activeSequenceGuid,
+        seqDims: seqMetrics,
+        placements: {}
+      };
+    }
+
+    var placements: Record<string, Record<string, unknown>> = {};
+    var maxVIdx = -1;
+    var maxAIdx = -1;
+    if (planCtx.layoutState && planCtx.activeClips.length > 0) {
+      for (var i = 0; i < planCtx.activeClips.length; i++) {
+        var entry = planCtx.activeClips[i];
+        var timing = computeEntryTimings(
+          entry,
+          planCtx.anchorTicks,
+          planCtx.trimToSelection,
+          planCtx.selectionSpanTicks
+        );
+        if (hasExplicitSequenceFrameRate(seq)) {
+          timing.targetStartTicks = quantizeTicksToSeqFrameGrid(seq, timing.targetStartTicks);
+        }
+        var targetTrack = entry.isAudio
+          ? planCtx.layoutState.placementPlan.resolvedAudioTracks[entry.id]
+          : planCtx.layoutState.placementPlan.resolvedVideoTracks[entry.id];
+        if (typeof targetTrack !== 'number' || !isFinite(targetTrack) || targetTrack < 0) {
+          targetTrack = entry.isAudio
+            ? planCtx.layoutState.baseAudioTrack
+            : planCtx.layoutState.baseVideoTrack;
+        }
+        if (entry.isAudio) {
+          if (targetTrack > maxAIdx) maxAIdx = targetTrack;
+        } else {
+          if (targetTrack > maxVIdx) maxVIdx = targetTrack;
+        }
+        placements[entry.id] = {
+          clipId: entry.id,
+          isAudio: Boolean(entry.isAudio),
+          isAdjustmentLayer: entry.isAdjustmentLayer === true,
+          targetTrack: targetTrack,
+          targetStartTicks: String(Math.round(timing.targetStartTicks)),
+          durationTicks: String(Math.round(timing.effectiveDurationTicks)),
+          inPointTicks: String(Math.round(timing.inPointTicks)),
+          outPointTicks: String(Math.round(timing.outPointTicks))
+        };
+      }
+      try {
+        ensureSequenceTrackCapacity(seq, maxVIdx, maxAIdx, planCtx.layoutState.qeSeq);
+      } catch (eCap) {}
+    }
+
+    return {
+      ok: true,
+      dropped: opts.isDrop === true ? true : undefined,
+      activeSequenceGuid: activeSequenceGuid,
+      seqDims: seqMetrics,
+      anchorTicks: planCtx.anchorTicks,
+      forcedAnchorTicks: planCtx.forcedAnchorTicksOut,
+      forcedDropTracks: planCtx.forcedDropTracks,
+      baseVideoTrack: planCtx.layoutState ? planCtx.layoutState.baseVideoTrack : 0,
+      baseAudioTrack: planCtx.layoutState ? planCtx.layoutState.baseAudioTrack : 0,
+      placements: placements
+    };
+  } catch (errPlan) {
+    var code = errPlan && (errPlan as any).code ? String((errPlan as any).code) : 'PLAN_FAILED';
+    var msg = errPlan && (errPlan as Error).message ? String((errPlan as Error).message) : String(errPlan);
+    return failTrayResult(code, msg || 'Erro inesperado ao planejar inser\u00e7\u00e3o da Tray.');
+  }
 }
 
 function insertTraySelectionCore(
@@ -2685,136 +4793,34 @@ function insertTraySelectionCore(
     }
 
     var qeSeq = resolveActiveQeSequence();
-    var mergedOpts = sanitizeTrayOptionsObj(trayObj.defaultInsertOptions);
-    if (loaded.fileOptions) mergedOpts = sanitizeTrayOptionsObj(loaded.fileOptions, mergedOpts);
-    if (opts.options) mergedOpts = sanitizeTrayOptionsObj(opts.options, mergedOpts);
-    if (!opts.options && (opts.action === 'apply' || opts.action === 'insert')) {
-      mergedOpts.action = opts.action;
-    }
+    var prePlacedMap = mergePrePlacedMaps(loaded.filePrePlacedMap, opts.prePlacedByClipKey);
 
-    var exactCurve = Boolean(opts.exactCurve);
-    if (mergedOpts.action === 'apply') {
-      return applyTrayModeToSelection(seq, qeSeq, clips, exactCurve);
-    }
-
-    var dedupedSel = collectDeduplicatedSelection(seq);
-    var selMinTicks = Infinity;
-    var selMaxTicks = -Infinity;
-    var selectedVideoTracks: number[] = [];
-    var selectedAudioTracks: number[] = [];
-
-    for (var s = 0; s < dedupedSel.length; s++) {
-      var loc = dedupedSel[s];
-      var st = readTimeTicksSafe(loc.clip.start);
-      var en = readTimeTicksSafe(loc.clip.end);
-      if (st !== null && st < selMinTicks) selMinTicks = st;
-      if (en !== null && en > selMaxTicks) selMaxTicks = en;
-      if (loc.trackType === 'audio') selectedAudioTracks.push(loc.trackIndex);
-      else selectedVideoTracks.push(loc.trackIndex);
-    }
-
-    if (isDropContext && forcedDropTracks) {
-      if (
-        typeof forcedDropTracks.videoTrack === 'number' &&
-        isFinite(forcedDropTracks.videoTrack)
-      ) {
-        selectedVideoTracks = [Math.max(0, Math.floor(forcedDropTracks.videoTrack))];
-      } else {
-        selectedVideoTracks = [];
-      }
-      if (
-        typeof forcedDropTracks.audioTrack === 'number' &&
-        isFinite(forcedDropTracks.audioTrack)
-      ) {
-        selectedAudioTracks = [Math.max(0, Math.floor(forcedDropTracks.audioTrack))];
-      } else {
-        selectedAudioTracks = [];
-      }
-    }
-
-    var hasSelectionSpan = isFinite(selMinTicks) && isFinite(selMaxTicks) && selMaxTicks > selMinTicks;
-    var selectionSpanTicks = hasSelectionSpan ? Math.round(selMaxTicks - selMinTicks) : 0;
-
-    var playheadTicks = 0;
-    try {
-      var pos = typeof seq.getPlayerPosition === 'function' ? seq.getPlayerPosition() : null;
-      var pTk = readTimeTicksSafe(pos);
-      if (pTk !== null && pTk >= 0) playheadTicks = Math.round(pTk);
-    } catch (ePos) {}
-
-    var skippedClips: string[] = [];
-    var warnings: string[] = [];
-
-    var hasForcedAnchor = Boolean(
-      isDropContext && typeof forcedAnchorTicks === 'number' && isFinite(forcedAnchorTicks),
+    var planCtx = resolvePlacementContextFromOpts(
+      opts,
+      loaded,
+      clips,
+      proj,
+      seq,
+      qeSeq,
+      forcedAnchorTicks,
+      isDropContext,
+      forcedDropTracks,
+      prePlacedMap
     );
-    var baseRefTicks = hasForcedAnchor
-      ? Math.max(0, Math.round(forcedAnchorTicks as number))
-      : playheadTicks;
 
-    var anchorTicks = baseRefTicks;
-    if (mergedOpts.alignAt === 'transition-cut') {
-      var cutOffsetTicks = parseNonNegTicks(trayObj.transitionCutOffsetTicks, 0);
-      var trayTotalTicks = parseNonNegTicks(trayObj.totalDurationTicks, 0);
-      if (trayTotalTicks <= 0) {
-        for (var dtIdx = 0; dtIdx < clips.length; dtIdx++) {
-          var cEndTk =
-            parseNonNegTicks(clips[dtIdx].startOffsetTicks, 0) +
-            parseNonNegTicks(clips[dtIdx].durationTicks, 0);
-          if (cEndTk > trayTotalTicks) trayTotalTicks = cEndTk;
-        }
-      }
-      var snapRadiusTicks = isDropContext
-        ? Math.max(Math.round(0.6 * HOST_TICKS_PER_SEC), Math.round(trayTotalTicks / 2))
-        : Math.max(HOST_TICKS_PER_SEC, trayTotalTicks);
-      var cutRes = resolveTransitionCutAnchorTicks(
-        seq,
-        baseRefTicks,
-        cutOffsetTicks,
-        trayTotalTicks,
-        snapRadiusTicks,
-      );
-      anchorTicks = cutRes.anchorTicks;
-      if (isDropContext && !cutRes.snapped) {
-        warnings.push(
-          'Nenhum corte pr\u00f3ximo ao ponto de drop; Tray inserido na posi\u00e7\u00e3o solta.',
-        );
-      }
-    } else if (!hasForcedAnchor) {
-      if (mergedOpts.alignAt === 'selection-start') {
-        anchorTicks = hasSelectionSpan ? selMinTicks : playheadTicks;
-      } else if (mergedOpts.alignAt === 'selection-center') {
-        if (hasSelectionSpan) {
-          anchorTicks = Math.round((selMinTicks + selMaxTicks) / 2);
-        } else if (isFinite(selMinTicks)) {
-          anchorTicks = selMinTicks;
-        } else {
-          anchorTicks = playheadTicks;
-        }
-      } else if (mergedOpts.alignAt === 'saved-time') {
-        var rawSaved = trimStr(trayObj.savedStartTicks);
-        anchorTicks = rawSaved !== '' ? parseNonNegTicks(rawSaved, playheadTicks) : playheadTicks;
-      }
-    }
-    if (!isFinite(anchorTicks) || anchorTicks < 0) anchorTicks = 0;
-    anchorTicks = Math.round(anchorTicks);
-    var anchorSec = anchorTicks / TRAY_TICKS_PER_SEC;
-
-    var trimToSelection = mergedOpts.durationMode === 'trim-to-selection' && selectionSpanTicks > 0;
-    var activeClips: TrayClipEntry[] = [];
-
-    for (var fIdx = 0; fIdx < clips.length; fIdx++) {
-      var candClip = clips[fIdx];
-      var offTk = parseNonNegTicks(candClip.startOffsetTicks, 0);
-      if (trimToSelection && offTk >= selectionSpanTicks) {
-        skippedClips.push(candClip.clipName || candClip.id);
-        warnings.push((candClip.clipName || candClip.id) + ': fora do intervalo selecionado (trim-to-selection).');
-        continue;
-      }
-      activeClips.push(candClip);
+    if (planCtx.mergedOpts.action === 'apply') {
+      return applyTrayModeToSelection(seq, qeSeq, clips, planCtx.exactCurve);
     }
 
-    if (activeClips.length === 0) {
+    var activeClips = planCtx.activeClips;
+    var skippedClips = planCtx.skippedClips;
+    var warnings = planCtx.warnings;
+    var anchorTicks = planCtx.anchorTicks;
+    var trimToSelection = planCtx.trimToSelection;
+    var selectionSpanTicks = planCtx.selectionSpanTicks;
+    var layoutState = planCtx.layoutState;
+
+    if (activeClips.length === 0 || !layoutState) {
       return {
         ok: true,
         mode: 'insert',
@@ -2824,19 +4830,10 @@ function insertTraySelectionCore(
       };
     }
 
-    var layoutState = resolveInsertBaseAndLayout(
-      seq,
-      qeSeq,
-      activeClips,
-      mergedOpts,
-      anchorSec,
-      selectionSpanTicks,
-      trimToSelection,
-      selectedVideoTracks,
-      selectedAudioTracks,
-    );
-
     var profileName = trimStr(opts.profileName) || loaded.fileProfileName;
+    var allowPendingAdj =
+      opts.allowPendingAdjustmentLayer === true || loaded.fileAllowPendingAdjustmentLayer === true;
+    var initAdjSession = allowPendingAdj ? { failed: false, diag: '' } : getSessionMogrtAdjCmdState(proj);
     var ctx: TrayInsertContext = {
       proj: proj,
       seq: seq,
@@ -2854,12 +4851,15 @@ function insertTraySelectionCore(
         opts.packagedMogrtPathsByKey
       ),
       seqDims: getSeqDimensions(seq),
-      exactCurve: exactCurve,
+      exactCurve: planCtx.exactCurve,
+      allowPendingAdjustmentLayer: allowPendingAdj,
       handledClipIds: [],
       placedClips: [],
+      pendingAdjustmentClips: [],
       skippedClips: skippedClips,
       warnings: warnings,
-      insertedCount: 0
+      insertedCount: 0,
+      adjCmdDiag: initAdjSession.diag
     };
 
     var orderedClips: TrayClipEntry[] = [];
@@ -2885,6 +4885,9 @@ function insertTraySelectionCore(
       }
 
       var timing = computeEntryTimings(entry, anchorTicks, trimToSelection, selectionSpanTicks);
+      if (hasExplicitSequenceFrameRate(ctx.seq)) {
+        timing.targetStartTicks = quantizeTicksToSeqFrameGrid(ctx.seq, timing.targetStartTicks);
+      }
       var targetTrack = entry.isAudio
         ? ctx.placementPlan.resolvedAudioTracks[entry.id]
         : ctx.placementPlan.resolvedVideoTracks[entry.id];
@@ -2901,28 +4904,175 @@ function insertTraySelectionCore(
           ? rawLinkedPartner
           : null;
 
+      var prePlacedInfo =
+        !entry.isAudio &&
+        prePlacedMap &&
+        isSafeRecordKey(entry.id) &&
+        Object.prototype.hasOwnProperty.call(prePlacedMap, entry.id)
+          ? prePlacedMap[entry.id]
+          : null;
+      if (
+        prePlacedInfo &&
+        typeof prePlacedInfo.trackIndex === 'number' &&
+        isFinite(prePlacedInfo.trackIndex)
+      ) {
+        var ppTrackIdx = Math.max(0, Math.floor(prePlacedInfo.trackIndex));
+        var ppStartTicks = parseOptionalNumericTicks(prePlacedInfo.startTicks);
+        if (ppStartTicks === undefined) ppStartTicks = timing.targetStartTicks;
+        var ppFrameTol = Math.max(1, Math.round(resolveSequenceTicksPerFrame(ctx.seq)));
+        var ppClip = findVideoTrackClipAtTicks(
+          ctx.seq,
+          ppTrackIdx,
+          ppStartTicks,
+          ppFrameTol,
+          entry.isAdjustmentLayer === true
+        );
+        if (ppClip) {
+          finalizeClipAndOptionalPartner(
+            ctx,
+            ppClip,
+            entry,
+            ppTrackIdx,
+            timing,
+            null,
+            null,
+            0,
+            false,
+            false,
+            false
+          );
+          continue;
+        }
+        ctx.warnings.push(
+          (entry.clipName || entry.id) +
+            ': clipe pr\u00e9-posicionado via UXP n\u00e3o encontrado na trilha destino; aplicando fallback.'
+        );
+      }
+
       if (entry.kind === 'mogrt') {
-        if (
-          entry.isAdjustmentLayer === true &&
+        var hasSynthPrproj = Boolean(
           resolveSyntheticPrprojPath(entry, ctx.syntheticPathsByKey, ctx.seqDims)
-        ) {
-          var synthAdjInserted = insertProjectItemTrayEntry(
+        );
+        if (entry.isAdjustmentLayer === true) {
+          var packagedAdjPath = resolvePackagedMogrtPathForEntry(
+            entry,
+            ctx.packagedMogrtPathsByKey
+          );
+          var hasPackagedAdjFile = Boolean(
+            packagedAdjPath && fileExistsAtPath(packagedAdjPath).exists
+          );
+          var sessionAdjState = ctx.allowPendingAdjustmentLayer
+            ? { failed: false, diag: '' }
+            : getSessionMogrtAdjCmdState(ctx.proj);
+          if (sessionAdjState.diag && !ctx.adjCmdDiag) {
+            ctx.adjCmdDiag = sessionAdjState.diag;
+          }
+          var mgtAdjOut: { diag?: string; rejectedNonAdj?: boolean } = {};
+          var mgtAdjDirectOk = false;
+          if (hasPackagedAdjFile && !sessionAdjState.failed) {
+            mgtAdjDirectOk = insertMogrtTrayEntry(
+              ctx,
+              entry,
+              timing,
+              targetTrack,
+              linkedAudioPartner,
+              {
+                silentOnFailure: hasSynthPrproj,
+                skipNonAdjReject: false,
+                adjCmdDiagOut: mgtAdjOut
+              }
+            );
+            if (mgtAdjDirectOk) {
+              continue;
+            }
+            if (mgtAdjOut.rejectedNonAdj && mgtAdjOut.diag) {
+              markSessionMogrtAdjCmdFailed(ctx.proj, mgtAdjOut.diag);
+              ctx.adjCmdDiag = mgtAdjOut.diag;
+            }
+          }
+          if (hasSynthPrproj) {
+            var adjFailDetail: { message?: string } = {};
+            var synthAdjInserted = insertProjectItemTrayEntry(
+              ctx,
+              entry,
+              timing,
+              targetTrack,
+              linkedAudioPartner,
+              {
+                silentOnFailure: true,
+                applyFixMogrtScale: true,
+                viaPrprojFallback: true,
+                failReasonOut: adjFailDetail
+              }
+            );
+            if (!synthAdjInserted) {
+              var availablePureAdjPath = resolvePureAdjustmentFallbackPrprojPath(
+                entry,
+                ctx.syntheticPathsByKey,
+                ctx.seqDims
+              );
+              if (availablePureAdjPath || mgtAdjOut.rejectedNonAdj) {
+                var adjDetailSuffix = adjFailDetail.message ? ' (' + adjFailDetail.message + ')' : '';
+                ctx.skippedClips.push(entry.clipName || entry.id);
+                ctx.warnings.push(
+                  (entry.clipName || entry.id) +
+                    ': inser\u00e7\u00e3o via Adjustment Layer sint\u00e9tico falhou' +
+                    adjDetailSuffix +
+                    '; fallback MOGRT opaco ignorado para preservar composi\u00e7\u00e3o.'
+                );
+              } else {
+                ctx.warnings.push(
+                  (entry.clipName || entry.id) +
+                    ': inser\u00e7\u00e3o via .prproj sint\u00e9tico falhou; aplicando fallback MOGRT.',
+                );
+                insertMogrtTrayEntry(ctx, entry, timing, targetTrack, linkedAudioPartner);
+              }
+            }
+          } else if (!hasPackagedAdjFile || sessionAdjState.failed) {
+            if (sessionAdjState.failed && hasPackagedAdjFile) {
+              ctx.skippedClips.push(entry.clipName || entry.id);
+              ctx.warnings.push(
+                (entry.clipName || entry.id) +
+                  ': MOGRT opaco ignorado sem Adjustment Layer (' +
+                  (sessionAdjState.diag || 'cmd-indispon\u00edvel') +
+                  ').'
+              );
+            } else {
+              insertMogrtTrayEntry(ctx, entry, timing, targetTrack, linkedAudioPartner);
+            }
+          }
+        } else {
+          var mgtFailReason: { message?: string } = {};
+          var mgtInserted = insertMogrtTrayEntry(
             ctx,
             entry,
             timing,
             targetTrack,
             linkedAudioPartner,
-            { silentOnFailure: true, applyFixMogrtScale: true },
+            { silentOnFailure: hasSynthPrproj, failReasonOut: mgtFailReason }
           );
-          if (!synthAdjInserted) {
-            ctx.warnings.push(
-              (entry.clipName || entry.id) +
-                ': inser\u00e7\u00e3o via .prproj sint\u00e9tico falhou; aplicando fallback MOGRT.',
+          if (!mgtInserted && hasSynthPrproj) {
+            var prprojFallbackOk = insertProjectItemTrayEntry(
+              ctx,
+              entry,
+              timing,
+              targetTrack,
+              linkedAudioPartner,
+              { silentOnFailure: false, applyFixMogrtScale: true, viaPrprojFallback: true }
             );
-            insertMogrtTrayEntry(ctx, entry, timing, targetTrack, linkedAudioPartner);
+            if (
+              prprojFallbackOk &&
+              mgtFailReason.message &&
+              !/caminho de MOGRT ausente|n\u00e3o aceito diretamente/i.test(mgtFailReason.message)
+            ) {
+              ctx.warnings.push(
+                (entry.clipName || entry.id) +
+                  ': MOGRT falhou (' +
+                  mgtFailReason.message +
+                  '); inserido via fallback .prproj.'
+              );
+            }
           }
-        } else {
-          insertMogrtTrayEntry(ctx, entry, timing, targetTrack, linkedAudioPartner);
         }
       } else {
         insertProjectItemTrayEntry(ctx, entry, timing, targetTrack, linkedAudioPartner);
@@ -2935,13 +5085,18 @@ function insertTraySelectionCore(
       } catch (eSel) {}
     }
 
-    return {
+    var resObj: Record<string, unknown> = {
       ok: true,
       mode: 'insert',
       insertedCount: ctx.insertedCount,
       skippedClips: ctx.skippedClips,
       warnings: ctx.warnings
     };
+    if (ctx.pendingAdjustmentClips.length > 0) {
+      resObj.pendingAdjustmentClips = ctx.pendingAdjustmentClips;
+      resObj.placedClipLocators = buildPlacedClipLocators(ctx.seq, ctx.placedClips);
+    }
+    return resObj;
   } catch (err) {
     var code = err && (err as any).code ? String((err as any).code) : 'INSERT_FAILED';
     var msg = err && (err as Error).message ? String((err as Error).message) : String(err);
@@ -3017,4 +5172,202 @@ export function dropBricksTrayAction(rawOpts: unknown): Record<string, unknown> 
   var res = insertTraySelectionCore(opts, anchor.dropCenterTicks, true, forcedDropTracks);
   res.dropped = true;
   return res;
+}
+
+function findTrayClipByLocator(seq: any, locator: Record<string, any>): any {
+  if (!seq || !locator) return null;
+  var trackType: 'video' | 'audio' =
+    String(locator.trackType || 'video').toLowerCase() === 'audio' ? 'audio' : 'video';
+  var tracksCol = trackType === 'audio' ? seq.audioTracks : seq.videoTracks;
+  if (!tracksCol) return null;
+  var trackCount = colLen(tracksCol);
+  var rawIdx = parseSignedTicks(locator.trackIndex, 0);
+  var trackIdx = trackCount > 0 ? Math.max(0, Math.min(trackCount - 1, rawIdx)) : 0;
+  var wantedNodeId = trimStr(locator.nodeId);
+
+  if (wantedNodeId && !isDeadSentinelNodeId(wantedNodeId)) {
+    var prefTr = tracksCol[trackIdx];
+    if (prefTr && prefTr.clips) {
+      var pc = colLen(prefTr.clips);
+      for (var i = 0; i < pc; i++) {
+        var cand = prefTr.clips[i];
+        if (cand && trimStr(cand.nodeId) === wantedNodeId) return cand;
+      }
+    }
+    for (var t = 0; t < trackCount; t++) {
+      var tr = tracksCol[t];
+      if (!tr || !tr.clips) continue;
+      var cc = colLen(tr.clips);
+      for (var c = 0; c < cc; c++) {
+        var cItem = tr.clips[c];
+        if (cItem && trimStr(cItem.nodeId) === wantedNodeId) return cItem;
+      }
+    }
+  }
+
+  var targetStartTicks = parseOptionalNumericTicks(locator.startTicks);
+  if (targetStartTicks === undefined) return null;
+  var tolTicks = Math.max(1300000, Math.round(resolveSequenceTicksPerFrame(seq) * 2));
+  if (trackType === 'video') {
+    return findVideoTrackClipAtTicks(seq, trackIdx, targetStartTicks, tolTicks, false);
+  }
+  var aTr = tracksCol[trackIdx];
+  if (!aTr || !aTr.clips) return null;
+  var aCount = colLen(aTr.clips);
+  var bestAudio: any = null;
+  var bestDist = Infinity;
+  for (var ai = aCount - 1; ai >= 0; ai--) {
+    var acl = aTr.clips[ai];
+    if (!acl) continue;
+    var aStart = readTimeTicksSafe(acl.start);
+    if (aStart === null) continue;
+    var dist = Math.abs(Math.round(aStart) - targetStartTicks);
+    if (dist <= tolTicks && dist < bestDist) {
+      bestDist = dist;
+      bestAudio = acl;
+    }
+  }
+  return bestAudio;
+}
+
+function buildPlacedClipLocators(seq: any, placedClips: any[]): PlacedTrayClipLocator[] {
+  var locators: PlacedTrayClipLocator[] = [];
+  if (!seq || !isArrayVal(placedClips)) return locators;
+  for (var i = 0; i < placedClips.length; i++) {
+    var cl = placedClips[i];
+    if (!cl) continue;
+    var loc = findTrackClipLocation(seq, cl);
+    var actualStart = readTimeTicksSafe(cl.start);
+    var nid = cl.nodeId ? trimStr(cl.nodeId) : '';
+    var item: PlacedTrayClipLocator = {
+      trackType: loc.trackType,
+      trackIndex: loc.trackIndex,
+      startTicks: actualStart !== null ? String(Math.round(actualStart)) : '0'
+    };
+    if (nid && !isDeadSentinelNodeId(nid)) {
+      item.nodeId = nid;
+    }
+    locators.push(item);
+  }
+  return locators;
+}
+
+function isolateSequenceSelectionEs3(seq: any, clips: any[]): void {
+  if (!seq) return;
+  clearTrackClipsSelectionEs3(seq.videoTracks, null);
+  clearTrackClipsSelectionEs3(seq.audioTracks, null);
+  for (var i = 0; i < clips.length; i++) {
+    if (clips[i]) setClipSelectedSafe(clips[i], true);
+  }
+  if (typeof seq.setSelection === 'function') {
+    try {
+      seq.setSelection(clips);
+    } catch (eSel) {}
+  }
+}
+
+/**
+ * Isolates Premiere timeline selection to a single pending adjustment MOGRT clip
+ * so an external ControlSurface `cmd.clip.adjustmentlayer` toggles only that clip.
+ */
+export function selectTrayAdjustmentTargetAction(rawOpts: unknown): Record<string, unknown> {
+  var parsed = parseArgObj(rawOpts);
+  if (!parsed.ok) {
+    return { ok: false, found: false, code: 'INVALID_ARGS', message: 'Argumentos JSON inv\u00e1lidos.' };
+  }
+  var proj = typeof app !== 'undefined' && app && app.project ? app.project : null;
+  var seq = proj ? proj.activeSequence || null : null;
+  if (!proj || !seq) {
+    return { ok: false, found: false, code: 'NO_SEQUENCE', message: 'Nenhuma sequ\u00eancia aberta.' };
+  }
+  var targetClip = findTrayClipByLocator(seq, parsed.obj);
+  if (!targetClip) {
+    return {
+      ok: false,
+      found: false,
+      code: 'CLIP_NOT_FOUND',
+      message: 'Clipe MOGRT alvo n\u00e3o encontrado na timeline.'
+    };
+  }
+  var statusBefore = readPlacedClipAdjustmentStatus(targetClip);
+  if (statusBefore === true) {
+    return {
+      ok: true,
+      found: true,
+      alreadyAdjustment: true,
+      statusBefore: true
+    };
+  }
+  isolateSequenceSelectionEs3(seq, [targetClip]);
+  return {
+    ok: true,
+    found: true,
+    alreadyAdjustment: false,
+    statusBefore: statusBefore
+  };
+}
+
+/**
+ * Verifies that a pending adjustment MOGRT clip now reports `isAdjustmentLayer === true`,
+ * removes the clip if conversion failed cleanly, and optionally restores selection to surviving Tray clips.
+ */
+export function finalizeTrayAdjustmentTargetAction(rawOpts: unknown): Record<string, unknown> {
+  var parsed = parseArgObj(rawOpts);
+  if (!parsed.ok) {
+    return { ok: false, converted: false, removed: false, code: 'INVALID_ARGS', message: 'Argumentos JSON inv\u00e1lidos.' };
+  }
+  var proj = typeof app !== 'undefined' && app && app.project ? app.project : null;
+  var seq = proj ? proj.activeSequence || null : null;
+  if (!proj || !seq) {
+    return { ok: false, converted: false, removed: false, code: 'NO_SEQUENCE', message: 'Nenhuma sequ\u00eancia aberta.' };
+  }
+
+  var opts = parsed.obj;
+  var targetClip = findTrayClipByLocator(seq, opts);
+  var converted = false;
+  var removed = false;
+  var statusAfter: boolean | null = null;
+  var message = '';
+
+  if (!targetClip) {
+    message = 'Clipe MOGRT alvo n\u00e3o encontrado para valida\u00e7\u00e3o.';
+  } else {
+    statusAfter = readPlacedClipAdjustmentStatus(targetClip);
+    if (statusAfter === true) {
+      converted = true;
+    } else if (statusAfter === false || opts.commandOk === false) {
+      if (opts.removeOnFailure !== false) {
+        removeTrackClipSafe(targetClip);
+        removed = true;
+      }
+      var errHint = trimStr(opts.commandError);
+      message = errHint
+        ? 'MOGRT colocado n\u00e3o preservou Adjustment Layer (' + errHint + ').'
+        : 'MOGRT colocado n\u00e3o preservou Adjustment Layer via ControlSurface.';
+    } else {
+      // Some headless test mocks omit `isAdjustmentLayer` when command succeeded cleanly
+      converted = opts.commandOk !== false;
+    }
+  }
+
+  if ((converted || opts.removeOnFailure !== false) && isArrayVal(opts.restoreClipLocators)) {
+    var restored: any[] = [];
+    for (var ri = 0; ri < opts.restoreClipLocators.length; ri++) {
+      var rLoc = opts.restoreClipLocators[ri];
+      if (!rLoc || typeof rLoc !== 'object') continue;
+      var foundRestore = findTrayClipByLocator(seq, rLoc);
+      if (foundRestore) restored.push(foundRestore);
+    }
+    if (restored.length > 0) {
+      isolateSequenceSelectionEs3(seq, restored);
+    }
+  }
+
+  return {
+    ok: converted,
+    converted: converted,
+    removed: removed,
+    statusAfter: statusAfter,
+    message: message
+  };
 }

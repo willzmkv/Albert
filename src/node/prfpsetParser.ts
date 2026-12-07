@@ -235,21 +235,38 @@ function parseParamBlock(
   };
 }
 
+export function decodePrfpsetBuffer(buf: Buffer): string {
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+    return buf.subarray(2).toString('utf16le').replace(/^\uFEFF/, '');
+  }
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    const swapped = Buffer.from(buf.subarray(2));
+    for (let i = 0; i + 1 < swapped.length; i += 2) {
+      const tmp = swapped[i];
+      swapped[i] = swapped[i + 1];
+      swapped[i + 1] = tmp;
+    }
+    return swapped.toString('utf16le').replace(/^\uFEFF/, '');
+  }
+  return buf.toString('utf8').replace(/^\uFEFF/, '');
+}
+
 export function parsePrfpsetXml(
   xml: string,
   sourceFile = 'Premiere.prfpset',
 ): EffectStackPreset[] {
+  const normalizedXml = typeof xml === 'string' ? xml.replace(/^\uFEFF/, '') : '';
   const objects = new Map<string, XmlObjectEntry>();
   const topRe = /<([A-Za-z0-9_]+)\s+ObjectID="(\d+)"[^>]*>([\s\S]*?)<\/\1>/g;
   let m: RegExpExecArray | null;
-  while ((m = topRe.exec(xml)) !== null) {
+  while ((m = topRe.exec(normalizedXml)) !== null) {
     objects.set(m[2], { tag: m[1], body: m[3] });
   }
 
   const results: EffectStackPreset[] = [];
   const visited = new Set<string>();
 
-  let rootBinId = extractObjectRef(xml, 'RootBin');
+  let rootBinId = extractObjectRef(normalizedXml, 'RootBin');
   if (!rootBinId) {
     // Fallback to ObjectID "2" if RootBin not matched
     if (objects.has('2')) rootBinId = '2';
@@ -539,13 +556,38 @@ export function discoverPremierePresetFiles(extraPaths: string[] = []): string[]
   return found;
 }
 
+export function parsePrfpsetXmlStrict(
+  xml: string,
+  sourceFile = 'Premiere.prfpset',
+): EffectStackPreset[] {
+  const normalizedXml = typeof xml === 'string' ? xml.replace(/^\uFEFF/, '').trim() : '';
+  if (!normalizedXml || !/<PremiereData\b/i.test(normalizedXml)) {
+    throw new Error(`Invalid .prfpset XML (missing <PremiereData>): ${sourceFile}`);
+  }
+  const hasObjects = /<[A-Za-z0-9_]+\s+ObjectID="\d+"/.test(normalizedXml);
+  if (!hasObjects) {
+    throw new Error(`Invalid .prfpset XML (no indexed Premiere objects): ${sourceFile}`);
+  }
+  return parsePrfpsetXml(normalizedXml, sourceFile);
+}
+
+export function loadPremierePresetFileStrict(filePath: string): EffectStackPreset[] {
+  const fs = getNodeModule('fs');
+  if (!fs.existsSync(filePath)) {
+    throw new Error(`Missing .prfpset file: ${filePath}`);
+  }
+  const rawBuf = fs.readFileSync(filePath);
+  const xml = decodePrfpsetBuffer(rawBuf);
+  return parsePrfpsetXmlStrict(xml, filePath);
+}
+
 export function loadAllPremierePresets(extraPaths: string[] = []): EffectStackPreset[] {
   const fs = getNodeModule('fs');
   const files = discoverPremierePresetFiles(extraPaths);
   const all: EffectStackPreset[] = [];
   for (const f of files) {
     try {
-      const xml = fs.readFileSync(f, 'utf8');
+      const xml = decodePrfpsetBuffer(fs.readFileSync(f));
       all.push(...parsePrfpsetXml(xml, f));
     } catch {
       // Skip malformed preset files

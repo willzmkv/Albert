@@ -1,6 +1,15 @@
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { discoverPremierePresetFiles, parsePrfpsetXml } from '../src/node/prfpsetParser';
+import {
+  decodePrfpsetBuffer,
+  discoverPremierePresetFiles,
+  loadAllPremierePresets,
+  loadPremierePresetFileStrict,
+  parsePrfpsetXml,
+  parsePrfpsetXmlStrict,
+} from '../src/node/prfpsetParser';
 
 const SAMPLE_PRPSET_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <PremiereData Version="3">
@@ -559,5 +568,49 @@ describe('prfpsetParser', () => {
     expect(afx.mediaType).toBe('audio');
     expect(afx.channelType).toBe(2);
     expect(afx.channelCount).toBe(6);
+  });
+
+  it('decodes UTF-8 BOM, UTF-16LE, and UTF-16BE .prfpset files cleanly and rejects corrupt XML in strict helpers', () => {
+    const utf8Bom = Buffer.concat([
+      Buffer.from([0xef, 0xbb, 0xbf]),
+      Buffer.from(SAMPLE_PRPSET_XML, 'utf8'),
+    ]);
+    expect(parsePrfpsetXmlStrict(decodePrfpsetBuffer(utf8Bom), 'bom.prfpset')).toHaveLength(1);
+
+    const utf16LeBody = Buffer.from(SAMPLE_PRPSET_XML, 'utf16le');
+    const utf16Le = Buffer.concat([Buffer.from([0xff, 0xfe]), utf16LeBody]);
+    const utf16BeBody = Buffer.from(utf16LeBody);
+    for (let i = 0; i + 1 < utf16BeBody.length; i += 2) {
+      const tmp = utf16BeBody[i];
+      utf16BeBody[i] = utf16BeBody[i + 1];
+      utf16BeBody[i + 1] = tmp;
+    }
+    const utf16Be = Buffer.concat([Buffer.from([0xfe, 0xff]), utf16BeBody]);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'albert-prfpset-'));
+    const prevUserProfile = process.env.USERPROFILE;
+    try {
+      process.env.USERPROFILE = tmpDir;
+      const prfPath = path.join(tmpDir, 'utf16.prfpset');
+      fs.writeFileSync(prfPath, utf16Le);
+      expect(loadAllPremierePresets([prfPath])).toHaveLength(1);
+      expect(loadPremierePresetFileStrict(prfPath)).toHaveLength(1);
+
+      const prfBePath = path.join(tmpDir, 'utf16be.prfpset');
+      fs.writeFileSync(prfBePath, utf16Be);
+      expect(loadAllPremierePresets([prfBePath])).toHaveLength(1);
+      expect(loadPremierePresetFileStrict(prfBePath)).toHaveLength(1);
+
+      const badPath = path.join(tmpDir, 'corrupt.prfpset');
+      fs.writeFileSync(badPath, '<NotPremiere/>', 'utf8');
+      expect(() => loadPremierePresetFileStrict(badPath)).toThrow(/Invalid \.prfpset XML/);
+    } finally {
+      if (prevUserProfile === undefined) {
+        delete process.env.USERPROFILE;
+      } else {
+        process.env.USERPROFILE = prevUserProfile;
+      }
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

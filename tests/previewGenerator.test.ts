@@ -272,4 +272,42 @@ describe('PreviewGenerator', () => {
     expect(res.previewWebpPath).toBeTruthy();
     expect(fs.existsSync(res.previewWebpPath!)).toBe(true);
   }, 20000);
+
+  it('strips UTF-8 BOM from cached meta.json in getCachedPreview', async () => {
+    const mogrtFile = path.join(tmpDir, 'Sample.mogrt');
+    fs.writeFileSync(mogrtFile, 'stub-mogrt', 'utf8');
+    const posterSrc = path.join(tmpDir, 'src-poster.png');
+    fs.writeFileSync(posterSrc, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+
+    const item: AssetItem = {
+      id: 'bom-meta-item',
+      name: 'Sample',
+      fileName: 'Sample.mogrt',
+      ext: '.mogrt',
+      kind: 'mogrt',
+      path: mogrtFile,
+      rootId: 'r',
+      folderPath: tmpDir,
+      relativeFolder: '',
+      sizeBytes: 10,
+      mtimeMs: 5000,
+      durationSeconds: 3,
+      width: 1920,
+      height: 1080,
+    };
+    const cacheDir = path.join(tmpDir, 'cache-bom');
+    const gen = new PreviewGenerator({ cacheDir, ffmpegPath: path.join(tmpDir, 'missing-ffmpeg') });
+    const finalized = await gen.finalizeCapturedMogrtFrames(item, [posterSrc]);
+    expect(finalized?.durationSeconds).toBe(3);
+
+    const subdirs = fs.readdirSync(cacheDir);
+    expect(subdirs).toHaveLength(1);
+    const metaPath = path.join(cacheDir, subdirs[0], 'meta.json');
+    const existingRaw = fs.readFileSync(metaPath, 'utf8');
+    fs.writeFileSync(metaPath, `\uFEFF${existingRaw}`, 'utf8');
+
+    const cached = gen.getCachedPreview(item);
+    expect(cached?.durationSeconds).toBe(3);
+    expect(cached?.posterPath).toBeTruthy();
+  });
 });

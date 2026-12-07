@@ -214,7 +214,10 @@ export interface PaletteRecord {
   colors: RgbaColor01[];
 }
 
+export type AlbertLanguage = 'en' | 'pt-BR';
+
 export interface AlbertConfig {
+  language?: AlbertLanguage;
   libraries: LibraryRootConfig[];
   bricksEnabled: boolean;
   ffmpegPath: string;
@@ -232,6 +235,9 @@ export interface AlbertConfig {
   valetInsertPlacement?: ValetInsertPlacement;
   valetTextMogrtPath?: string;
   valetStaggerFrames?: number;
+  valetPinnedBottom?: boolean;
+  valetPinnedHeight?: number;
+  pinnedEffectFolders?: string[];
   updater?: UpdaterConfig;
 }
 
@@ -831,3 +837,13 @@ export const DEFAULT_UPDATER_ALLOWED_HOSTS: string[] = [
   'github.com',
   '*.githubusercontent.com',
 ];
+
+export interface SequenceFramePreviewResult {
+  ok: boolean;
+  dataUrl?: string;
+  width?: number;
+  height?: number;
+  timecode?: string;
+  errorCode?: string;
+  message?: string;
+}
