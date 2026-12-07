@@ -10,7 +10,7 @@
 
 <br />
 
-![Versão](https://img.shields.io/badge/vers%C3%A3o-1.1.0-3d8bff?style=for-the-badge&labelColor=18191f)
+![Versão](https://img.shields.io/badge/vers%C3%A3o-1.1.1-3d8bff?style=for-the-badge&labelColor=18191f)
 ![Premiere Pro](https://img.shields.io/badge/Premiere%20Pro-22%E2%80%9327%2B%20%C2%B7%20CEP%2011%20%2B%20UXP-5aa0ff?style=for-the-badge&labelColor=18191f)
 ![Plataforma](https://img.shields.io/badge/Windows-x64%20Setup%20.exe-22d3a6?style=for-the-badge&labelColor=18191f)
 ![Idiomas](https://img.shields.io/badge/i18n-EN%20(Default)%20%C2%B7%20PT--BR-d8b77c?style=for-the-badge&labelColor=18191f)
@@ -18,7 +18,7 @@
 
 <br />
 
-<img src="docs/assets/albert-studio.png" alt="Albert v1.1.0 Studio no Adobe Premiere Pro" width="100%" />
+<img src="docs/assets/albert-studio.png" alt="Albert v1.1.1 Studio no Adobe Premiere Pro" width="100%" />
 
 </div>
 
@@ -26,9 +26,14 @@
   <img src="docs/assets/albert-divider.svg" alt="" width="100%" />
 </p>
 
-## Novidades da v1.1.0 · Na Prática
+## Novidades da v1.1.1 · Na Prática
 
-A versão **1.1.0** consolida o Albert como uma estação de trabalho completa e portável dentro do Adobe Premiere Pro — eliminando dependências externas de plugins em Trays, trazendo um instalador Windows nativo em WPF, interface bilíngue (`English` como padrão e `Português (Brasil)` ao vivo) e refinamento visual alinhado ao próprio Premiere.
+A linha **1.1.x** (atual **1.1.1**) consolida o Albert como uma estação de trabalho completa e portável dentro do Adobe Premiere Pro — e na **v1.1.1** traz melhorias estruturais de usabilidade, compatibilidade de presets/MOGRTs, atalhos globais e persistência:
+
+- **Cabeçalho (`TopBar`) em linha única para qualquer aspect ratio:** nunca mais quebra em duas linhas (`flex-wrap: nowrap`), alterna automaticamente via `ResizeObserver` entre rótulos completos, modo compacto somente-ícones e botão overflow **`+`** em painéis estreitos, preservando sempre as opções ao lado das ferramentas e a aba ativa visível.
+- **Concierge global entre painéis + Drag & Drop:** suporte a drag and drop direto de efeitos, transições, Plates/presets e Trays para a timeline (`.albertbricks`) ou **Effect Controls** interno; captura de atalho com foco garantido e listener `RegisterHotKey` no plug-in `Albert_ControlSurface.acsrf` restrito à janela ativa do Premiere para trazer a aba **Albert** à frente e abrir o Concierge mesmo a partir de outros painéis.
+- **Transições `.prfpset` fiéis & edição segura de MOGRTs:** preservação de `Reverse`/`Direction`, pontos separados por vírgula, mapeamento bilíngue `EN ↔ PT-BR` de parâmetros via QE, fallback por `paramIndex` (`Param N`), desambiguação de `AE.AE_Impact_Push` vs `AE.ADBE Push`, e proteção em `selectionEditor.ts` / `selectionEnricher.ts` contra nomes duplicados entre grupos e parâmetros (`JSON parse error` em MOGRTs como *Universal Typewriter 01*; host JSX **`2026-12-07-v42`**).
+- **Persistência resiliente & Instalador v1.1.1:** novo `ui-state.json` preservando layout de workspace, presets de workspace e dimensões do `Browse`/`Curves`, leitura/gravação atômica tolerante a `EBUSY` (`ConfigStore`/`atomicFs`), preservação de idioma no `Albert-Setup-1.1.1.exe` e staging local do `controlsurface` em `dist/controlsurface/`.
 
 <table>
   <tr>
@@ -69,8 +74,8 @@ A versão **1.1.0** consolida o Albert como uma estação de trabalho completa e
   </tr>
   <tr>
     <td colspan="2" valign="top">
-      <p align="center"><img src="docs/assets/albert-installer.png" alt="Instalador Windows WPF Albert-Setup-1.1.0.exe com diagnóstico de sistema" width="440" /></p>
-      <p><strong>Instalador Windows Dedicado (<code>Albert-Setup-1.1.0.exe</code>)</strong><br />
+      <p align="center"><img src="docs/assets/albert-installer.png" alt="Instalador Windows WPF Albert-Setup-1.1.1.exe com diagnóstico de sistema" width="440" /></p>
+      <p><strong>Instalador Windows Dedicado (<code>Albert-Setup-1.1.1.exe</code>)</strong><br />
       Executável x64 nativo em .NET Framework 4 WPF com payload verificado por manifesto SHA-256 (<code>AlbertPayload.zip</code>), detecção automática de tema Claro/Escuro do Windows, troca de idioma ao vivo e fluxos de <strong>Instalar</strong>, <strong>Atualizar</strong>, <strong>Reparar</strong> e <strong>Desinstalar</strong> com backup e rollback atômico. Implanta automaticamente a extensão CEP, a <strong>UXP Bridge headless</strong> (<code>com.albert.bridge</code> v0.1.0), <code>PlayerDebugMode=1</code> (CSXS 9–14) e o plug-in nativo <code>Albert_ControlSurface.acsrf</code> (via elevação UAC), oferecendo ainda uma aba <strong>System &amp; Logs</strong> e flags de automação CLI.</p>
     </td>
   </tr>
@@ -153,12 +158,12 @@ A versão **1.1.0** consolida o Albert como uma estação de trabalho completa e
 
 ### Opção 1 — Instalador Windows Dedicado (Recomendado)
 
-1. Baixe o executável **`Albert-Setup-1.1.0.exe`** na página de **Releases**.
+1. Baixe o executável **`Albert-Setup-1.1.1.exe`** na página de **Releases**.
 2. Execute o instalador (se o Premiere Pro estiver aberto, o instalador pode fechá-lo graciosamente quando autorizado).
 3. Escolha o idioma desejado (**English** ou **Português (Brasil)** — aplicado tanto ao instalador quanto ao `config.json` do Albert) e clique em **Install** (ou **Update** / **Repair** caso já utilize versões anteriores).
 4. Caso aceite a elevação UAC para o plug-in nativo de Control Surface, o instalador também configura o suporte completo a Adjustment Layers em Trays.
 
-**O que o `Albert-Setup-1.1.0.exe` configura automaticamente:**
+**O que o `Albert-Setup-1.1.1.exe` configura automaticamente:**
 
 | Componente | Destino / Registro |
 | :--- | :--- |
@@ -168,9 +173,9 @@ A versão **1.1.0** consolida o Albert como uma estação de trabalho completa e
 | **Depuração CEP (`PlayerDebugMode`)** | Valor `1` em `HKCU\Software\Adobe\CSXS.9` até `HKCU\Software\Adobe\CSXS.14` |
 | **Diagnóstico &amp; Logs** | Verificação de integridade via manifesto SHA-256 e inspeção completa na aba **System &amp; Logs** |
 
-> **Automação CLI para times e estúdios:** `Albert-Setup-1.1.0.exe` aceita `--headless-install`, `--headless-repair`, `--headless-uninstall`, `--inspect-json`, `--lang <en|pt-BR>`, `--close-premiere`, `--remove-user-data`, `--skip-uac` e `--sandbox-root <dir>`.
+> **Automação CLI para times e estúdios:** `Albert-Setup-1.1.1.exe` aceita `--headless-install`, `--headless-repair`, `--headless-uninstall`, `--inspect-json`, `--lang <en|pt-BR>`, `--close-premiere`, `--remove-user-data`, `--skip-uac` e `--sandbox-root <dir>`.
 
-### Opção 2 — Atualização pelo App ou Pacote `Albert-1.1.0.zip`
+### Opção 2 — Atualização pelo App ou Pacote `Albert-1.1.1.zip`
 
 - **Pelo próprio Albert**: abra **Settings → Updates**, clique para checar atualizações (`albert-update.json`) ou selecione manualmente um pacote local `.zip` / `.zxp`. O Albert valida o hash SHA-256 e aplica a troca atômica da extensão CEP e da UXP Bridge via `scripts/albert-swap.ps1`.
 - **No Premiere Pro**: após instalar, acesse **Window → Extensions → Albert**.
@@ -187,7 +192,7 @@ O Albert combina quatro processos integrados localmente (zero servidor externo, 
 | :--- | :--- | :--- |
 | **1. Interface CEP** | React, TypeScript, Zustand, D3, Lucide (`src/client/`) | Gerenciamento de workspace BSP, Browse, Edit, Unified Effects, Effect Controls, Curves, Valet/Eyedropper, Etiquette, Folio, i18n (`useI18n`) e Settings. |
 | **2. Camada Node.js (CEP)** | `src/node/` (`trayAssetVault.ts`, `mogrtPackager.ts`, `mogrtParser.ts`, `trayStore.ts`, `valetPrprojBuilder.ts`, `etiquetteRunner.ts`, `uxpBridgeServer.ts`, `controlSurfaceClient.ts`, `configStore.ts`, `updaterStore.ts`) | Vault de assets com SHA-256, empacotamento AEP/RIFX → `.mogrt`, gerador `.prproj` sintético, engine DSP WAV 24-bit, servidor HTTP loopback autenticado, cliente de pipe nomeado e auto-updater. |
-| **3. Host ExtendScript** | ES3 compilado em `jsx/albert-ppro.jsx` (`src/jsx/`: `index.ts` v`2026-12-07-v41`, `traysHost.ts`, `curvesHost.ts`, `etiquetteHost.ts`, `valetToolsHost.ts`) | Manipulação direta do DOM e QE DOM do Premiere Pro (inserção de MOGRTs/Trays, captura de frames para o conta-gotas, aplicação de efeitos e In/Out). |
+| **3. Host ExtendScript** | ES3 compilado em `jsx/albert-ppro.jsx` (`src/jsx/`: `index.ts` v`2026-12-07-v42`, `traysHost.ts`, `effectsHost.ts`, `selectionEditor.ts`, `curvesHost.ts`, `etiquetteHost.ts`, `valetToolsHost.ts`) | Manipulação direta do DOM e QE DOM do Premiere Pro (inserção de MOGRTs/Trays, captura de frames para o conta-gotas, aplicação de efeitos/transições e edição de propriedades). |
 | **4. Ponte UXP &amp; ControlSurface** | `uxp-bridge/` (`com.albert.bridge` v0.1.0) &amp; `native/control-surface/` (`Albert_ControlSurface.acsrf`) | Ponte loopback (`127.0.0.1`, `x-albert-token`) + fila em `%LOCALAPPDATA%\Albert\uxp-bridge` para inspeção/clonagem no Premiere 25+, e pipe `AlbertControlSurface` para ações nativas como `cmd.clip.adjustmentlayer`. |
 | **Empacotamento &amp; Setup** | `installer/` (`InstallerWindow.cs`, `InstallerCore.cs`) &amp; `scripts/` (`build-installer.mjs`, `pack-zxp.mjs`, `deploy-cep.mjs`, `albert-swap.ps1`) | Empacotamento offline verificado (`AlbertPayload.zip`), compilação do setup x64 WPF, geração de hashes SHA-256 e `albert-update.json`. |
 
@@ -207,7 +212,7 @@ npm run dev
 # Checagem estrita de tipos (TypeScript)
 npm run typecheck
 
-# Suíte de testes automatizados (Vitest — estado atual: 46 arquivos / 385 testes passando)
+# Suíte de testes automatizados (Vitest — 46 arquivos / 398 testes; teste de geração de mídia requer ffmpeg no PATH)
 npm test
 
 # Build completo (typecheck + cliente CEP + host ExtendScript)
@@ -216,7 +221,7 @@ npm run build
 # Build + implantação direta nas pastas locais de CEP e UXP Bridge
 npm run deploy
 
-# Compilar exclusivamente o instalador Windows (dist/release/Albert-Setup-1.1.0.exe)
+# Compilar exclusivamente o instalador Windows (dist/release/Albert-Setup-1.1.1.exe)
 npm run pack:installer
 
 # Empacotar release completa em dist/release/ (.zip, .exe, .sha256 e albert-update.json)
@@ -237,7 +242,7 @@ npm run pack
 
 <br />
 
-**Albert v1.1.0** — Feito para editores que tratam a timeline como ofício.
+**Albert v1.1.1** — Feito para editores que tratam a timeline como ofício.
 <br />
 *Comunicação 100% local · Zero telemetria · Offline-first.*
 

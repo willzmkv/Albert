@@ -1,8 +1,9 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../src/client/state/useAlbertStore', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/client/state/useAlbertStore')>();
@@ -19,6 +20,8 @@ vi.mock('../src/client/state/useAlbertStore', async (importOriginal) => {
 
 import { App } from '../src/client/App';
 import { EffectsPanel } from '../src/client/components/EffectsPanel';
+import { TopBar } from '../src/client/components/TopBar';
+import { computeTopBarLayout } from '../src/client/components/topBarLayout';
 import { ValetSlotEditorModal } from '../src/client/components/ValetSlotEditorModal';
 import { useAlbertStore } from '../src/client/state/useAlbertStore';
 import {
@@ -40,6 +43,25 @@ import {
   setActiveInternalEffectDrag,
 } from '../src/client/workspace/effectDragBridge';
 import { hostApi } from '../src/client/cepBridge';
+
+const prevWsLocalAppData = process.env.LOCALAPPDATA;
+let wsSuiteAppDataDir = '';
+
+beforeAll(() => {
+  wsSuiteAppDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'albert-ws-suite-appdata-'));
+  process.env.LOCALAPPDATA = wsSuiteAppDataDir;
+});
+
+afterAll(() => {
+  if (prevWsLocalAppData === undefined) {
+    delete process.env.LOCALAPPDATA;
+  } else {
+    process.env.LOCALAPPDATA = prevWsLocalAppData;
+  }
+  if (wsSuiteAppDataDir) {
+    fs.rmSync(wsSuiteAppDataDir, { recursive: true, force: true });
+  }
+});
 
 describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
   let prevLanguageConfig: ReturnType<typeof useAlbertStore.getState>['config'] | null = null;
@@ -762,12 +784,11 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
     const prevExpanded = prevState.expandedEffectFolders;
 
     try {
+      useAlbertStore.getState().updateConfig({
+        language: 'en',
+        pinnedEffectFolders: [],
+      });
       useAlbertStore.setState({
-        config: {
-          ...prevConfig,
-          language: 'en',
-          pinnedEffectFolders: [],
-        },
         effectsCatalog: {
           videoEffects: ['Gaussian Blur', 'Warp Stabilizer'],
           audioEffects: ['Parametric Equalizer'],
@@ -931,5 +952,81 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
         valetPrefillSlot: prevPrefill,
       });
     }
+  });
+
+  it('keeps brand-pill and module tabs locked in non-wrapping .topbar-lead even when selection badges are visible', () => {
+    const prevState = useAlbertStore.getState();
+    try {
+      useAlbertStore.setState({
+        selectionRaw: {
+          hasSequence: true,
+          sequenceID: 'seq-1',
+          sequenceName: 'Main',
+          editableClips: [{ nodeId: 'm1', name: 'MOGRT', controls: [] }, { nodeId: 'm2', name: 'MOGRT 2', controls: [] }],
+        } as unknown as ReturnType<typeof useAlbertStore.getState>['selectionRaw'],
+        clipEffectsState: {
+          hasClip: true,
+          clipName: 'C0563.MP4',
+          components: [{}, {}],
+        } as unknown as ReturnType<typeof useAlbertStore.getState>['clipEffectsState'],
+        animatedPropsState: {
+          hasClip: true,
+          properties: [{}, {}],
+        } as unknown as ReturnType<typeof useAlbertStore.getState>['animatedPropsState'],
+      });
+      const html = renderToStaticMarkup(React.createElement(TopBar));
+      expect(html).toContain('<div class="topbar-lead"><div class="brand-pill"');
+      expect(html).toContain('<span class="tab-badge">2</span>');
+
+      const css = fs.readFileSync(
+        path.resolve(__dirname, '../src/client/styles/theme.css'),
+        'utf8',
+      );
+      expect(css).toMatch(/\.topbar\s*\{[^}]*flex-wrap:\s*nowrap/s);
+      expect(css).toMatch(/\.topbar-lead\s*\{[^}]*flex-wrap:\s*nowrap/s);
+      expect(css).toMatch(/\.brand-pill\s*\{[^}]*flex-shrink:\s*0/s);
+      expect(css).toMatch(/\.tab-badge\s*\{[^}]*flex-shrink:\s*0/s);
+    } finally {
+      useAlbertStore.setState({
+        selectionRaw: prevState.selectionRaw,
+        clipEffectsState: prevState.clipEffectsState,
+        animatedPropsState: prevState.animatedPropsState,
+      });
+    }
+  });
+
+  it('switches TopBar seamlessly from full labels -> icon-only -> + overflow menu across all widths without wrapping', () => {
+    const badges = { edit: 1, controls: 3, curves: 2 };
+
+    // 1. Wide desktop panel: full labeled mode
+    const wide = computeTopBarLayout(1240, 'controls', badges, 2);
+    expect(wide.mode).toBe('full');
+    expect(wide.showTabLabels).toBe(true);
+    expect(wide.showBrandText).toBe(true);
+    expect(wide.overflowModules).toEqual([]);
+    expect(wide.overflowOptions).toEqual([]);
+
+    // 2. Medium Premiere width (~900px where screenshot previously wrapped onto 2 lines):
+    //    all 8 tool icons + all options stay on ONE line
+    const medium = computeTopBarLayout(900, 'browse', badges, 1);
+    expect(medium.mode).toBe('icons');
+    expect(medium.showTabLabels).toBe(false);
+    expect(medium.visibleModules).toHaveLength(8);
+    expect(medium.overflowModules).toEqual([]);
+    expect(medium.overflowOptions).toEqual([]);
+
+    // 3. Narrow portrait panel (~420px): shows subset of tool icons + '+' overflow button, keeping activeTab directly visible
+    const portrait = computeTopBarLayout(420, 'valet', badges, 1);
+    expect(portrait.mode).toBe('overflow');
+    expect(portrait.visibleModules).toContain('valet');
+    expect(portrait.overflowModules.length).toBeGreaterThan(0);
+    expect(portrait.overflowOptions).toEqual([]);
+
+    // 4. Ultra-narrow sidebar (~280px): keeps Concierge/Settings on row and folds secondary options into '+' menu
+    const tiny = computeTopBarLayout(280, 'curves', badges, 1);
+    expect(tiny.mode).toBe('overflow');
+    expect(tiny.visibleModules).toContain('curves');
+    expect(tiny.overflowModules.length).toBeGreaterThan(0);
+    expect(tiny.overflowOptions).toEqual(['layouts', 'favorites', 'addFolder', 'refresh']);
   });
 });

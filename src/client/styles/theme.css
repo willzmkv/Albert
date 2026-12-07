@@ -75,15 +75,29 @@ textarea {
 
 /* Top bar */
 .topbar {
+  position: relative;
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 5px 6px;
-  padding: 6px 8px;
+  justify-content: space-between;
+  flex-wrap: nowrap;
+  gap: 6px;
+  padding: 5px 8px;
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
   min-width: 0;
+  overflow: visible;
+}
+
+.topbar-lead {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: visible;
 }
 
 .topbar-tools {
@@ -92,17 +106,20 @@ textarea {
   gap: 4px;
   margin-left: auto;
   flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .brand-pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
+  white-space: nowrap;
   font-weight: 700;
   font-size: 12px;
   letter-spacing: 0.02em;
   color: var(--text-primary);
-  padding-right: 6px;
+  padding-right: 4px;
 }
 
 .brand-logo-svg {
@@ -115,13 +132,15 @@ textarea {
 .tabs {
   display: flex;
   flex-wrap: nowrap;
+  align-items: center;
+  flex: 0 1 auto;
   background: var(--bg-input);
   border-radius: var(--radius-sm);
   padding: 2px;
   border: 1px solid var(--border-subtle);
   min-width: 0;
   max-width: 100%;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .tab-btn {
@@ -139,6 +158,10 @@ textarea {
   flex-shrink: 1;
   min-width: 0;
   overflow: hidden;
+}
+
+.tab-btn svg {
+  flex-shrink: 0;
 }
 
 .tab-label {
@@ -163,8 +186,113 @@ textarea {
   font-size: 10px;
   font-weight: 700;
   border-radius: 2px;
-  padding: 0 5px;
-  line-height: 15px;
+  padding: 0 4px;
+  line-height: 14px;
+  flex-shrink: 0;
+}
+
+.topbar.is-hide-brand .brand-name {
+  display: none;
+}
+
+.topbar.is-hide-brand .brand-pill {
+  padding-right: 0;
+}
+
+.topbar.is-icon-tabs .tab-label {
+  display: none;
+}
+
+.topbar.is-icon-tabs .tab-btn {
+  padding: 4px 6px;
+  gap: 3px;
+}
+
+.topbar.is-icon-tabs .tab-badge {
+  font-size: 9px;
+  padding: 0 3px;
+  line-height: 13px;
+}
+
+.topbar.is-compact-layouts .ws-layouts-btn-label {
+  display: none;
+}
+
+.topbar.is-compact-layouts .ws-layouts-btn {
+  padding: 0 5px !important;
+  gap: 2px;
+}
+
+.topbar-overflow-wrap {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.topbar-overflow-btn {
+  position: relative;
+  padding: 4px 6px;
+  color: var(--text-secondary);
+}
+
+.topbar-overflow-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.topbar-overflow-popover {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  z-index: 60;
+  width: min(215px, calc(100vw - 14px));
+  padding: 6px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.topbar.is-ultra-narrow .topbar-overflow-wrap {
+  position: static;
+}
+
+.topbar.is-ultra-narrow .topbar-overflow-popover {
+  left: 6px;
+  right: 6px;
+  width: auto;
+  max-width: 240px;
+}
+
+.topbar-overflow-item.active {
+  background: var(--bg-input);
+  color: var(--text-primary);
+}
+
+.topbar-overflow-item.in-pane {
+  color: #b9d5ff;
+}
+
+.topbar-overflow-item-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.topbar-floating-layouts-wrap {
+  position: absolute;
+  right: 8px;
+  top: 100%;
+  z-index: 62;
 }
 
 .search-box {
@@ -3547,6 +3675,15 @@ textarea {
   padding-top: 44px;
 }
 
+.ws-cmd-backdrop.is-dragging {
+  pointer-events: none;
+  background: rgba(8, 9, 13, 0.14);
+}
+
+.ws-cmd-backdrop.is-dragging .concierge-modal {
+  opacity: 0.28;
+}
+
 .ws-cmd-modal {
   width: min(460px, calc(100vw - 24px));
   background: #171920;
@@ -3633,6 +3770,16 @@ textarea {
 .ws-cmd-item:hover {
   background: rgba(61, 139, 255, 0.16);
   color: #ffffff;
+}
+
+.ws-cmd-item[draggable='true'] {
+  -webkit-user-drag: element;
+  user-select: none;
+  cursor: grab;
+}
+
+.ws-cmd-item[draggable='true']:active {
+  cursor: grabbing;
 }
 
 .ws-cmd-item-label {
@@ -3814,6 +3961,27 @@ textarea {
     height: 100%;
     overflow-y: auto;
     overflow-x: hidden;
+  }
+}
+
+@container albert-shell (max-width: 920px) {
+  .topbar-lead {
+    gap: 4px;
+  }
+
+  .brand-pill {
+    gap: 5px;
+    padding-right: 2px;
+  }
+
+  .tab-btn {
+    padding: 4px 6px;
+    gap: 4px;
+    font-size: 11px;
+  }
+
+  .tab-label {
+    display: none;
   }
 }
 
@@ -4765,6 +4933,27 @@ textarea {
 
   .curves-footer-actions {
     flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 920px) {
+  .topbar-lead {
+    gap: 4px;
+  }
+
+  .brand-pill {
+    gap: 5px;
+    padding-right: 2px;
+  }
+
+  .tab-btn {
+    padding: 4px 6px;
+    gap: 4px;
+    font-size: 11px;
+  }
+
+  .tab-label {
+    display: none;
   }
 }
 

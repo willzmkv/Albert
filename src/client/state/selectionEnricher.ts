@@ -73,6 +73,62 @@ function decodeParamValue(
   return param.value;
 }
 
+function scoreParamMatch(param: RawClipParam, ctrl: MogrtControlDef): number {
+  if (ctrl.type === MogrtControlType.Text) {
+    if (param.isTextJson) return 4;
+    if (!param.isColor && typeof param.value === 'string' && param.value.trim().startsWith('{')) {
+      return 2;
+    }
+    return 0;
+  }
+  if (ctrl.type === MogrtControlType.Color) {
+    return param.isColor ? 4 : 0;
+  }
+  if (ctrl.type === MogrtControlType.Point2D || ctrl.type === MogrtControlType.Point2DExt) {
+    if (!param.isColor && !param.isTextJson && Array.isArray(param.value)) return 4;
+    return !param.isColor && !param.isTextJson ? 1 : 0;
+  }
+  if (ctrl.type === MogrtControlType.Checkbox) {
+    if (!param.isColor && !param.isTextJson && typeof param.value === 'boolean') return 4;
+    if (!param.isColor && !param.isTextJson && typeof param.value === 'number') return 2;
+    return 0;
+  }
+  if (
+    ctrl.type === MogrtControlType.Slider ||
+    ctrl.type === MogrtControlType.Angle ||
+    ctrl.type === MogrtControlType.Dropdown
+  ) {
+    if (!param.isColor && !param.isTextJson && typeof param.value === 'number') return 4;
+    return 0;
+  }
+  return 1;
+}
+
+function pickBestCandidate(
+  candidates: RawClipParam[],
+  ctrl: MogrtControlDef,
+): RawClipParam | undefined {
+  if (candidates.length === 0) return undefined;
+  let best: RawClipParam | undefined;
+  let bestScore = -1;
+  for (const cand of candidates) {
+    const score = scoreParamMatch(cand, ctrl);
+    if (score > bestScore) {
+      bestScore = score;
+      best = cand;
+    }
+  }
+  // Never bind a Text or Color control to an incompatible Group/primitive property
+  // that happens to share the same displayName (e.g. Group "Text" vs Text "Text").
+  if (
+    (ctrl.type === MogrtControlType.Text || ctrl.type === MogrtControlType.Color) &&
+    bestScore <= 0
+  ) {
+    return undefined;
+  }
+  return best;
+}
+
 function matchControlToParam(
   ctrl: MogrtControlDef,
   clip: RawSelectedClipInfo,
@@ -81,22 +137,24 @@ function matchControlToParam(
 ): RawClipParam | undefined {
   if (directAligned) {
     const direct = clip.params[ctrl.index];
-    if (direct && !usedParamIndices.has(direct.index)) {
+    if (direct && !usedParamIndices.has(direct.index) && scoreParamMatch(direct, ctrl) > 0) {
       usedParamIndices.add(direct.index);
       return direct;
     }
   }
-  const exact = clip.params.find(
+  const exactCandidates = clip.params.filter(
     (p) => !usedParamIndices.has(p.index) && p.displayName === ctrl.name,
   );
+  const exact = pickBestCandidate(exactCandidates, ctrl);
   if (exact) {
     usedParamIndices.add(exact.index);
     return exact;
   }
   const lowName = ctrl.name.trim().toLowerCase();
-  const fuzzy = clip.params.find(
+  const fuzzyCandidates = clip.params.filter(
     (p) => !usedParamIndices.has(p.index) && p.displayName.trim().toLowerCase() === lowName,
   );
+  const fuzzy = pickBestCandidate(fuzzyCandidates, ctrl);
   if (fuzzy) {
     usedParamIndices.add(fuzzy.index);
     return fuzzy;
@@ -129,6 +187,9 @@ function buildSingleClipNodes(
 
     for (const ctrl of def.controls) {
       if (ctrl.type === MogrtControlType.Group) {
+        if (directAligned && clip.params[ctrl.index]?.displayName === ctrl.name) {
+          usedParamIndices.add(ctrl.index);
+        }
         nodeById.set(ctrl.id, {
           id: `grp-${ctrl.id}`,
           name: ctrl.name,

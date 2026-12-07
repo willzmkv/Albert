@@ -82,6 +82,136 @@ export function getControlSurfaceStatusPath(localAppDataOverride?: string): stri
   return path.join(baseLocalAppData, 'Albert', 'controlsurface', 'status.json');
 }
 
+export function getControlSurfaceHotkeyPath(localAppDataOverride?: string): string {
+  const path = getNodeModule('path');
+  return path.join(path.dirname(getControlSurfaceStatusPath(localAppDataOverride)), 'hotkey.json');
+}
+
+export function getControlSurfaceRecorderLockPath(localAppDataOverride?: string): string {
+  const path = getNodeModule('path');
+  return path.join(path.dirname(getControlSurfaceStatusPath(localAppDataOverride)), 'recorder.lock');
+}
+
+export interface ControlSurfaceHotkeyEvent {
+  version?: number;
+  seq: number;
+  mode: 'concierge' | 'cmd';
+  shortcut?: string;
+  timestampMs?: number;
+}
+
+export function setControlSurfaceHotkeyRecorderActive(
+  active: boolean,
+  localAppDataOverride?: string,
+): void {
+  try {
+    const fs = getNodeModule('fs');
+    const lockPath = getControlSurfaceRecorderLockPath(localAppDataOverride);
+    if (active) {
+      writeAtomicUtf8(lockPath, String(Date.now()));
+    } else if (fs.existsSync(lockPath)) {
+      fs.unlinkSync(lockPath);
+    }
+  } catch {
+    // Ignore recorder lock errors outside Node/CEP
+  }
+}
+
+export function readControlSurfaceHotkeyEvent(
+  hotkeyPathOverride?: string,
+  localAppDataOverride?: string,
+): ControlSurfaceHotkeyEvent | null {
+  try {
+    const fs = getNodeModule('fs');
+    const targetPath = hotkeyPathOverride || getControlSurfaceHotkeyPath(localAppDataOverride);
+    if (!fs.existsSync(targetPath)) return null;
+    const raw = fs.readFileSync(targetPath, 'utf8').replace(/^\uFEFF/, '').trim();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ControlSurfaceHotkeyEvent>;
+    const seq = typeof parsed?.seq === 'number' && Number.isFinite(parsed.seq) ? parsed.seq : 0;
+    if (seq <= 0) return null;
+    const mode = parsed.mode === 'cmd' ? 'cmd' : 'concierge';
+    return {
+      version: typeof parsed.version === 'number' ? parsed.version : 1,
+      seq,
+      mode,
+      shortcut: typeof parsed.shortcut === 'string' ? parsed.shortcut : undefined,
+      timestampMs: typeof parsed.timestampMs === 'number' ? parsed.timestampMs : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function startControlSurfaceHotkeyWatcher(
+  onHotkey: (event: ControlSurfaceHotkeyEvent) => void,
+  options?: { localAppData?: string; pollMs?: number },
+): () => void {
+  let stopped = false;
+  let lastSeq = 0;
+  let fsWatcher: { close?: () => void } | null = null;
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+  try {
+    const fs = getNodeModule('fs');
+    const path = getNodeModule('path');
+    const hotkeyPath = getControlSurfaceHotkeyPath(options?.localAppData);
+    const dir = path.dirname(hotkeyPath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+
+    const initial = readControlSurfaceHotkeyEvent(hotkeyPath);
+    if (initial && initial.seq > 0) {
+      lastSeq = initial.seq;
+    }
+
+    const checkForNewHotkey = () => {
+      if (stopped) return;
+      const evt = readControlSurfaceHotkeyEvent(hotkeyPath);
+      if (!evt || evt.seq <= lastSeq) return;
+      lastSeq = evt.seq;
+      try {
+        onHotkey(evt);
+      } catch {
+        // Ignore handler exceptions inside file watcher
+      }
+    };
+
+    try {
+      fsWatcher = fs.watch(dir, (_evType, fileName) => {
+        const fname = typeof fileName === 'string' ? fileName.toLowerCase() : '';
+        if (!fname || fname === 'hotkey.json') {
+          checkForNewHotkey();
+        }
+      });
+    } catch {
+      fsWatcher = null;
+    }
+
+    const pollMs = Math.max(80, options?.pollMs ?? 250);
+    pollTimer = setInterval(checkForNewHotkey, pollMs);
+    if (pollTimer && typeof (pollTimer as { unref?: () => void }).unref === 'function') {
+      (pollTimer as { unref: () => void }).unref();
+    }
+  } catch {
+    // Ignore watcher setup failures outside Node/CEP
+  }
+
+  return () => {
+    stopped = true;
+    try {
+      fsWatcher?.close?.();
+    } catch {
+      // Ignore close error
+    }
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  };
+}
+
 export function getControlSurfaceInstallPaths(): {
   installedAcsrfPath: string;
   installerScriptPath: string;

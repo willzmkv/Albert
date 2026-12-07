@@ -228,4 +228,207 @@ inline std::string BuildExecAckJson(
   return oss.str();
 }
 
+constexpr unsigned int kHotkeyModAlt = 0x0001;
+constexpr unsigned int kHotkeyModControl = 0x0002;
+constexpr unsigned int kHotkeyModShift = 0x0004;
+constexpr unsigned int kHotkeyModNoRepeat = 0x4000;
+
+inline std::string ToLowerAscii(const std::string& raw) {
+  std::string out;
+  out.reserve(raw.size());
+  for (unsigned char c : raw) {
+    if (c >= 'A' && c <= 'Z') {
+      out.push_back(static_cast<char>(c - 'A' + 'a'));
+    } else {
+      out.push_back(static_cast<char>(c));
+    }
+  }
+  return out;
+}
+
+inline bool ParseWin32HotkeySpec(
+    const std::string& raw,
+    unsigned int& outModifiers,
+    unsigned int& outVk,
+    std::string& outCanonical) {
+  outModifiers = 0;
+  outVk = 0;
+  outCanonical.clear();
+
+  const std::string clean = TrimAscii(raw);
+  if (clean.empty()) return false;
+
+  bool ctrl = false;
+  bool shift = false;
+  bool alt = false;
+  std::string mainKeyRaw;
+
+  std::size_t pos = 0;
+  while (pos <= clean.size()) {
+    std::size_t plusPos = clean.find('+', pos);
+    std::string token = TrimAscii(
+        plusPos == std::string::npos ? clean.substr(pos) : clean.substr(pos, plusPos - pos));
+    if (!token.empty()) {
+      std::string low = ToLowerAscii(token);
+      if (low == "ctrl" || low == "control" || low == "cmd" || low == "meta") {
+        ctrl = true;
+      } else if (low == "shift") {
+        shift = true;
+      } else if (low == "alt" || low == "option") {
+        alt = true;
+      } else {
+        if (!mainKeyRaw.empty()) return false;
+        mainKeyRaw = token;
+      }
+    }
+    if (plusPos == std::string::npos) break;
+    pos = plusPos + 1;
+  }
+
+  if (mainKeyRaw.empty()) return false;
+
+  const std::string lowKey = ToLowerAscii(mainKeyRaw);
+  std::string canonKey;
+  unsigned int vk = 0;
+  bool isFnKey = false;
+
+  if (lowKey == "space" || lowKey == "spacebar") {
+    vk = 0x20;
+    canonKey = "Space";
+  } else if (lowKey == "esc" || lowKey == "escape") {
+    vk = 0x1B;
+    canonKey = "Escape";
+  } else if (lowKey == "tab") {
+    vk = 0x09;
+    canonKey = "Tab";
+  } else if (lowKey == "enter" || lowKey == "return") {
+    vk = 0x0D;
+    canonKey = "Enter";
+  } else if (lowKey == "backspace") {
+    vk = 0x08;
+    canonKey = "Backspace";
+  } else if (lowKey == "delete" || lowKey == "del") {
+    vk = 0x2E;
+    canonKey = "Delete";
+  } else if (lowKey == "arrowup" || lowKey == "up") {
+    vk = 0x26;
+    canonKey = "ArrowUp";
+  } else if (lowKey == "arrowdown" || lowKey == "down") {
+    vk = 0x28;
+    canonKey = "ArrowDown";
+  } else if (lowKey == "arrowleft" || lowKey == "left") {
+    vk = 0x25;
+    canonKey = "ArrowLeft";
+  } else if (lowKey == "arrowright" || lowKey == "right") {
+    vk = 0x27;
+    canonKey = "ArrowRight";
+  } else if (lowKey.size() >= 2 && lowKey[0] == 'f') {
+    int fnNum = 0;
+    bool allDigits = true;
+    for (std::size_t i = 1; i < lowKey.size(); ++i) {
+      if (lowKey[i] < '0' || lowKey[i] > '9') {
+        allDigits = false;
+        break;
+      }
+      fnNum = fnNum * 10 + (lowKey[i] - '0');
+    }
+    if (allDigits && fnNum >= 1 && fnNum <= 12) {
+      vk = static_cast<unsigned int>(0x70 + fnNum - 1);
+      canonKey = "F" + std::to_string(fnNum);
+      isFnKey = true;
+    }
+  } else if (lowKey.size() == 4 && lowKey.rfind("num", 0) == 0 && lowKey[3] >= '0' && lowKey[3] <= '9') {
+    vk = static_cast<unsigned int>(0x60 + (lowKey[3] - '0'));
+    canonKey = std::string("Num") + lowKey[3];
+  } else if (mainKeyRaw.size() == 1) {
+    char c = mainKeyRaw[0];
+    if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+    if (c >= 'A' && c <= 'Z') {
+      vk = static_cast<unsigned int>(c);
+      canonKey.assign(1, c);
+    } else if (c >= '0' && c <= '9') {
+      vk = static_cast<unsigned int>(c);
+      canonKey.assign(1, c);
+    } else {
+      switch (c) {
+        case ';': vk = 0xBA; break;
+        case '=': vk = 0xBB; break;
+        case ',': vk = 0xBC; break;
+        case '-': vk = 0xBD; break;
+        case '.': vk = 0xBE; break;
+        case '/': vk = 0xBF; break;
+        case '`': vk = 0xC0; break;
+        case '[': vk = 0xDB; break;
+        case '\\': vk = 0xDC; break;
+        case ']': vk = 0xDD; break;
+        case '\'': vk = 0xDE; break;
+        default: break;
+      }
+      if (vk != 0) canonKey.assign(1, c);
+    }
+  }
+
+  if (vk == 0 || canonKey.empty()) return false;
+  if (!ctrl && !alt && !isFnKey) return false;
+
+  unsigned int mods = 0;
+  if (ctrl) mods |= kHotkeyModControl;
+  if (shift) mods |= kHotkeyModShift;
+  if (alt) mods |= kHotkeyModAlt;
+
+  std::string canon;
+  if (ctrl) canon += "Ctrl+";
+  if (shift) canon += "Shift+";
+  if (alt) canon += "Alt+";
+  canon += canonKey;
+
+  outModifiers = mods;
+  outVk = vk;
+  outCanonical = canon;
+  return true;
+}
+
+inline void ExtractConciergeShortcutsFromConfigJson(
+    const std::string& json,
+    std::string& outConcierge,
+    std::string& outCommand) {
+  outConcierge = "Ctrl+Alt+K";
+  outCommand = "Ctrl+Shift+P";
+
+  std::string val;
+  bool found = false;
+  if (ExtractJsonStringField(json, "conciergeShortcut", val, found) && found) {
+    unsigned int m = 0, vk = 0;
+    std::string canon;
+    if (ParseWin32HotkeySpec(val, m, vk, canon)) {
+      outConcierge = canon;
+    }
+  }
+
+  val.clear();
+  found = false;
+  if (ExtractJsonStringField(json, "conciergeCommandShortcut", val, found) && found) {
+    unsigned int m = 0, vk = 0;
+    std::string canon;
+    if (ParseWin32HotkeySpec(val, m, vk, canon)) {
+      outCommand = canon;
+    }
+  }
+}
+
+inline std::string BuildHotkeyEventJson(
+    unsigned long long seq,
+    const std::string& mode,
+    const std::string& shortcut,
+    unsigned long long timestampMs) {
+  std::ostringstream oss;
+  oss << "{\"version\":1"
+      << ",\"seq\":" << seq
+      << ",\"mode\":\"" << JsonEscape(mode) << "\""
+      << ",\"shortcut\":\"" << JsonEscape(shortcut) << "\""
+      << ",\"timestampMs\":" << timestampMs
+      << "}\n";
+  return oss.str();
+}
+
 } // namespace albert_cs

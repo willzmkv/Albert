@@ -34,7 +34,12 @@ export const App: React.FC = () => {
   const cleanupDockDragRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
-    initialize().catch(() => {});
+    initialize().catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg) {
+        useAlbertStore.setState({ errorMessage: msg });
+      }
+    });
   }, [initialize]);
 
   useEffect(() => () => cleanupDockDragRef.current?.(), []);

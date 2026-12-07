@@ -23,7 +23,7 @@ var MATCHNAME_ALIASES: Record<string, string[]> = {
   'AE.ADBE Mirror': ['Mirror', 'Espelhar'],
   'AE.ADBE Posterize Time': ['Posterize Time', 'Tempo de posteriza\u00e7\u00e3o'],
   'AE.ADBE Warp Stabilizer': ['Warp Stabilizer', 'Estabilizador de distor\u00e7\u00e3o'],
-  'AE.AE_Impact_Push': ['Push', 'Impact Push', 'Push (Legacy)', 'Empurrar'],
+  'AE.AE_Impact_Push': ['Impact Push', 'FI: Push', 'Push', 'Push (Legacy)', 'Empurrar'],
   'AE.AE_Impact_Glitch': ['Glitch', 'Impact Glitch', 'FI: Glitch 2.0 Impacts'],
   'AE.AE_Impact_Dissolve': ['Cross Dissolve', 'Dissolve'],
   'AE.AE_Impact_VHS_Damage': ['VHS Damage', 'Impact VHS Damage'],
@@ -423,9 +423,38 @@ function lookupQeItemWithMeta(
   }
 
   // 2. Fallback to displayName / leaf matching via installed QE list(false), then direct getter(cand)
+  var vendorToken = '';
+  if (matchName) {
+    if (matchName.indexOf('Impact') >= 0) vendorToken = 'impact';
+    else if (matchName.indexOf('BCC') >= 0) vendorToken = 'bcc';
+  }
+  var isAdobeBuiltinMatch = Boolean(matchName && matchName.indexOf('AE.ADBE ') === 0);
+
   if (typeof qe.project[listFnName] === 'function') {
     try {
       var list = toStringList(qe.project[listFnName](false));
+      // Pass 0: for third-party plugins (e.g. AE.AE_Impact_Push), prefer vendor-qualified list entries first
+      // so Film Impact\Push is never overshadowed by Adobe's built-in "Push".
+      if (vendorToken) {
+        for (var kv = 0; kv < candidates.length; kv++) {
+          var normCandV = normalizeLookupKey(candidates[kv]);
+          if (!normCandV) continue;
+          for (var lv = 0; lv < list.length; lv++) {
+            var rawV = String(list[lv] || '');
+            var slashV = Math.max(rawV.lastIndexOf('/'), rawV.lastIndexOf('\\'));
+            var leafV = slashV >= 0 ? rawV.substring(slashV + 1) : rawV;
+            if (
+              normalizeLookupKey(rawV).indexOf(vendorToken) >= 0 &&
+              (normalizeLookupKey(rawV) === normCandV || normalizeLookupKey(leafV) === normCandV)
+            ) {
+              var matchedV = qe.project[getterName](list[lv]);
+              if (matchedV && !isEmptyQeStub(matchedV)) {
+                return { item: matchedV, via: 'displayName' };
+              }
+            }
+          }
+        }
+      }
       for (var k = 0; k < candidates.length; k++) {
         var normCand = normalizeLookupKey(candidates[k]);
         if (!normCand) continue;
@@ -446,6 +475,18 @@ function lookupQeItemWithMeta(
           var rawListEntry = String(list[l2] || '');
           var slashIdx = Math.max(rawListEntry.lastIndexOf('/'), rawListEntry.lastIndexOf('\\'));
           var leaf = slashIdx >= 0 ? rawListEntry.substring(slashIdx + 1) : rawListEntry;
+          if (slashIdx >= 0 && isAdobeBuiltinMatch) {
+            var prefixKey = normalizeLookupKey(rawListEntry.substring(0, slashIdx));
+            if (
+              prefixKey.indexOf('impact') >= 0 ||
+              prefixKey.indexOf('bcc') >= 0 ||
+              prefixKey.indexOf('boris') >= 0 ||
+              prefixKey.indexOf('sapphire') >= 0 ||
+              prefixKey.indexOf('universe') >= 0
+            ) {
+              continue;
+            }
+          }
           if (normalizeLookupKey(leaf) === normCand2) {
             var matchedLeaf = qe.project[getterName](list[l2]);
             if (matchedLeaf && !isEmptyQeStub(matchedLeaf)) {
@@ -485,8 +526,14 @@ function buildPluginLookupCandidates(
 ): string[] {
   var candidates: string[] = [];
   var cleanDisp = trimSpaces(displayName);
-  if (cleanDisp) candidates.push(cleanDisp);
-  if (displayName && displayName !== cleanDisp) candidates.push(displayName);
+  var lowDisp = cleanDisp.toLowerCase();
+  var isImpactMatch = Boolean(matchName && matchName.indexOf('Impact') >= 0);
+  var deferGenericDisp = isImpactMatch && lowDisp.indexOf('impact') < 0;
+
+  if (!deferGenericDisp) {
+    if (cleanDisp) candidates.push(cleanDisp);
+    if (displayName && displayName !== cleanDisp) candidates.push(displayName);
+  }
   if (instanceName && instanceName !== displayName && instanceName !== cleanDisp) {
     candidates.push(instanceName);
   }
@@ -496,8 +543,12 @@ function buildPluginLookupCandidates(
       candidates.push(al[a]);
     }
   }
-  if (matchName && matchName.indexOf('Impact') >= 0 && cleanDisp && cleanDisp.indexOf('Impact') !== 0) {
+  if (isImpactMatch && cleanDisp && lowDisp.indexOf('impact') < 0) {
     candidates.push('Impact ' + cleanDisp);
+  }
+  if (deferGenericDisp) {
+    if (cleanDisp) candidates.push(cleanDisp);
+    if (displayName && displayName !== cleanDisp) candidates.push(displayName);
   }
   if (matchName) {
     var rawNoAe = matchName.replace(/^AE\./, '');
@@ -1648,7 +1699,7 @@ function transitionDescsEqual(
   a: { nodeId: string; name: string; startTicks: string; endTicks: string },
   b: { nodeId: string; name: string; startTicks: string; endTicks: string },
 ): boolean {
-  if (a.nodeId && b.nodeId) {
+  if (a.nodeId || b.nodeId) {
     return a.nodeId === b.nodeId && a.name === b.name;
   }
   return a.name === b.name && a.startTicks === b.startTicks && a.endTicks === b.endTicks;
@@ -1733,6 +1784,9 @@ function findNewlyAddedTransitionItem(
     }
   }
   if (bestNew) return bestNew;
+  if (afterList.length > beforeList.length) {
+    return afterList[afterList.length - 1];
+  }
 
   var bestNear: any = null;
   var bestNearDist = Infinity;
@@ -1748,48 +1802,281 @@ function findNewlyAddedTransitionItem(
   return bestNear || afterList[afterList.length - 1];
 }
 
+var TRANS_PARAM_ALIAS_GROUPS: string[][] = [
+  ['direction', 'direcao', 'orientacao', 'orientation', 'edge', 'borda', 'push edge', 'borda do empurrao', 'lado', 'side'],
+  ['reverse', 'inverter', 'reverter', 'invert', 'swap', 'trocar'],
+  ['alignment', 'alinhamento'],
+  ['border width', 'largura da borda', 'espessura da borda', 'stroke width'],
+  ['border color', 'cor da borda', 'stroke color'],
+  ['start', 'inicio', 'comeco'],
+  ['end', 'fim', 'final'],
+  ['angle', 'angulo'],
+  ['motion blur', 'desfoque de movimento', 'motionblur'],
+  ['ease', 'suavidade', 'suavizacao', 'easing', 'smoothness'],
+  ['softness', 'feather', 'difusao', 'maciez'],
+  ['show actual sources', 'mostrar origens reais', 'mostrar fontes reais', 'actual sources'],
+  ['speed', 'velocidade', 'rate', 'taxa'],
+  ['intensity', 'intensidade', 'strength', 'forca', 'amount', 'quantidade'],
+  ['center', 'centro', 'origin', 'origem', 'point', 'ponto'],
+  ['scale', 'escala', 'zoom'],
+  ['slide', 'deslizar'],
+];
+
+function foldLatinDiacritics(str: string): string {
+  return String(str || '')
+    .replace(/[\u00e0-\u00e5\u00c0-\u00c5]/g, 'a')
+    .replace(/[\u00e8-\u00eb\u00c8-\u00cb]/g, 'e')
+    .replace(/[\u00ec-\u00ef\u00cc-\u00cf]/g, 'i')
+    .replace(/[\u00f2-\u00f6\u00d2-\u00d6]/g, 'o')
+    .replace(/[\u00f9-\u00fc\u00d9-\u00dc]/g, 'u')
+    .replace(/[\u00e7\u00c7]/g, 'c')
+    .replace(/[\u00f1\u00d1]/g, 'n');
+}
+
+function normalizeAliasKey(str: string): string {
+  return foldLatinDiacritics(normalizeLookupKey(str));
+}
+
+function getTransParamCandidateKeys(displayName: string): string[] {
+  var base = normalizeAliasKey(displayName);
+  var out: string[] = [];
+  if (base) out.push(base);
+  for (var g = 0; g < TRANS_PARAM_ALIAS_GROUPS.length; g++) {
+    var grp = TRANS_PARAM_ALIAS_GROUPS[g];
+    var hit = false;
+    for (var i = 0; i < grp.length; i++) {
+      if (grp[i] === base) {
+        hit = true;
+        break;
+      }
+    }
+    if (hit) {
+      for (var j = 0; j < grp.length; j++) {
+        if (grp[j] !== base) out.push(grp[j]);
+      }
+    }
+  }
+  return out;
+}
+
+function isReverseTransParamKey(name: string): boolean {
+  var k = normalizeAliasKey(name);
+  return k === 'reverse' || k === 'inverter' || k === 'reverter' || k === 'invert';
+}
+
+function findMatchingQeTransitionParamName(pSpec: any, qeNames: string[]): string {
+  var rawDisp = String(pSpec.displayName || '');
+  var targetKeys = getTransParamCandidateKeys(rawDisp);
+
+  // 1. Exact normalized match (with diacritics folded)
+  var baseKey = normalizeAliasKey(rawDisp);
+  for (var qn = 0; qn < qeNames.length; qn++) {
+    if (normalizeAliasKey(qeNames[qn]) === baseKey) {
+      return qeNames[qn];
+    }
+  }
+
+  // 2. Bilingual EN <-> PT-BR alias match
+  for (var k = 0; k < targetKeys.length; k++) {
+    for (var qn2 = 0; qn2 < qeNames.length; qn2++) {
+      if (normalizeAliasKey(qeNames[qn2]) === targetKeys[k]) {
+        return qeNames[qn2];
+      }
+    }
+  }
+
+  // 3. Positional fallback when .prfpset omitted <Name> and recorded generic "Param N"
+  if (isGenericParamPlaceholder(rawDisp) && isFiniteNumber(pSpec.paramIndex)) {
+    var idx = Math.round(Number(pSpec.paramIndex));
+    if (idx >= 0 && idx < qeNames.length && !isSkippableInternalParamName(qeNames[idx])) {
+      return qeNames[idx];
+    }
+  }
+
+  return '';
+}
+
+function trySetQeParamCall(fn: (...args: any[]) => any, ctx: any, args: any[]): boolean {
+  try {
+    var res = fn.apply(ctx, args);
+    return res !== false;
+  } catch (e) {
+    return false;
+  }
+}
+
+function invokeQeSetParamValue(
+  target: any,
+  qName: string,
+  pSpec: Record<string, unknown>,
+  trItem: any,
+): boolean {
+  if (!target || typeof target.setParamValue !== 'function') return false;
+  var pKind = String(pSpec.kind || 'number');
+  if (
+    trItem &&
+    typeof trItem.setReverse === 'function' &&
+    (isReverseTransParamKey(qName) || isReverseTransParamKey(String(pSpec.displayName || '')))
+  ) {
+    try {
+      trItem.setReverse(Boolean(pSpec.value));
+    } catch (eRev) {}
+  }
+
+  if (pKind === 'color' && isArrayLike(pSpec.colorValue) && (pSpec.colorValue as any[]).length >= 4) {
+    var c = pSpec.colorValue as number[];
+    if (trySetQeParamCall(target.setParamValue, target, [qName, [Number(c[0]), Number(c[1]), Number(c[2]), Number(c[3])]])) {
+      return true;
+    }
+    if (trySetQeParamCall(target.setParamValue, target, [qName, Number(c[0]), Number(c[1]), Number(c[2]), Number(c[3])])) {
+      return true;
+    }
+    return trySetQeParamCall(target.setParamValue, target, [qName, Number(c[1]), Number(c[2]), Number(c[3]), Number(c[0])]);
+  }
+
+  if (pKind === 'point2d' && isArrayLike(pSpec.value) && (pSpec.value as any[]).length >= 2) {
+    var pt = pSpec.value as number[];
+    var px = Number(pt[0]);
+    var py = Number(pt[1]);
+    if (trySetQeParamCall(target.setParamValue, target, [qName, [px, py]])) {
+      return true;
+    }
+    if (trySetQeParamCall(target.setParamValue, target, [qName, px, py])) {
+      return true;
+    }
+    return trySetQeParamCall(target.setParamValue, target, [qName, String(px) + ':' + String(py)]);
+  }
+
+  if (pKind === 'boolean') {
+    var bVal = Boolean(pSpec.value);
+    if (trySetQeParamCall(target.setParamValue, target, [qName, bVal])) {
+      return true;
+    }
+    return trySetQeParamCall(target.setParamValue, target, [qName, bVal ? 1 : 0]);
+  }
+
+  return trySetQeParamCall(target.setParamValue, target, [qName, pSpec.value]);
+}
+
+function isWritableTransitionParamSpec(pSpec: any): boolean {
+  if (!pSpec || !pSpec.displayName) return false;
+  if (pSpec.kind === 'opaque') return false;
+  if (isSkippableInternalParamName(String(pSpec.displayName))) return false;
+  if (pSpec.value === null || pSpec.value === undefined) {
+    return Boolean(pSpec.kind === 'color' && isArrayLike(pSpec.colorValue));
+  }
+  return true;
+}
+
+function hasWritableTransitionParams(spec: any): boolean {
+  if (!spec || !spec.params) return false;
+  for (var i = 0; i < spec.params.length; i++) {
+    if (isWritableTransitionParamSpec(spec.params[i])) return true;
+  }
+  return false;
+}
+
+function applySpecToQeTarget(
+  target: any,
+  spec: { matchName: string; params: Array<Record<string, unknown>> },
+  trItem: any,
+): number {
+  if (!target || typeof target.setParamValue !== 'function') return 0;
+  var qeNames: string[] =
+    typeof target.getParamList === 'function' ? toStringList(target.getParamList()) : [];
+  var wrote = 0;
+  for (var i = 0; i < spec.params.length; i++) {
+    var pSpec: any = spec.params[i];
+    if (!isWritableTransitionParamSpec(pSpec)) continue;
+    var disp = String(pSpec.displayName || '');
+    if (qeNames.length > 0) {
+      var matchedName = findMatchingQeTransitionParamName(pSpec, qeNames);
+      if (!matchedName) continue;
+      if (invokeQeSetParamValue(target, matchedName, pSpec, trItem)) {
+        wrote++;
+      }
+      continue;
+    }
+
+    // Fallback when getParamList() is absent or returns empty:
+    // probe getParamValue if available or apply non-generic displayName directly.
+    if (!isGenericParamPlaceholder(disp)) {
+      if (typeof target.getParamValue === 'function') {
+        var probedOk = false;
+        try {
+          if (target.getParamValue(disp) !== undefined) {
+            probedOk = invokeQeSetParamValue(target, disp, pSpec, trItem);
+          }
+        } catch (eProbe) {}
+        if (probedOk) {
+          wrote++;
+          continue;
+        }
+      } else if (invokeQeSetParamValue(target, disp, pSpec, trItem)) {
+        wrote++;
+      }
+    }
+  }
+  return wrote;
+}
+
 function applyParamsToTransitionItem(
   seq: any,
   trItem: any,
-  spec: { matchName: string; params: Array<Record<string, unknown>> },
+  spec: { matchName: string; displayName?: string; params: Array<Record<string, unknown>> },
 ): number {
   if (!trItem || !spec || !spec.params || spec.params.length === 0) return 0;
+  var wrote = 0;
   try {
     if (trItem.components && trItem.components.numItems > 0) {
-      return applyCapturedParamsToComponent(seq, trItem, trItem.components[0], spec);
-    }
-    if (typeof trItem.getComponentAt === 'function' && (trItem.numComponents || 0) > 0) {
-      var qComp = trItem.getComponentAt(0);
-      if (qComp && typeof qComp.setParamValue === 'function') {
-        var qeNames: string[] =
-          typeof qComp.getParamList === 'function' ? toStringList(qComp.getParamList()) : [];
-        var wrote = 0;
-        for (var i = 0; i < spec.params.length; i++) {
-          var pSpec: any = spec.params[i];
-          if (!pSpec || !pSpec.displayName || pSpec.value === null || pSpec.value === undefined) continue;
-          if (pSpec.kind === 'opaque') continue;
-          if (isSkippableInternalParamName(String(pSpec.displayName))) continue;
-          if (qeNames.length > 0) {
-            var matchedName = '';
-            var targetKey = normalizeLookupKey(String(pSpec.displayName));
-            for (var qn = 0; qn < qeNames.length; qn++) {
-              if (normalizeLookupKey(qeNames[qn]) === targetKey) {
-                matchedName = qeNames[qn];
-                break;
-              }
-            }
-            if (!matchedName) continue;
-            try {
-              qComp.setParamValue(matchedName, pSpec.value);
-              wrote++;
-            } catch (eSingleP) {}
-          }
+      var domComp = trItem.components[0];
+      for (var dc = 0; dc < trItem.components.numItems; dc++) {
+        if (componentMatchesSpec(trItem.components[dc], spec.matchName, spec.displayName || '')) {
+          domComp = trItem.components[dc];
+          break;
         }
-        return wrote;
+      }
+      wrote += applyCapturedParamsToComponent(seq, trItem, domComp, spec);
+      if (wrote > 0) return wrote;
+    }
+
+    if (typeof trItem.getComponentAt === 'function') {
+      // Do NOT gate on numComponents > 0: real Premiere QE transitions often omit numComponents
+      // even though getComponentAt(0) returns a valid configurable component.
+      var compCount =
+        typeof trItem.numComponents === 'number' && trItem.numComponents > 0
+          ? trItem.numComponents
+          : 1;
+      for (var c = 0; c < compCount; c++) {
+        try {
+          var qComp = trItem.getComponentAt(c);
+          if (qComp && typeof qComp.setParamValue === 'function') {
+            wrote += applySpecToQeTarget(qComp, spec, trItem);
+          }
+        } catch (eQComp) {}
+      }
+      if (wrote > 0) return wrote;
+    }
+
+    if (typeof trItem.setParamValue === 'function') {
+      wrote += applySpecToQeTarget(trItem, spec, trItem);
+      if (wrote > 0) return wrote;
+    }
+
+    if (typeof trItem.setReverse === 'function') {
+      for (var rp = 0; rp < spec.params.length; rp++) {
+        var rSpec: any = spec.params[rp];
+        if (rSpec && rSpec.displayName && isReverseTransParamKey(String(rSpec.displayName))) {
+          try {
+            trItem.setReverse(Boolean(rSpec.value));
+            wrote++;
+            break;
+          } catch (eRevOnly) {}
+        }
       }
     }
   } catch (eTr) {}
-  return 0;
+  return wrote;
 }
 
 function formatTransitionDurationTimecodes(
@@ -1939,9 +2226,9 @@ function applyTransitionToClipMatch(
   fxObj: any,
   edgeMode?: 'auto' | 'start' | 'end' | 'both',
   durationTicks?: number,
-  specForParams?: { matchName: string; params: Array<Record<string, unknown>> },
+  specForParams?: { matchName: string; displayName?: string; params: Array<Record<string, unknown>> },
   lookupVia?: string,
-): { applied: number; updatedParams: number; diag: string } {
+): { applied: number; updatedParams: number; diag: string; warning?: string } {
   var viaTag = lookupVia || 'unknown';
   if (!fxObj || !clipInfo || !clipInfo.clip) {
     return { applied: 0, updatedParams: 0, diag: 'via=' + viaTag + '; clip=missing' };
@@ -2074,11 +2361,12 @@ function applyTransitionToClipMatch(
       }
       lastRet = inv.ret;
 
+      var liveQeSeq = resolveActiveQeSequence(qeSeq);
+      var postSnapTrack =
+        getQeTrackForTransition(liveQeSeq, clipInfo.trackType, clipInfo.trackIndex) || activeQeTrack;
       if (hasTransitionsApi) {
-        var freshQeTrack =
-          getQeTrackForTransition(qeSeq, clipInfo.trackType, clipInfo.trackIndex) || activeQeTrack;
-        activeQeTrack = freshQeTrack;
-        var afterSnap = snapshotTrackTransitions(domTrack, freshQeTrack);
+        activeQeTrack = postSnapTrack;
+        var afterSnap = snapshotTrackTransitions(domTrack, postSnapTrack);
         lastAfterCount = afterSnap.count;
         if (afterSnap.count > countBefore) {
           addedOk = true;
@@ -2092,6 +2380,7 @@ function applyTransitionToClipMatch(
           break;
         }
       } else if (inv.ret !== false) {
+        activeQeTrack = postSnapTrack;
         addedOk = true;
         break;
       }
@@ -2099,20 +2388,20 @@ function applyTransitionToClipMatch(
 
     if (addedOk) {
       applied++;
-      if (
-        specForParams &&
-        specForParams.params &&
-        specForParams.params.length > 0 &&
-        hasTransitionsApi
-      ) {
+      if (specForParams && specForParams.params && specForParams.params.length > 0) {
         try {
+          var finalQeSeq = resolveActiveQeSequence(qeSeq);
+          var finalQeTrack =
+            getQeTrackForTransition(finalQeSeq, clipInfo.trackType, clipInfo.trackIndex) || activeQeTrack;
           var newTr = findNewlyAddedTransitionItem(
             beforeSnap.items,
             domTrack,
-            activeQeTrack,
+            finalQeTrack,
             targetCutTicks,
           );
-          updatedParams += applyParamsToTransitionItem(seq, newTr, specForParams);
+          if (newTr) {
+            updatedParams += applyParamsToTransitionItem(seq, newTr, specForParams);
+          }
         } catch (eTrParam) {}
       }
     } else {
@@ -2135,11 +2424,23 @@ function applyTransitionToClipMatch(
     }
   }
 
-  return {
+  var trWarning: string | undefined = undefined;
+  if (applied > 0 && hasWritableTransitionParams(specForParams) && updatedParams === 0) {
+    trWarning =
+      'Transi\u00e7\u00e3o "' +
+      String((specForParams && (specForParams.displayName || specForParams.matchName)) || 'Transition') +
+      '" inserida com par\u00e2metros padr\u00e3o (a API QE do Premiere n\u00e3o exp\u00f4s os par\u00e2metros salvos).';
+  }
+
+  var outTr: { applied: number; updatedParams: number; diag: string; warning?: string } = {
     applied: applied,
     updatedParams: updatedParams,
     diag: failDiags.join(' | '),
   };
+  if (trWarning) {
+    outTr.warning = trWarning;
+  }
+  return outTr;
 }
 
 function applyCatalogListToMatches(
@@ -4678,6 +4979,9 @@ function applyStackSpecsToMatches(
         if (tRes.applied > 0) {
           appliedComponents += tRes.applied;
           updatedParams += tRes.updatedParams;
+          if (tRes.warning) {
+            paramWarnings.push(tRes.warning);
+          }
         } else {
           var diagSuffix = tRes.diag ? ' (' + tRes.diag + ')' : ' (borda recusou transi\u00e7\u00e3o)';
           skippedComponents.push((spec.displayName || spec.matchName) + diagSuffix);
@@ -5057,7 +5361,15 @@ export function dropBricksEffectAction(opts: {
         ').',
     );
   }
-  return {
+  var dropRes: {
+    dropped: boolean;
+    clipNodeId: string | null;
+    clipName: string | null;
+    appliedCount: number;
+    updatedParams: number;
+    skipped: string[];
+    warnings?: string[];
+  } = {
     dropped: true,
     clipNodeId: String(primaryMatch.clip.nodeId || '') || null,
     clipName: String(primaryMatch.clip.name || 'Clip'),
@@ -5065,6 +5377,10 @@ export function dropBricksEffectAction(opts: {
     updatedParams: stRes.updatedParams,
     skipped: stRes.skippedComponents,
   };
+  if (stRes.warnings && stRes.warnings.length > 0) {
+    dropRes.warnings = stRes.warnings;
+  }
+  return dropRes;
 }
 
 var NON_EFFECTS_VIDEO: Record<string, boolean> = {

@@ -39,6 +39,7 @@ interface CepRuntime {
   addEventListener?: (type: string, handler: (ev: { data?: string }) => void) => void;
   removeEventListener?: (type: string, handler: (ev: { data?: string }) => void) => void;
   getSystemPath?: (type: string) => string;
+  requestOpenExtension?: (extensionId: string, params?: string) => void;
 }
 
 interface CepNamespace {
@@ -57,6 +58,29 @@ function getCep(): CepRuntime | null {
   return g.__adobe_cep__ ?? null;
 }
 
+export const ALBERT_EXTENSION_ID = 'com.albert.premiere.panel';
+
+export function focusAlbertExtensionPanel(): boolean {
+  const cep = getCep();
+  let requested = false;
+  if (cep && typeof cep.requestOpenExtension === 'function') {
+    try {
+      cep.requestOpenExtension(ALBERT_EXTENSION_ID, '');
+      requested = true;
+    } catch {
+      // Ignore if host panel focus API is unavailable
+    }
+  }
+  if (typeof window !== 'undefined' && typeof window.focus === 'function') {
+    try {
+      window.focus();
+    } catch {
+      // Ignore focus errors in headless environments
+    }
+  }
+  return requested;
+}
+
 export function isRunningInCep(): boolean {
   return getCep() !== null;
 }
@@ -72,7 +96,7 @@ export function filePathToUrl(filePath: string): string {
   return encodeURI(`file://${normalized}`).replace(/#/g, '%23');
 }
 
-export const EXPECTED_HOST_VERSION = '2026-12-07-v41';
+export const EXPECTED_HOST_VERSION = '2026-12-07-v42';
 
 export interface SequenceSnapshotInfo {
   hasProject: boolean;
@@ -583,14 +607,14 @@ export async function pickFolderDialog(initialPath = 'D:\\'): Promise<string | n
       initialPath,
     );
     if (res.err === 0 && res.data && res.data.length > 0) {
-      return res.data[0];
+      return normalizeCepDialogPath(res.data[0]) || null;
     }
     return null;
   }
   if (isRunningInCep()) {
     try {
       const res = await callJsx<{ path: string | null }>('pickFolderDialog', { initialPath });
-      return res?.path ?? null;
+      return res?.path ? normalizeCepDialogPath(res.path) || null : null;
     } catch {
       return null;
     }
@@ -603,7 +627,7 @@ export async function pickFolderDialog(initialPath = 'D:\\'): Promise<string | n
     ),
     initialPath,
   );
-  return typed?.trim() || null;
+  return typed ? normalizeCepDialogPath(typed) || null : null;
 }
 
 function normalizeCepDialogPath(raw: unknown): string {
@@ -1211,6 +1235,7 @@ export const hostApi = {
       appliedCount: number;
       updatedParams: number;
       skipped: string[];
+      warnings?: string[];
     }>('dropBricksEffect', payload),
   getEtiquetteState: () => callJsx<EtiquetteHostState>('getEtiquetteState'),
   planEtiquetteTargets: (payload: { scope: EtiquetteScope; trackIndices?: number[] }) =>

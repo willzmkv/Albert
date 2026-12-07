@@ -1,7 +1,12 @@
 #include "AlbertControlSurface.hpp"
 
+#include <chrono>
 #include <cstdio>
 #include <cstring>
+
+#ifdef PRWIN_ENV
+#include <tlhelp32.h>
+#endif
 
 namespace albert_cs {
 
@@ -9,7 +14,8 @@ namespace {
 
 constexpr wchar_t kPipeName[] = L"\\\\.\\pipe\\AlbertControlSurface";
 
-std::wstring GetStatusDirectoryPath() {
+std::wstring GetAlbertDataDirectoryPath() {
+#ifdef PRWIN_ENV
   wchar_t localAppData[MAX_PATH] = {0};
   DWORD len = GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH);
   if (len == 0 || len >= MAX_PATH) {
@@ -17,9 +23,119 @@ std::wstring GetStatusDirectoryPath() {
   }
   std::wstring dir(localAppData);
   if (!dir.empty() && dir.back() != L'\\') dir.push_back(L'\\');
-  dir += L"Albert\\controlsurface";
+  dir += L"Albert";
   return dir;
+#else
+  return L"";
+#endif
 }
+
+std::wstring GetStatusDirectoryPath() {
+  std::wstring dataDir = GetAlbertDataDirectoryPath();
+  if (dataDir.empty()) return L"";
+  return dataDir + L"\\controlsurface";
+}
+
+bool FileExistsW(const std::wstring& path) {
+#ifdef PRWIN_ENV
+  return !path.empty() && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+#else
+  return false;
+#endif
+}
+
+std::string ReadUtf8FileW(const std::wstring& path) {
+#ifdef PRWIN_ENV
+  if (path.empty()) return "";
+  HANDLE hFile = CreateFileW(
+      path.c_str(),
+      GENERIC_READ,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+      nullptr,
+      OPEN_EXISTING,
+      FILE_ATTRIBUTE_NORMAL,
+      nullptr);
+  if (hFile == INVALID_HANDLE_VALUE) return "";
+  LARGE_INTEGER fileSize{};
+  std::string out;
+  if (GetFileSizeEx(hFile, &fileSize) && fileSize.QuadPart > 0 && fileSize.QuadPart <= 1024 * 1024) {
+    out.resize(static_cast<std::size_t>(fileSize.QuadPart));
+    DWORD readBytes = 0;
+    if (!ReadFile(hFile, out.data(), static_cast<DWORD>(out.size()), &readBytes, nullptr)) {
+      out.clear();
+    } else {
+      out.resize(static_cast<std::size_t>(readBytes));
+    }
+  }
+  CloseHandle(hFile);
+  return out;
+#else
+  return "";
+#endif
+}
+
+#ifdef PRWIN_ENV
+bool IsDescendantProcessOfPremiere(DWORD pid, DWORD premierePid) {
+  if (pid == 0 || pid == premierePid) return pid == premierePid;
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snap == INVALID_HANDLE_VALUE) return false;
+  PROCESSENTRY32W entry{};
+  entry.dwSize = sizeof(entry);
+  struct ProcParent {
+    DWORD pid;
+    DWORD ppid;
+  };
+  std::vector<ProcParent> procs;
+  if (Process32FirstW(snap, &entry)) {
+    do {
+      procs.push_back({entry.th32ProcessID, entry.th32ParentProcessID});
+    } while (Process32NextW(snap, &entry));
+  }
+  CloseHandle(snap);
+
+  DWORD cur = pid;
+  for (int depth = 0; depth < 6 && cur != 0; ++depth) {
+    DWORD parent = 0;
+    for (const auto& p : procs) {
+      if (p.pid == cur) {
+        parent = p.ppid;
+        break;
+      }
+    }
+    if (parent == 0) break;
+    if (parent == premierePid) return true;
+    cur = parent;
+  }
+  return false;
+}
+
+bool IsPremiereOrChildForegroundWindow(DWORD premierePid) {
+  HWND fg = GetForegroundWindow();
+  if (!fg) return false;
+  HWND root = GetAncestor(fg, GA_ROOT);
+  DWORD rootPid = 0;
+  if (root) {
+    GetWindowThreadProcessId(root, &rootPid);
+    if (rootPid == premierePid) return true;
+  }
+  DWORD fgPid = 0;
+  GetWindowThreadProcessId(fg, &fgPid);
+  if (fgPid == premierePid) return true;
+
+  static DWORD cachedPid = 0;
+  static bool cachedResult = false;
+  static ULONGLONG cachedAtMs = 0;
+  const ULONGLONG nowMs = GetTickCount64();
+  if (fgPid != 0 && fgPid == cachedPid && (nowMs - cachedAtMs) < 350) {
+    return cachedResult;
+  }
+  const bool matched = IsDescendantProcessOfPremiere(fgPid, premierePid);
+  cachedPid = fgPid;
+  cachedResult = matched;
+  cachedAtMs = nowMs;
+  return matched;
+}
+#endif
 
 void EnsureDirectoryTreeW(const std::wstring& path) {
   if (path.empty()) return;
@@ -362,6 +478,7 @@ void AlbertControlSurface::StartPipeServer() {
   mStopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
   if (!mStopEvent) return;
   mPipeThread = std::thread(&AlbertControlSurface::PipeServerMain, this);
+  mHotkeyThread = std::thread(&AlbertControlSurface::HotkeyThreadMain, this);
 #endif
 }
 
@@ -371,13 +488,245 @@ void AlbertControlSurface::StopPipeServer() {
   if (mStopEvent) {
     SetEvent(mStopEvent);
   }
+  const DWORD hkTid = mHotkeyThreadId.load();
+  if (hkTid != 0) {
+    PostThreadMessageW(hkTid, WM_QUIT, 0, 0);
+  }
   if (mPipeThread.joinable()) {
     mPipeThread.join();
   }
+  if (mHotkeyThread.joinable()) {
+    mHotkeyThread.join();
+  }
+  mHotkeyThreadId.store(0);
   if (mStopEvent) {
     CloseHandle(mStopEvent);
     mStopEvent = nullptr;
   }
+#endif
+}
+
+void AlbertControlSurface::HotkeyThreadMain() {
+#ifdef PRWIN_ENV
+  mHotkeyThreadId.store(GetCurrentThreadId());
+
+  MSG initMsg{};
+  PeekMessageW(&initMsg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+
+  HWND msgWnd = CreateWindowExW(
+      0,
+      L"STATIC",
+      L"AlbertControlSurfaceHotkeyWnd",
+      0,
+      0,
+      0,
+      0,
+      0,
+      HWND_MESSAGE,
+      nullptr,
+      nullptr,
+      nullptr);
+  if (!msgWnd) {
+    mHotkeyThreadId.store(0);
+    return;
+  }
+
+  const DWORD premierePid = GetCurrentProcessId();
+  const std::wstring dataDir = GetAlbertDataDirectoryPath();
+  const std::wstring csDir = GetStatusDirectoryPath();
+  if (!dataDir.empty()) EnsureDirectoryTreeW(dataDir);
+  if (!csDir.empty()) EnsureDirectoryTreeW(csDir);
+
+  const std::wstring configPath = dataDir.empty() ? L"" : (dataDir + L"\\config.json");
+  const std::wstring lockPath = csDir.empty() ? L"" : (csDir + L"\\recorder.lock");
+
+  HANDLE dataChangeHandle = INVALID_HANDLE_VALUE;
+  if (!dataDir.empty()) {
+    dataChangeHandle = FindFirstChangeNotificationW(
+        dataDir.c_str(),
+        FALSE,
+        FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE);
+  }
+  HANDLE csChangeHandle = INVALID_HANDLE_VALUE;
+  if (!csDir.empty()) {
+    csChangeHandle = FindFirstChangeNotificationW(
+        csDir.c_str(),
+        FALSE,
+        FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE);
+  }
+
+  constexpr int kHotkeyIdConcierge = 1;
+  constexpr int kHotkeyIdCommand = 2;
+
+  std::string conciergeStr = "Ctrl+Alt+K";
+  std::string commandStr = "Ctrl+Shift+P";
+  unsigned int conciergeMods = 0, conciergeVk = 0;
+  unsigned int commandMods = 0, commandVk = 0;
+
+  auto reloadConfig = [&]() {
+    std::string nextConcierge = "Ctrl+Alt+K";
+    std::string nextCommand = "Ctrl+Shift+P";
+    const std::string cfgJson = ReadUtf8FileW(configPath);
+    if (!cfgJson.empty()) {
+      ExtractConciergeShortcutsFromConfigJson(cfgJson, nextConcierge, nextCommand);
+    }
+    conciergeStr = nextConcierge;
+    commandStr = nextCommand;
+    conciergeMods = 0;
+    conciergeVk = 0;
+    commandMods = 0;
+    commandVk = 0;
+    std::string dummyCanon;
+    ParseWin32HotkeySpec(conciergeStr, conciergeMods, conciergeVk, dummyCanon);
+    ParseWin32HotkeySpec(commandStr, commandMods, commandVk, dummyCanon);
+  };
+
+  reloadConfig();
+
+  bool registered = false;
+  bool lastEligible = false;
+  std::string registeredConcierge;
+  std::string registeredCommand;
+  ULONGLONG lastFireMs = 0;
+  int lastFireId = 0;
+
+  auto unregisterAll = [&]() {
+    if (registered) {
+      UnregisterHotKey(msgWnd, kHotkeyIdConcierge);
+      UnregisterHotKey(msgWnd, kHotkeyIdCommand);
+      registered = false;
+      registeredConcierge.clear();
+      registeredCommand.clear();
+    }
+  };
+
+  auto syncRegistration = [&](bool forceRetry) {
+    const bool eligible =
+        !mStopRequested.load() &&
+        IsPremiereOrChildForegroundWindow(premierePid) &&
+        !FileExistsW(lockPath);
+
+    if (!eligible) {
+      unregisterAll();
+      lastEligible = false;
+      return;
+    }
+
+    const bool specChanged =
+        (conciergeStr != registeredConcierge) || (commandStr != registeredCommand);
+    if (registered && !specChanged) {
+      lastEligible = true;
+      return;
+    }
+    if (!forceRetry && lastEligible && !specChanged) {
+      return;
+    }
+
+    unregisterAll();
+    if (conciergeVk != 0) {
+      RegisterHotKey(
+          msgWnd,
+          kHotkeyIdConcierge,
+          static_cast<UINT>(conciergeMods | MOD_NOREPEAT),
+          static_cast<UINT>(conciergeVk));
+    }
+    if (commandVk != 0 && !(commandMods == conciergeMods && commandVk == conciergeVk)) {
+      RegisterHotKey(
+          msgWnd,
+          kHotkeyIdCommand,
+          static_cast<UINT>(commandMods | MOD_NOREPEAT),
+          static_cast<UINT>(commandVk));
+    }
+    registered = true;
+    registeredConcierge = conciergeStr;
+    registeredCommand = commandStr;
+    lastEligible = true;
+  };
+
+  syncRegistration(true);
+
+  while (!mStopRequested.load()) {
+    HANDLE handles[3] = {};
+    DWORD handleCount = 0;
+    int stopIdx = -1;
+    int dataIdx = -1;
+    int csIdx = -1;
+    if (mStopEvent) {
+      stopIdx = static_cast<int>(handleCount);
+      handles[handleCount++] = mStopEvent;
+    }
+    if (dataChangeHandle != INVALID_HANDLE_VALUE) {
+      dataIdx = static_cast<int>(handleCount);
+      handles[handleCount++] = dataChangeHandle;
+    }
+    if (csChangeHandle != INVALID_HANDLE_VALUE) {
+      csIdx = static_cast<int>(handleCount);
+      handles[handleCount++] = csChangeHandle;
+    }
+
+    DWORD waitRes = MsgWaitForMultipleObjects(handleCount, handles, FALSE, 80, QS_ALLINPUT);
+
+    if (stopIdx >= 0 && waitRes == WAIT_OBJECT_0 + static_cast<DWORD>(stopIdx)) {
+      break;
+    }
+
+    bool configReloaded = false;
+    if (dataIdx >= 0 && waitRes == WAIT_OBJECT_0 + static_cast<DWORD>(dataIdx)) {
+      FindNextChangeNotification(dataChangeHandle);
+      reloadConfig();
+      configReloaded = true;
+    }
+    if (csIdx >= 0 && waitRes == WAIT_OBJECT_0 + static_cast<DWORD>(csIdx)) {
+      FindNextChangeNotification(csChangeHandle);
+    }
+
+    MSG msg{};
+    bool gotQuit = false;
+    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+      if (msg.message == WM_QUIT) {
+        gotQuit = true;
+        break;
+      }
+      if (msg.message == WM_HOTKEY) {
+        if (IsPremiereOrChildForegroundWindow(premierePid) && !FileExistsW(lockPath)) {
+          const int hkId = static_cast<int>(msg.wParam);
+          const ULONGLONG nowTick = GetTickCount64();
+          if (!(hkId == lastFireId && (nowTick - lastFireMs) < 140)) {
+            lastFireId = hkId;
+            lastFireMs = nowTick;
+            const std::string mode = hkId == kHotkeyIdCommand ? "cmd" : "concierge";
+            const std::string shortcut = hkId == kHotkeyIdCommand ? commandStr : conciergeStr;
+            const unsigned long long seq = mHotkeySeq.fetch_add(1) + 1;
+            const auto epochMs = static_cast<unsigned long long>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch())
+                    .count());
+            WriteAtomicTextFileW(
+                csDir,
+                L"hotkey.json",
+                BuildHotkeyEventJson(seq, mode, shortcut, epochMs));
+          }
+        }
+      }
+      TranslateMessage(&msg);
+      DispatchMessageW(&msg);
+    }
+    if (gotQuit || mStopRequested.load()) {
+      break;
+    }
+
+    syncRegistration(configReloaded);
+  }
+
+  unregisterAll();
+  if (dataChangeHandle != INVALID_HANDLE_VALUE) {
+    FindCloseChangeNotification(dataChangeHandle);
+  }
+  if (csChangeHandle != INVALID_HANDLE_VALUE) {
+    FindCloseChangeNotification(csChangeHandle);
+  }
+  DestroyWindow(msgWnd);
+  mHotkeyThreadId.store(0);
 #endif
 }
 

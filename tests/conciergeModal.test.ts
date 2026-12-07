@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -17,6 +20,19 @@ vi.mock('../src/client/state/useAlbertStore', async (importOriginal) => {
 
 import { hostApi } from '../src/client/cepBridge';
 import * as fsBridge from '../src/node/fsBridge';
+import {
+  getControlSurfaceHotkeyPath,
+  getControlSurfaceRecorderLockPath,
+  setControlSurfaceHotkeyRecorderActive,
+  startControlSurfaceHotkeyWatcher,
+} from '../src/node/controlSurfaceClient';
+import { writeAtomicUtf8 } from '../src/node/atomicFs';
+import {
+  ALBERT_EFFECT_DND_MIME,
+  attachEffectDragToDataTransfer,
+  clearInternalEffectDrag,
+  getActiveInternalEffectDrag,
+} from '../src/client/workspace/effectDragBridge';
 import { SettingsModal } from '../src/client/components/SettingsModal';
 import { TopBar } from '../src/client/components/TopBar';
 import { WorkspaceCommandBar } from '../src/client/components/WorkspaceCommandBar';
@@ -98,6 +114,8 @@ describe('Concierge Modal & Store Integration', () => {
       const spotlightHtml = renderToStaticMarkup(React.createElement(WorkspaceCommandBar));
       expect(spotlightHtml).toContain('aria-label="Concierge — Busca &amp; Comandos"');
       expect(spotlightHtml).toContain('Gaussian Blur');
+      expect(spotlightHtml).toContain('role="option"');
+      expect(spotlightHtml).toContain('draggable="true"');
       expect(spotlightHtml).toContain('Cinematic Pop');
       expect(spotlightHtml).toContain('Plate · 2 efeito(s)');
       expect(spotlightHtml).toContain('Alvo: sob a agulha nas trilhas alvo');
@@ -197,6 +215,124 @@ describe('Concierge Modal & Store Integration', () => {
       expect(enHtml).toContain('Auto-uses Premiere Basic Title when empty');
     } finally {
       useAlbertStore.setState({ config: prevCfg, settingsOpen: prevSettings });
+    }
+  });
+
+  it('switches to Albert CEP extension on native ControlSurface hotkey, watches hotkey.json, toggles recorder.lock, and prepares effect drag DataTransfer', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'albert-hk-'));
+    const g = globalThis as unknown as {
+      __adobe_cep__?: { requestOpenExtension?: (id: string, params?: string) => void };
+      document?: { hasFocus?: () => boolean; visibilityState?: string };
+      window?: { focus?: () => void; dispatchEvent?: (ev: unknown) => boolean };
+    };
+    const prevCep = g.__adobe_cep__;
+    const prevDoc = g.document;
+    const prevWindow = g.window;
+    const prevOpen = useAlbertStore.getState().commandBarOpen;
+    const prevMode = useAlbertStore.getState().commandBarMode;
+
+    try {
+      // 1. Recorder lock create & remove
+      setControlSurfaceHotkeyRecorderActive(true, tmpDir);
+      expect(fs.existsSync(getControlSurfaceRecorderLockPath(tmpDir))).toBe(true);
+      setControlSurfaceHotkeyRecorderActive(false, tmpDir);
+      expect(fs.existsSync(getControlSurfaceRecorderLockPath(tmpDir))).toBe(false);
+
+      // 2. Native hotkey watcher ignores stale seq on disk and delivers incremented seq events
+      const hotkeyPath = getControlSurfaceHotkeyPath(tmpDir);
+      writeAtomicUtf8(
+        hotkeyPath,
+        JSON.stringify({ version: 1, seq: 5, mode: 'concierge', shortcut: 'Ctrl+Alt+Space', timestampMs: 1000 }),
+      );
+      const received: Array<{ seq: number; mode: string }> = [];
+      const stopWatch = startControlSurfaceHotkeyWatcher(
+        (evt) => {
+          received.push({ seq: evt.seq, mode: evt.mode });
+        },
+        { localAppData: tmpDir, pollMs: 80 },
+      );
+
+      writeAtomicUtf8(
+        hotkeyPath,
+        JSON.stringify({ version: 1, seq: 6, mode: 'concierge', shortcut: 'Ctrl+Alt+Space', timestampMs: 2000 }),
+      );
+      await new Promise((r) => setTimeout(r, 150));
+      stopWatch();
+      expect(received).toEqual([{ seq: 6, mode: 'concierge' }]);
+
+      // 3. triggerConciergeFromNativeHotkey focuses com.albert.premiere.panel & keeps Concierge open when another panel had focus
+      const openExtCalls: string[] = [];
+      let focusCalls = 0;
+      let panelFocused = false;
+      g.__adobe_cep__ = {
+        requestOpenExtension: (id: string) => {
+          openExtCalls.push(id);
+        },
+      };
+      g.document = {
+        hasFocus: () => panelFocused,
+        get visibilityState() {
+          return panelFocused ? 'visible' : 'hidden';
+        },
+      };
+      g.window = {
+        focus: () => {
+          focusCalls++;
+        },
+      };
+
+      // Even if Concierge was already open in background while user was in Effect Controls (!hasFocus), keep it open
+      useAlbertStore.setState({ commandBarOpen: true, commandBarMode: 'concierge', settingsOpen: false });
+      useAlbertStore.getState().triggerConciergeFromNativeHotkey('concierge');
+      expect(openExtCalls).toEqual(['com.albert.premiere.panel']);
+      expect(focusCalls).toBe(1);
+      expect(useAlbertStore.getState().commandBarOpen).toBe(true);
+
+      // Once debounce passes and panel IS focused, pressing again toggles closed
+      await new Promise((r) => setTimeout(r, 290));
+      panelFocused = true;
+      useAlbertStore.getState().triggerConciergeFromNativeHotkey('concierge');
+      expect(useAlbertStore.getState().commandBarOpen).toBe(false);
+
+      // 4. Concierge DataTransfer drag attachment attaches both MIME payload and .albertbricks file
+      const transferMap = new Map<string, string>();
+      const ghostEl = { textContent: '' } as unknown as HTMLElement;
+      let dragImgSet = false;
+      const dt = {
+        effectAllowed: '',
+        dropEffect: '',
+        setData: (mime: string, val: string) => {
+          transferMap.set(mime, val);
+        },
+        setDragImage: () => {
+          dragImgSet = true;
+        },
+      } as unknown as DataTransfer;
+
+      attachEffectDragToDataTransfer(
+        dt,
+        {
+          payloadKind: 'catalog',
+          label: 'Gaussian Blur',
+          hasVideo: true,
+          hasAudio: false,
+          effects: [{ effectName: 'Gaussian Blur', effectKind: 'videoEffect' }],
+        },
+        'C:\\Temp\\fx.albertbricks',
+        ghostEl,
+      );
+      expect(transferMap.get(ALBERT_EFFECT_DND_MIME)).toContain('Gaussian Blur');
+      expect(transferMap.get('com.adobe.cep.dnd.file.0')).toBe('C:\\Temp\\fx.albertbricks');
+      expect(dragImgSet).toBe(true);
+      expect(ghostEl.textContent).toBe('Gaussian Blur');
+      expect(getActiveInternalEffectDrag()?.payload.label).toBe('Gaussian Blur');
+      clearInternalEffectDrag();
+    } finally {
+      g.__adobe_cep__ = prevCep;
+      g.document = prevDoc;
+      g.window = prevWindow;
+      useAlbertStore.setState({ commandBarOpen: prevOpen, commandBarMode: prevMode });
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

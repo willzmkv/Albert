@@ -713,6 +713,8 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
   const endEffectsInteraction = useAlbertStore((s) => s.endEffectsInteraction);
   const undo = useAlbertStore((s) => s.undo);
   const redo = useAlbertStore((s) => s.redo);
+  const storeCurvesLayoutPrefs = useAlbertStore((s) => s.curvesLayoutPrefs);
+  const setStoreCurvesLayoutPrefs = useAlbertStore((s) => s.setCurvesLayoutPrefs);
 
   const [selectedControlByClip, setSelectedControlByClip] = useState<
     Record<string, TransformControlId>
@@ -728,7 +730,13 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
   const [marqueeAnchorTicksByControl, setMarqueeAnchorTicksByControl] = useState<
     Partial<Record<TransformControlId, string[]>>
   >({});
-  const [layoutPrefs, setLayoutPrefs] = useState<CurvesLayoutPrefs>(() => readCurvesLayoutPrefs());
+  const [layoutPrefs, setLayoutPrefs] = useState<CurvesLayoutPrefs>(() =>
+    storeCurvesLayoutPrefs
+      ? normalizeCurvesLayoutPrefs(storeCurvesLayoutPrefs)
+      : readCurvesLayoutPrefs(),
+  );
+  const layoutMountedRef = useRef(false);
+  const lastDiskCurvesPrefsJsonRef = useRef<string | null>(null);
   const [draggingPaneId, setDraggingPaneId] = useState<CurvesPaneId | null>(null);
   const [dragOverPaneId, setDragOverPaneId] = useState<CurvesPaneId | null>(null);
   const [activeSplitter, setActiveSplitter] = useState<'main' | 'inspector' | null>(null);
@@ -993,10 +1001,30 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
     setMarqueeBox(null);
   }, [clipNodeId, activeTransform?.componentIndex]);
 
+  // Hydrate Curves layout prefs from disk once initialize() loads ui-state.json
+  useEffect(() => {
+    if (!storeCurvesLayoutPrefs) return;
+    const normalized = normalizeCurvesLayoutPrefs(storeCurvesLayoutPrefs);
+    const json = JSON.stringify(normalized);
+    if (lastDiskCurvesPrefsJsonRef.current === json) return;
+    lastDiskCurvesPrefsJsonRef.current = json;
+    setLayoutPrefs(normalized);
+    writeCurvesLayoutPrefs(normalized);
+  }, [storeCurvesLayoutPrefs]);
+
   // Persist user pane order, split widths, and layout mode
   useEffect(() => {
+    if (!layoutMountedRef.current) {
+      layoutMountedRef.current = true;
+      return;
+    }
     writeCurvesLayoutPrefs(layoutPrefs);
-  }, [layoutPrefs]);
+    const json = JSON.stringify(layoutPrefs);
+    if (lastDiskCurvesPrefsJsonRef.current !== json) {
+      lastDiskCurvesPrefsJsonRef.current = json;
+      setStoreCurvesLayoutPrefs(layoutPrefs);
+    }
+  }, [layoutPrefs, setStoreCurvesLayoutPrefs]);
 
   // Reset transient popover and timeline viewport when switching clip
   useEffect(() => {

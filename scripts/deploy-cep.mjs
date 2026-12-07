@@ -171,19 +171,25 @@ function ensureControlSurfaceDeploy(rootDir, appData) {
   const installPath = xmlHelper.ALBERT_CONTROL_SURFACE_DEFAULT_INSTALL_PATH;
   const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
   const stageCsDir = path.join(localAppData, 'Albert', 'controlsurface');
+  const distCsDir = path.join(rootDir, 'dist', 'controlsurface');
   const builtAcsrf = path.join(rootDir, 'native', 'control-surface', 'build', 'Release', 'Albert_ControlSurface.acsrf');
   const installerSrc = path.join(rootDir, 'native', 'control-surface', 'install-control-surface.ps1');
 
   let stagedAcsrf = '';
   let stagedInstaller = '';
+  let workspaceInstaller = fs.existsSync(installerSrc) ? installerSrc : '';
   if (fs.existsSync(builtAcsrf)) {
     const builtHash = crypto.createHash('sha256').update(fs.readFileSync(builtAcsrf)).digest('hex').toUpperCase();
     fs.mkdirSync(stageCsDir, { recursive: true });
+    fs.mkdirSync(distCsDir, { recursive: true });
     stagedAcsrf = path.join(stageCsDir, 'Albert_ControlSurface.acsrf');
     fs.copyFileSync(builtAcsrf, stagedAcsrf);
+    fs.copyFileSync(builtAcsrf, path.join(distCsDir, 'Albert_ControlSurface.acsrf'));
     if (fs.existsSync(installerSrc)) {
       stagedInstaller = path.join(stageCsDir, 'install-control-surface.ps1');
       fs.copyFileSync(installerSrc, stagedInstaller);
+      workspaceInstaller = path.join(distCsDir, 'install-control-surface.ps1');
+      fs.copyFileSync(installerSrc, workspaceInstaller);
     }
     try {
       fs.mkdirSync(path.dirname(installPath), { recursive: true });
@@ -198,12 +204,12 @@ function ensureControlSurfaceDeploy(rootDir, appData) {
           installedHash = 'UNREADABLE';
         }
       }
-      console.log(`Staged ControlSurface binary: ${stagedAcsrf} (needs Admin copy to Common\\Plug-ins\\ControlSurface)`);
+      console.log(`Staged ControlSurface binary: ${path.join(distCsDir, 'Albert_ControlSurface.acsrf')} (needs Admin copy to Common\\Plug-ins\\ControlSurface)`);
       if (!installedHash) {
-        console.warn(`[WARN] ControlSurface NOT installed at ${installPath}. Run ${stagedInstaller} as Admin.`);
+        console.warn(`[WARN] ControlSurface NOT installed at ${installPath}. Run ${workspaceInstaller} as Admin.`);
       } else if (installedHash !== builtHash) {
         console.warn(
-          `[WARN] Installed ControlSurface at ${installPath} is STALE (installed=${installedHash.slice(0, 12)}, built=${builtHash.slice(0, 12)}). Run ${stagedInstaller} as Admin with Premiere closed.`
+          `[WARN] Installed ControlSurface at ${installPath} is STALE (installed=${installedHash.slice(0, 12)}, built=${builtHash.slice(0, 12)}). Run ${workspaceInstaller} as Admin with Premiere closed.`
         );
       }
     }

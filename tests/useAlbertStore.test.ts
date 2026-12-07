@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   MogrtControlType,
   type ClipEffectComponentInfo,
@@ -23,7 +23,7 @@ import { buildEnrichedPropertyTree } from '../src/client/state/selectionEnricher
 import * as cepBridge from '../src/client/cepBridge';
 import * as fsBridge from '../src/node/fsBridge';
 import * as uxpBridgeServer from '../src/node/uxpBridgeServer';
-import { ConfigStore } from '../src/node/configStore';
+import { ConfigStore, getDefaultDataDir } from '../src/node/configStore';
 import * as libraryScanner from '../src/node/libraryScanner';
 import * as prfpsetParser from '../src/node/prfpsetParser';
 import * as fontEnumerator from '../src/node/fontEnumerator';
@@ -35,6 +35,25 @@ import {
 import { createSinglePaneWorkspace, getGroupOrder, getPaneTitleForTab } from '../src/client/workspace/workspaceTree';
 import { getBuiltinWorkspaceCommands } from '../src/client/workspace/workspaceCommands';
 import { buildConciergeCandidates } from '../src/client/workspace/conciergeItems';
+
+const prevSuiteLocalAppData = process.env.LOCALAPPDATA;
+let suiteLocalAppDataDir = '';
+
+beforeAll(() => {
+  suiteLocalAppDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'albert-store-suite-appdata-'));
+  process.env.LOCALAPPDATA = suiteLocalAppDataDir;
+});
+
+afterAll(() => {
+  if (prevSuiteLocalAppData === undefined) {
+    delete process.env.LOCALAPPDATA;
+  } else {
+    process.env.LOCALAPPDATA = prevSuiteLocalAppData;
+  }
+  if (suiteLocalAppDataDir) {
+    fs.rmSync(suiteLocalAppDataDir, { recursive: true, force: true });
+  }
+});
 
 describe('selectionEnricher', () => {
   it('enriches raw MGT properties with cached definition.json groups, slider bounds, dropdown options, and duration', () => {
@@ -311,6 +330,101 @@ describe('selectionEnricher', () => {
       sliderMax: 150,
       value: 75,
     });
+  });
+
+  it('binds Text control to isTextJson param instead of a Group sharing the exact displayName "Text"', () => {
+    const def: MogrtDefinition = {
+      schemaVersion: 2,
+      key: 'universal-typewriter-01',
+      capsuleId: 'universal-typewriter-01',
+      capsuleName: 'Universal Typewriter 01',
+      sourcePath: 'G:\\MOGRT\\Universal Typewriter 01.mogrt',
+      width: 3840,
+      height: 2160,
+      durationSeconds: 60,
+      frameRate: 30,
+      hasAudio: false,
+      usedFonts: [],
+      hasThumbPng: false,
+      hasThumbMp4: false,
+      controls: [
+        {
+          id: 'grp-text',
+          index: 0,
+          name: 'Text',
+          type: MogrtControlType.Group,
+          defaultValue: undefined,
+          childrenIds: ['ctrl-text'],
+        },
+        {
+          id: 'ctrl-text',
+          index: 1,
+          name: 'Text',
+          type: MogrtControlType.Text,
+          defaultValue: 'Universal typewriter',
+          canEditFont: true,
+          canEditFontSize: true,
+          canEditFontStyle: true,
+        },
+      ],
+    };
+
+    const textPayload = JSON.stringify({
+      textEditValue: 'Universal typewriter',
+      fonteditinfo: {
+        capPropFontEdit: true,
+        capPropFontSizeEdit: true,
+        capPropFontFauxStyleEdit: true,
+        fontEditValue: 'Poppir',
+        fontSizeEditValue: 211,
+        fontFSBoldValue: false,
+        fontFSItalicValue: false,
+        fontFSAllCapsValue: false,
+        fontFSSmallCapsValue: false,
+      },
+    });
+
+    // Simulate non-directAligned params where Group "Text" appears BEFORE Text "Text"
+    // and returns non-JSON 'b' just like Premiere does for certain AE MOGRT group/comment params.
+    const raw: RawSelectionState = {
+      hasSequence: true,
+      sequenceId: 'seq-1',
+      sequenceName: 'Main',
+      sequenceWidth: 3840,
+      sequenceHeight: 2160,
+      frameRate: 30,
+      totalSelectedClips: 1,
+      truncatedCount: 0,
+      editableClips: [
+        {
+          clipNodeId: 'clip-ut-1',
+          clipName: 'Universal Typewriter 01',
+          mediaPath: 'Universal Typewriter 01.aegraphic',
+          projectItemName: 'Universal Typewriter 01',
+          startSeconds: 0,
+          endSeconds: 60,
+          durationSeconds: 60,
+          trackIndex: 0,
+          clipIndex: 0,
+          params: [
+            { index: 0, displayName: 'Text', value: 'b', isColor: false, isTextJson: false },
+            { index: 1, displayName: 'Text', value: textPayload, isColor: false, isTextJson: true },
+            { index: 2, displayName: 'Extra Slider', value: 12, isColor: false, isTextJson: false },
+          ],
+        },
+      ],
+    };
+
+    const tree = buildEnrichedPropertyTree(raw, () => def);
+    const grp = tree[0].children.find((n) => n.kind === 'group' && n.name === 'Text');
+    expect(grp).toBeTruthy();
+    expect(grp!.children[0]).toMatchObject({
+      name: 'Text',
+      controlType: MogrtControlType.Text,
+      paramIndex: 1,
+      rawDisplayName: 'Text',
+    });
+    expect((grp!.children[0].value as { text: string }).text).toBe('Universal typewriter');
   });
 });
 
@@ -1112,6 +1226,7 @@ describe('useAlbertStore curves integration', () => {
 
     const prevInit = useAlbertStore.getState().initialized;
     const prevErr = useAlbertStore.getState().errorMessage;
+    const prevConfig = useAlbertStore.getState().config;
     try {
       useAlbertStore.setState({ initialized: false, errorMessage: null });
       await useAlbertStore.getState().initialize();
@@ -1134,7 +1249,7 @@ describe('useAlbertStore curves integration', () => {
       fontsSpy.mockRestore();
       prfpsetSpy.mockRestore();
       scanSpy.mockRestore();
-      useAlbertStore.setState({ initialized: prevInit, errorMessage: prevErr });
+      useAlbertStore.setState({ initialized: prevInit, errorMessage: prevErr, config: prevConfig });
     }
   });
 
@@ -5094,6 +5209,7 @@ describe('useAlbertStore Etapa 4 Valet, Trays & Updater Actions', () => {
     try {
       (globalThis as Record<string, unknown>).__adobe_cep__ = { evalScript: () => {} };
       const st = useAlbertStore.getState();
+      st.updateConfig({ language: 'pt-BR' });
       await st.refreshTrays();
       st.loadValetProfiles();
 
@@ -5365,6 +5481,7 @@ describe('useAlbertStore Etapa 4 Valet, Trays & Updater Actions', () => {
     try {
       (globalThis as Record<string, unknown>).__adobe_cep__ = { evalScript: () => {} };
       const st = useAlbertStore.getState();
+      st.updateConfig({ language: 'pt-BR' });
       await st.refreshTrays();
       st.loadValetProfiles();
 
@@ -6221,6 +6338,265 @@ describe('useAlbertStore i18n localization', () => {
       useAlbertStore.setState({
         config: prevConfig,
         valetError: prevValetError,
+      });
+    }
+  });
+
+  it('persists config and UI layout/sidebar preferences across full close/reopen initialize() cycle', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'albert-persist-cycle-'));
+    const assetDir = path.join(tmpDir, 'StudioAssets');
+    fs.mkdirSync(assetDir, { recursive: true });
+    const prevAppData = process.env.LOCALAPPDATA;
+    const prevState = useAlbertStore.getState();
+    process.env.LOCALAPPDATA = tmpDir;
+
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(false);
+    const fontsSpy = vi.spyOn(fontEnumerator, 'listSystemFonts').mockReturnValue([]);
+    const prfSpy = vi.spyOn(prfpsetParser, 'loadAllPremierePresets').mockReturnValue([]);
+    const scanSpy = vi.spyOn(libraryScanner, 'scanLibraries').mockResolvedValue({
+      tree: [],
+      items: [],
+      definitions: [],
+      discoveredPrfpsets: [],
+    });
+
+    try {
+      useAlbertStore.setState({ initialized: false, errorMessage: null });
+      await useAlbertStore.getState().initialize();
+      await new Promise((r) => setTimeout(r, 20));
+
+      const added = await useAlbertStore.getState().addFolderPath(assetDir);
+      expect(added).toBe(true);
+
+      useAlbertStore.getState().updateConfig({
+        language: 'pt-BR',
+        valetTextMogrtPath: 'D:\\Mogrts\\Custom Title.mogrt',
+        valetPinnedBottom: true,
+        ffmpegPath: 'C:\\Tools\\ffmpeg.exe',
+      });
+      useAlbertStore.getState().applyBuiltinWorkspacePreset('controls-curves');
+      expect(useAlbertStore.getState().saveCustomWorkspacePreset('Edição Padrão')).toBe(true);
+      useAlbertStore.getState().setBrowseSidebarSize({ width: 344, height: 266 });
+      useAlbertStore.getState().setCurvesLayoutPrefs({ showGrid: false, snapValue: 8 });
+
+      // Simulate full panel close & fresh reopen with wiped in-memory Zustand state
+      useAlbertStore.setState({
+        initialized: false,
+        errorMessage: null,
+        workspace: createSinglePaneWorkspace('browse'),
+        workspacePresets: [],
+        browseSidebarWidth: null,
+        browseSidebarHeight: null,
+        curvesLayoutPrefs: null,
+        config: {
+          ...prevState.config,
+          language: 'en',
+          libraries: [],
+          valetTextMogrtPath: '',
+          valetPinnedBottom: false,
+          ffmpegPath: '',
+        },
+      });
+
+      await useAlbertStore.getState().initialize();
+      await new Promise((r) => setTimeout(r, 20));
+
+      const restored = useAlbertStore.getState();
+      expect(restored.config.language).toBe('pt-BR');
+      expect(restored.config.valetTextMogrtPath).toBe('D:\\Mogrts\\Custom Title.mogrt');
+      expect(restored.config.valetPinnedBottom).toBe(true);
+      expect(restored.config.ffmpegPath).toBe('C:\\Tools\\ffmpeg.exe');
+      expect(restored.config.libraries.some((lib) => lib.path === assetDir)).toBe(true);
+
+      expect(restored.workspacePresets.some((p) => p.name === 'Edição Padrão')).toBe(true);
+      expect(restored.browseSidebarWidth).toBe(344);
+      expect(restored.browseSidebarHeight).toBe(266);
+      expect(restored.curvesLayoutPrefs).toEqual({ showGrid: false, snapValue: 8 });
+      const modules = Object.values(restored.workspace.tabsById).map((t) => t.module);
+      expect(modules).toContain('controls');
+      expect(modules).toContain('curves');
+    } finally {
+      cepSpy.mockRestore();
+      fontsSpy.mockRestore();
+      prfSpy.mockRestore();
+      scanSpy.mockRestore();
+      useAlbertStore.setState({
+        initialized: prevState.initialized,
+        errorMessage: prevState.errorMessage,
+        config: prevState.config,
+        workspace: prevState.workspace,
+        workspacePresets: prevState.workspacePresets,
+        browseSidebarWidth: prevState.browseSidebarWidth,
+        browseSidebarHeight: prevState.browseSidebarHeight,
+        curvesLayoutPrefs: prevState.curvesLayoutPrefs,
+      });
+      if (prevAppData === undefined) {
+        delete process.env.LOCALAPPDATA;
+      } else {
+        process.env.LOCALAPPDATA = prevAppData;
+      }
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not revert concurrent language, MOGRT path, or updater edits when refreshLibraries scan resolves', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'albert-scan-race-'));
+    const prevAppData = process.env.LOCALAPPDATA;
+    const prevState = useAlbertStore.getState();
+    process.env.LOCALAPPDATA = tmpDir;
+
+    let resolveScan!: (val: {
+      tree: [];
+      items: [];
+      definitions: [];
+      discoveredPrfpsets: [];
+    }) => void;
+    const pendingScan = new Promise<{
+      tree: [];
+      items: [];
+      definitions: [];
+      discoveredPrfpsets: [];
+    }>((resolve) => {
+      resolveScan = resolve;
+    });
+
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(false);
+    const fontsSpy = vi.spyOn(fontEnumerator, 'listSystemFonts').mockReturnValue([]);
+    const prfSpy = vi.spyOn(prfpsetParser, 'loadAllPremierePresets').mockReturnValue([]);
+    const scanSpy = vi
+      .spyOn(libraryScanner, 'scanLibraries')
+      .mockResolvedValueOnce({
+        tree: [],
+        items: [],
+        definitions: [],
+        discoveredPrfpsets: [],
+      })
+      .mockReturnValueOnce(pendingScan);
+
+    try {
+      const cfgStore = new ConfigStore({
+        dataDir: getDefaultDataDir(),
+        defaultLibraryCandidates: [],
+      });
+      const initialCfg = cfgStore.loadConfig();
+      cfgStore.saveConfig({
+        ...initialCfg,
+        language: 'en',
+        libraries: [],
+        valetTextMogrtPath: '',
+        updater: {
+          manifestUrl: initialCfg.updater?.manifestUrl ?? 'https://github.com/willzmkv/Albert/releases/latest/download/albert-update.json',
+          allowedHosts: initialCfg.updater?.allowedHosts ?? ['github.com', '*.githubusercontent.com'],
+          ...initialCfg.updater,
+          autoCheckOnStartup: false,
+        },
+      });
+
+      useAlbertStore.setState({ initialized: false, errorMessage: null });
+      await useAlbertStore.getState().initialize();
+      await new Promise((r) => setTimeout(r, 20));
+      const refreshPromise = useAlbertStore.getState().refreshLibraries();
+      await new Promise((r) => setTimeout(r, 10));
+
+      // Apply user edits AND updater metadata patch while library scan is in flight
+      useAlbertStore.getState().updateConfig({
+        language: 'pt-BR',
+        valetTextMogrtPath: 'D:\\Mogrts\\Race Safe.mogrt',
+      });
+      useAlbertStore.getState().updateUpdaterConfig({
+        lastCheckedAt: '2026-12-07T16:30:00.000Z',
+      });
+
+      resolveScan({ tree: [], items: [], definitions: [], discoveredPrfpsets: [] });
+      await refreshPromise;
+
+      const currentCfg = useAlbertStore.getState().config;
+      expect(currentCfg.language).toBe('pt-BR');
+      expect(currentCfg.valetTextMogrtPath).toBe('D:\\Mogrts\\Race Safe.mogrt');
+      expect(currentCfg.updater?.lastCheckedAt).toBe('2026-12-07T16:30:00.000Z');
+
+      const persisted = new ConfigStore({
+        dataDir: getDefaultDataDir(),
+        defaultLibraryCandidates: [],
+      }).loadConfig();
+      expect(persisted.language).toBe('pt-BR');
+      expect(persisted.valetTextMogrtPath).toBe('D:\\Mogrts\\Race Safe.mogrt');
+      expect(persisted.updater?.lastCheckedAt).toBe('2026-12-07T16:30:00.000Z');
+    } finally {
+      cepSpy.mockRestore();
+      fontsSpy.mockRestore();
+      prfSpy.mockRestore();
+      scanSpy.mockRestore();
+      useAlbertStore.setState({
+        initialized: prevState.initialized,
+        errorMessage: prevState.errorMessage,
+        config: prevState.config,
+      });
+      if (prevAppData === undefined) {
+        delete process.env.LOCALAPPDATA;
+      } else {
+        process.env.LOCALAPPDATA = prevAppData;
+      }
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('persists and restores config via localStorage fallback when Node is unavailable', async () => {
+    const prevState = useAlbertStore.getState();
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const storageMap = new Map<string, string>();
+    const mockLocalStorage = {
+      getItem: (k: string) => storageMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storageMap.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        storageMap.delete(k);
+      },
+      clear: () => {
+        storageMap.clear();
+      },
+      key: (i: number) => Array.from(storageMap.keys())[i] ?? null,
+      get length() {
+        return storageMap.size;
+      },
+    };
+
+    const nodeSpy = vi.spyOn(fsBridge, 'isNodeAvailable').mockReturnValue(false);
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(false);
+    (globalThis as { window?: unknown }).window = { localStorage: mockLocalStorage };
+
+    try {
+      useAlbertStore.getState().updateConfig({
+        language: 'pt-BR',
+        valetTextMogrtPath: 'D:\\Fallback\\Title.mogrt',
+      });
+      expect(storageMap.has('albert.config.v1')).toBe(true);
+
+      useAlbertStore.setState({
+        initialized: false,
+        config: {
+          ...prevState.config,
+          language: 'en',
+          valetTextMogrtPath: '',
+        },
+      });
+      await useAlbertStore.getState().initialize();
+
+      expect(useAlbertStore.getState().config.language).toBe('pt-BR');
+      expect(useAlbertStore.getState().config.valetTextMogrtPath).toBe('D:\\Fallback\\Title.mogrt');
+    } finally {
+      nodeSpy.mockRestore();
+      cepSpy.mockRestore();
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = prevWindow;
+      }
+      useAlbertStore.setState({
+        initialized: prevState.initialized,
+        errorMessage: prevState.errorMessage,
+        config: prevState.config,
       });
     }
   });

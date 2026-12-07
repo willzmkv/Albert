@@ -400,6 +400,54 @@ namespace AlbertInstaller
       return "en";
     }
 
+    private static string ReadUtf8TextWithSharingRetry(string filePath)
+    {
+      const int maxAttempts = 5;
+      for (int attempt = 0; attempt < maxAttempts; attempt++)
+      {
+        try
+        {
+          using (FileStream fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+          using (StreamReader sr = new StreamReader(fs, Encoding.UTF8))
+          {
+            return sr.ReadToEnd();
+          }
+        }
+        catch (IOException)
+        {
+          if (attempt == maxAttempts - 1)
+          {
+            throw;
+          }
+          Thread.Sleep(25 * (attempt + 1));
+        }
+      }
+      return string.Empty;
+    }
+
+    public static void SaveLanguagePreferenceIfNeeded(
+      string sandboxRoot,
+      string language,
+      bool userExplicitlyChangedLanguage,
+      Action<string> onLog)
+    {
+      if (!userExplicitlyChangedLanguage)
+      {
+        InstallPaths paths = ResolvePaths(sandboxRoot);
+        string configPath = Path.Combine(paths.AlbertLocalDataDir, "config.json");
+        if (File.Exists(configPath))
+        {
+          string existingLang = ReadConfiguredLanguage(paths.AlbertLocalDataDir);
+          if (!string.IsNullOrEmpty(existingLang))
+          {
+            SafeLog(onLog, "Preserved existing Albert UI language preference: " + existingLang + " (" + configPath + ")");
+            return;
+          }
+        }
+      }
+      SaveLanguagePreference(sandboxRoot, language, onLog);
+    }
+
     public static void SaveLanguagePreference(string sandboxRoot, string language, Action<string> onLog)
     {
       InstallPaths paths = ResolvePaths(sandboxRoot);
@@ -414,34 +462,30 @@ namespace AlbertInstaller
         {
           try
           {
-            string existingJson = File.ReadAllText(configPath, Encoding.UTF8).TrimStart('\uFEFF');
-            if (!string.IsNullOrEmpty(existingJson))
+            string existingJson = ReadUtf8TextWithSharingRetry(configPath).TrimStart('\uFEFF');
+            if (!string.IsNullOrWhiteSpace(existingJson))
             {
               dict = serializer.Deserialize<Dictionary<string, object>>(existingJson);
             }
           }
-          catch
+          catch (Exception readEx)
           {
-            dict = null;
+            SafeLog(onLog, "Warning: preserved existing config.json because reading/parsing failed (" + readEx.Message + ").");
+            return;
+          }
+          if (dict == null)
+          {
+            SafeLog(onLog, "Warning: preserved existing config.json because deserialized config object was null.");
+            return;
           }
         }
-        if (dict == null)
+        else
         {
           dict = new Dictionary<string, object>(StringComparer.Ordinal);
         }
         dict["language"] = normalized;
         string serialized = serializer.Serialize(dict) + "\n";
-        string tmpPath = configPath + ".tmp_" + Process.GetCurrentProcess().Id;
-        File.WriteAllText(tmpPath, serialized, new UTF8Encoding(false));
-        if (File.Exists(configPath))
-        {
-          File.Copy(tmpPath, configPath, true);
-          File.Delete(tmpPath);
-        }
-        else
-        {
-          File.Move(tmpPath, configPath);
-        }
+        WriteTextAtomicallyUtf8NoBom(configPath, serialized);
         SafeLog(onLog, "Saved Albert UI language preference: " + normalized + " (" + configPath + ")");
       }
       catch (Exception ex)
@@ -463,7 +507,7 @@ namespace AlbertInstaller
       }
       try
       {
-        string raw = File.ReadAllText(configPath, Encoding.UTF8).TrimStart('\uFEFF');
+        string raw = ReadUtf8TextWithSharingRetry(configPath).TrimStart('\uFEFF');
         if (string.IsNullOrEmpty(raw))
         {
           return null;
@@ -2376,7 +2420,7 @@ namespace AlbertInstaller
       {
         try
         {
-          string cfgRaw = File.ReadAllText(configPath, Encoding.UTF8);
+          string cfgRaw = ReadUtf8TextWithSharingRetry(configPath);
           string configured = ExtractJsonStringField(cfgRaw, "ffmpegPath");
           if (!string.IsNullOrEmpty(configured) && File.Exists(configured))
           {
@@ -2933,13 +2977,31 @@ namespace AlbertInstaller
       }
       string tmpPath = destPath + ".tmp." + Process.GetCurrentProcess().Id;
       File.WriteAllText(tmpPath, content, new UTF8Encoding(false));
-      if (File.Exists(destPath))
+      try
       {
-        File.Replace(tmpPath, destPath, null, true);
+        if (File.Exists(destPath))
+        {
+          File.Replace(tmpPath, destPath, null, true);
+        }
+        else
+        {
+          File.Move(tmpPath, destPath);
+        }
       }
-      else
+      catch
       {
-        File.Move(tmpPath, destPath);
+        if (File.Exists(tmpPath))
+        {
+          try
+          {
+            File.Delete(tmpPath);
+          }
+          catch
+          {
+            // Ignore temp cleanup error
+          }
+        }
+        throw;
       }
     }
 

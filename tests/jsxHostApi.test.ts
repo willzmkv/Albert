@@ -43,6 +43,7 @@ function createMockPremiereEnv() {
   let durVal = 3;
 
   const scaleKeys = new Map<string, number>([['0', 50]]);
+  let mgtOverride: { properties: Record<string, unknown> } | null = null;
   const mockClip = {
     nodeId: 'clip-1',
     name: 'Hero Title',
@@ -87,8 +88,9 @@ function createMockPremiereEnv() {
         },
       },
     },
-    getMGTComponent: () => ({
-      properties: {
+    getMGTComponent: () =>
+      mgtOverride ?? {
+        properties: {
         length: 3,
         0: {
           displayName: 'Headline',
@@ -120,7 +122,7 @@ function createMockPremiereEnv() {
           },
         },
       },
-    }),
+      },
     remove: () => {},
   };
 
@@ -270,6 +272,9 @@ function createMockPremiereEnv() {
     getColorArr: () => colorArr,
     getClipEndSec: () => mockClip.end.seconds,
     getUndoCount: () => undoCount,
+    setMgtOverride: (next: { properties: Record<string, unknown> } | null) => {
+      mgtOverride = next;
+    },
   };
 }
 
@@ -311,6 +316,98 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
       }),
     );
     expect(env.getClipEndSec()).toBe(15);
+  });
+
+  it('edits Text parameter cleanly even when an earlier Group property shares the same displayName "Text" returning non-JSON "b"', () => {
+    const env = createMockPremiereEnv();
+    // Simulate Universal Typewriter 01 layout: Group "Text" at #0 returning 'b', Text "Text" at #1 returning JSON.
+    let realTextJson = JSON.stringify({
+      textEditValue: 'Universal typewriter',
+      fonteditinfo: {
+        capPropFontEdit: true,
+        capPropFontSizeEdit: true,
+        capPropFontFauxStyleEdit: true,
+        fontEditValue: 'Poppir',
+        fontSizeEditValue: 211,
+        fontFSBoldValue: false,
+        fontFSItalicValue: false,
+        fontFSAllCapsValue: false,
+        fontFSSmallCapsValue: false,
+      },
+    });
+    let groupWriteAttempted = false;
+    const mgtMock = {
+      properties: {
+        length: 2,
+        0: {
+          displayName: 'Text',
+          getValue: () => 'b',
+          setValue: () => {
+            groupWriteAttempted = true;
+          },
+          getColorValue: () => {
+            throw new Error('not color');
+          },
+        },
+        1: {
+          displayName: 'Text',
+          getValue: () => realTextJson,
+          setValue: (v: string) => {
+            realTextJson = v;
+          },
+          getColorValue: () => {
+            throw new Error('not color');
+          },
+        },
+      },
+    };
+    env.setMgtOverride(mgtMock);
+
+    // 1. Exact paramIndex=1 + paramName='Text' must NOT hit Group "Text" at #0
+    const resExact = JSON.parse(
+      env.albert.setPropertyValue(
+        JSON.stringify({
+          paramIndex: 1,
+          paramName: 'Text',
+          kind: 'text',
+          value: { text: 'Typewriter Edited' },
+        }),
+      ),
+    );
+    expect(resExact.error).toBeUndefined();
+    expect(resExact.result.ok).toBe(true);
+    expect(groupWriteAttempted).toBe(false);
+    expect(JSON.parse(realTextJson).textEditValue).toBe('Typewriter Edited');
+
+    // 2. Stale paramIndex=99 + paramName='Text' (multi-clip fallback) must skip Group "Text" at #0 and pick #1
+    const resFallback = JSON.parse(
+      env.albert.setPropertyValue(
+        JSON.stringify({
+          paramIndex: 99,
+          paramName: 'Text',
+          kind: 'text',
+          value: { text: 'Typewriter Fallback', fontSize: 180 },
+        }),
+      ),
+    );
+    expect(resFallback.error).toBeUndefined();
+    expect(groupWriteAttempted).toBe(false);
+    expect(JSON.parse(realTextJson).textEditValue).toBe('Typewriter Fallback');
+    expect(JSON.parse(realTextJson).fonteditinfo.fontSizeEditValue).toBe(180);
+
+    // 3. applyPreset with key 'Text' must not call Group.setValue(object)
+    const presetRes = JSON.parse(
+      env.albert.applyPreset(
+        JSON.stringify({
+          valuesByParamName: {
+            Text: { text: 'From Preset' },
+          },
+        }),
+      ),
+    );
+    expect(presetRes.error).toBeUndefined();
+    expect(groupWriteAttempted).toBe(false);
+    expect(JSON.parse(realTextJson).textEditValue).toBe('From Preset');
   });
 
   it('inserts MOGRT onto free track, resets scale to 100, and supports transition centering', () => {
@@ -362,10 +459,10 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
     expect(env.getScaleKeys().get(kfRes.result.ticks)).toBe(85);
   });
 
-  it('bumps hostVersion to 2026-12-07-v41 and exposes ensureTransformEffect, removeClipEffectKeyframe, resetClipEffectComponent + concierge/etiquette/folio via $.albert and hostApi', async () => {
+  it('bumps hostVersion to 2026-12-07-v42 and exposes ensureTransformEffect, removeClipEffectKeyframe, resetClipEffectComponent + concierge/etiquette/folio via $.albert and hostApi', async () => {
     const env = createMockPremiereEnv();
     const initRes = JSON.parse(env.albert.initialize()).result;
-    expect(EXPECTED_HOST_VERSION).toBe('2026-12-07-v41');
+    expect(EXPECTED_HOST_VERSION).toBe('2026-12-07-v42');
     expect(initRes.hostVersion).toBe(EXPECTED_HOST_VERSION);
     expect(typeof env.albert.ensureTransformEffect).toBe('function');
     expect(typeof env.albert.removeClipEffectKeyframe).toBe('function');
@@ -640,11 +737,11 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
     expect(playerTicks).toBe(String(5 * TICKS_PER_SEC));
   });
 
-  it('exposes Valet & Trays host endpoints on $.albert in compiled JSX and syncs version 2026-12-07-v41', () => {
+  it('exposes Valet & Trays host endpoints on $.albert in compiled JSX and syncs version 2026-12-07-v42', () => {
     const env = createMockPremiereEnv();
     const initRes = JSON.parse(env.albert.initialize()).result;
-    expect(EXPECTED_HOST_VERSION).toBe('2026-12-07-v41');
-    expect(initRes.hostVersion).toBe('2026-12-07-v41');
+    expect(EXPECTED_HOST_VERSION).toBe('2026-12-07-v42');
+    expect(initRes.hostVersion).toBe('2026-12-07-v42');
 
     expect(typeof env.albert.getSequenceSnapshotInfo).toBe('function');
     expect(typeof env.albert.executeValetTool).toBe('function');

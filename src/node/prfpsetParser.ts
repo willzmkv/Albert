@@ -69,7 +69,7 @@ function parseParamValueByType(
 ): { kind: ClipEffectParamKind; value: unknown; colorValue?: [number, number, number, number] } {
   const cleaned = rawVal.trim();
   if (tagName === 'PointComponentParam' || cleaned.includes(':')) {
-    const parts = cleaned.split(':');
+    const parts = cleaned.includes(':') ? cleaned.split(':') : cleaned.split(',');
     const x = parseFloat(parts[0] ?? '0.5');
     const y = parseFloat(parts[1] ?? '0.5');
     return {
@@ -398,6 +398,40 @@ export function parsePrfpsetXml(
         if (parsed.param) params.push(parsed.param);
       });
 
+      if (isTransition) {
+        const rawReverse = (extractTagText(compObj.body, 'Reverse') || '').trim().toLowerCase();
+        if (
+          (rawReverse === 'true' || rawReverse === 'false') &&
+          !params.some((p) => /reverse|invert|revert/i.test(p.displayName))
+        ) {
+          params.push({
+            paramIndex: params.length,
+            displayName: 'Reverse',
+            kind: 'boolean',
+            value: rawReverse === 'true',
+            isTimeVarying: false,
+          });
+        }
+        const rawDirection = (
+          extractTagText(compObj.body, 'Direction') ||
+          extractTagText(compObj.body, 'TransitionDirection') ||
+          ''
+        ).trim();
+        if (
+          rawDirection &&
+          !params.some((p) => /direction|direcao|direção|edge|orienta/i.test(p.displayName))
+        ) {
+          const dirNum = Number(rawDirection);
+          params.push({
+            paramIndex: params.length,
+            displayName: 'Direction',
+            kind: Number.isFinite(dirNum) ? 'number' : 'opaque',
+            value: Number.isFinite(dirNum) ? dirNum : rawDirection,
+            isTimeVarying: false,
+          });
+        }
+      }
+
       components.push({
         displayName,
         matchName: compMatchName,
@@ -439,6 +473,37 @@ export function parsePrfpsetXml(
     const displayName = rawDisplayName.trim() || rawDisplayName;
     const transitionDuration = Number(extractTagText(itemObj.body, 'TransitionDuration') ?? '0');
 
+    const params: EffectPresetParamSnapshot[] = [];
+    const compRef = extractObjectRef(itemObj.body, 'Component');
+    const compObj = compRef ? objects.get(compRef) : undefined;
+    const paramSourceBody = compObj ? compObj.body : itemObj.body;
+    const paramRefs = extractIndexedRefs(paramSourceBody, 'Params', 'Param');
+    paramRefs.forEach((pRef, idx) => {
+      const pObj = objects.get(pRef);
+      if (!pObj) return;
+      const parsed = parseParamBlock(pObj, idx, 0, transitionDuration || 0, matchName);
+      if (parsed.param) params.push(parsed.param);
+    });
+    const rawReverse = (
+      extractTagText(paramSourceBody, 'Reverse') ||
+      extractTagText(itemObj.body, 'Reverse') ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
+    if (
+      (rawReverse === 'true' || rawReverse === 'false') &&
+      !params.some((p) => /reverse|invert|revert/i.test(p.displayName))
+    ) {
+      params.push({
+        paramIndex: params.length,
+        displayName: 'Reverse',
+        kind: 'boolean',
+        value: rawReverse === 'true',
+        isTimeVarying: false,
+      });
+    }
+
     pushPreset(presetName, folderPath, itemId, [
       {
         displayName,
@@ -450,7 +515,7 @@ export function parsePrfpsetXml(
             ? transitionDuration
             : undefined,
         transitionEdge: inferTransitionEdge(presetName),
-        params: [],
+        params,
       },
     ]);
   }
@@ -524,11 +589,16 @@ export function discoverPremierePresetFiles(extraPaths: string[] = []): string[]
   const userProfile = proc.env.USERPROFILE || os.homedir();
   const docsPpro = path.join(userProfile, 'Documents', 'Adobe', 'Premiere Pro');
   if (fs.existsSync(docsPpro)) {
-    const versionDirs = fs
-      .readdirSync(docsPpro, { withFileTypes: true })
-      .filter((d) => d.isDirectory())
-      .map((d) => d.name)
-      .sort((a, b) => parseFloat(b) - parseFloat(a));
+    let versionDirs: string[] = [];
+    try {
+      versionDirs = fs
+        .readdirSync(docsPpro, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => d.name)
+        .sort((a, b) => parseFloat(b) - parseFloat(a));
+    } catch {
+      versionDirs = [];
+    }
 
     for (const ver of versionDirs) {
       const verPath = path.join(docsPpro, ver);

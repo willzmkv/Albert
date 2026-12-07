@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -655,5 +655,156 @@ describe('ConfigStore', () => {
       'Video Effects/Distort',
       'Video Effects/Sapphire',
     ]);
+  });
+
+  it('updateConfig atomically merges partial patches and nested updater fields without losing libraries', () => {
+    const dataDir = path.join(tmpDir, 'data-update-config');
+    const store = new ConfigStore({
+      dataDir,
+      defaultLibraryCandidates: [],
+    });
+
+    const initial = store.loadConfig();
+    store.saveConfig({
+      ...initial,
+      language: 'pt-BR',
+      valetTextMogrtPath: 'D:\\Mogrts\\Basic Title.mogrt',
+      libraries: [
+        {
+          id: 'lib-assets',
+          name: 'Assets',
+          path: 'D:\\Assets',
+          enabled: true,
+        },
+      ],
+    });
+
+    const afterUpdater = store.updateConfig({
+      updater: {
+        manifestUrl: initial.updater?.manifestUrl ?? 'https://github.com/willzmkv/Albert/releases/latest/download/albert-update.json',
+        allowedHosts: initial.updater?.allowedHosts ?? ['github.com', '*.githubusercontent.com'],
+        autoCheckOnStartup: initial.updater?.autoCheckOnStartup ?? true,
+        ...initial.updater,
+        lastCheckedAt: '2026-12-07T15:00:00.000Z',
+      },
+    });
+    expect(afterUpdater.language).toBe('pt-BR');
+    expect(afterUpdater.valetTextMogrtPath).toBe('D:\\Mogrts\\Basic Title.mogrt');
+    expect(afterUpdater.libraries).toHaveLength(1);
+    expect(afterUpdater.updater?.lastCheckedAt).toBe('2026-12-07T15:00:00.000Z');
+
+    const afterToggle = store.updateConfig({
+      valetPinnedBottom: true,
+    });
+    expect(afterToggle.valetPinnedBottom).toBe(true);
+    expect(afterToggle.language).toBe('pt-BR');
+    expect(afterToggle.valetTextMogrtPath).toBe('D:\\Mogrts\\Basic Title.mogrt');
+    expect(afterToggle.libraries.map((l) => l.path)).toEqual(['D:\\Assets']);
+    expect(afterToggle.updater?.lastCheckedAt).toBe('2026-12-07T15:00:00.000Z');
+
+    const reloaded = new ConfigStore({
+      dataDir,
+      defaultLibraryCandidates: [],
+    }).loadConfig();
+    expect(reloaded.language).toBe('pt-BR');
+    expect(reloaded.valetPinnedBottom).toBe(true);
+    expect(reloaded.valetTextMogrtPath).toBe('D:\\Mogrts\\Basic Title.mogrt');
+    expect(reloaded.libraries.map((l) => l.path)).toEqual(['D:\\Assets']);
+    expect(reloaded.updater?.lastCheckedAt).toBe('2026-12-07T15:00:00.000Z');
+  });
+
+  it('preserves config.json on disk on transient EBUSY read errors while still backing up genuinely corrupt JSON', () => {
+    const dataDir = path.join(tmpDir, 'data-ebusy-resilience');
+    const store = new ConfigStore({
+      dataDir,
+      defaultLibraryCandidates: [],
+    });
+
+    const seed = {
+      ...store.loadConfig(),
+      language: 'pt-BR' as const,
+      valetTextMogrtPath: 'D:\\Title.mogrt',
+    };
+    store.saveConfig(seed);
+
+    const cfgPath = path.join(dataDir, 'config.json');
+    const beforeRaw = fs.readFileSync(cfgPath, 'utf8');
+
+    const readSpy = vi.spyOn(fs, 'readFileSync').mockImplementation((...args) => {
+      if (String(args[0]) === cfgPath) {
+        const err = new Error('EBUSY: resource busy or locked') as NodeJS.ErrnoException;
+        err.code = 'EBUSY';
+        throw err;
+      }
+      return '';
+    });
+
+    try {
+      // Cached lastGoodConfig stays intact without touching config.json or creating .corrupt.*
+      const duringLock = store.loadConfig();
+      expect(duringLock.language).toBe('pt-BR');
+      expect(duringLock.valetTextMogrtPath).toBe('D:\\Title.mogrt');
+
+      // Even a fresh ConfigStore instance encountering EBUSY does NOT overwrite or rename config.json
+      const freshStore = new ConfigStore({
+        dataDir,
+        defaultLibraryCandidates: [],
+      });
+      freshStore.loadConfig();
+      expect(fs.readdirSync(dataDir).some((f) => f.includes('.corrupt.'))).toBe(false);
+    } finally {
+      readSpy.mockRestore();
+    }
+
+    expect(fs.readFileSync(cfgPath, 'utf8')).toBe(beforeRaw);
+    expect(
+      new ConfigStore({
+        dataDir,
+        defaultLibraryCandidates: [],
+      }).loadConfig().language,
+    ).toBe('pt-BR');
+
+    // Genuine JSON corruption still backs up to .corrupt.* and recovers defaults
+    fs.writeFileSync(cfgPath, '{invalid-json', 'utf8');
+    const recovered = new ConfigStore({
+      dataDir,
+      defaultLibraryCandidates: [],
+    }).loadConfig();
+    expect(recovered.language).toBe('en');
+    expect(fs.readdirSync(dataDir).some((f) => f.startsWith('config.json.corrupt.'))).toBe(true);
+  });
+
+  it('persists UI state (workspace layout, presets, browse sidebars, curves layout) in ui-state.json', () => {
+    const dataDir = path.join(tmpDir, 'data-ui-state');
+    const store = new ConfigStore({
+      dataDir,
+      defaultLibraryCandidates: [],
+    });
+
+    expect(store.getUiState()).toEqual({});
+
+    const updated = store.updateUiState({
+      workspaceLayout: { type: 'leaf', id: 'p1', tabs: ['browse'], activeTab: 'browse' },
+      workspacePresets: [{ id: 'custom-1', name: 'My Layout', layout: { id: 'p1' } }],
+      browseSidebarWidth: 340,
+      browseSidebarHeight: 280,
+      curvesLayoutPrefs: { showGrid: false, snapValue: 5 },
+    });
+    expect(updated.browseSidebarWidth).toBe(340);
+    expect(updated.browseSidebarHeight).toBe(280);
+
+    const partial = store.updateUiState({
+      browseSidebarWidth: 420,
+    });
+    expect(partial.browseSidebarWidth).toBe(420);
+    expect(partial.browseSidebarHeight).toBe(280);
+    expect(partial.workspacePresets).toHaveLength(1);
+    expect(partial.curvesLayoutPrefs).toEqual({ showGrid: false, snapValue: 5 });
+
+    const reloaded = new ConfigStore({
+      dataDir,
+      defaultLibraryCandidates: [],
+    }).getUiState();
+    expect(reloaded).toEqual(partial);
   });
 });

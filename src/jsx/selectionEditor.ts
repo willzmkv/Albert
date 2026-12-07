@@ -157,6 +157,96 @@ function getTargetMgtClips(seq: any): any[] {
   return out;
 }
 
+function checkIsJsonObjectString(val: unknown): boolean {
+  if (typeof val !== 'string') return false;
+  var firstNonWs = '';
+  for (var i = 0; i < val.length; i++) {
+    var ch = val.charAt(i);
+    if (ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n') {
+      firstNonWs = ch;
+      break;
+    }
+  }
+  if (firstNonWs !== '{') return false;
+  try {
+    var parsed = jsonParse(val);
+    return parsed !== null && typeof parsed === 'object';
+  } catch (e) {
+    return false;
+  }
+}
+
+function isPropCompatibleForKind(
+  prop: any,
+  kind: 'plain' | 'color' | 'point2d' | 'dropdown' | 'text' | 'duration',
+): boolean {
+  if (!prop) return false;
+  if (kind === 'color') {
+    return checkIsColor(prop);
+  }
+  try {
+    if (kind === 'text') {
+      var textVal = prop.getValue();
+      return checkIsTextJson(textVal) || checkIsJsonObjectString(textVal);
+    }
+    if (checkIsColor(prop)) return false;
+    var val = prop.getValue();
+    if (kind === 'point2d') {
+      return Object.prototype.toString.call(val) === '[object Array]';
+    }
+    if (kind === 'dropdown' || kind === 'duration') {
+      return typeof val === 'number';
+    }
+    return !checkIsTextJson(val) && Object.prototype.toString.call(val) !== '[object Array]';
+  } catch (e) {
+    return false;
+  }
+}
+
+function findCompatibleMgtProperty(
+  props: any,
+  paramIndex: number,
+  paramName: string | undefined,
+  kind: 'plain' | 'color' | 'point2d' | 'dropdown' | 'text' | 'duration',
+): any {
+  var count = getPropCount(props);
+  var byIdx = paramIndex >= 0 && paramIndex < count ? props[paramIndex] : null;
+  // Prefer exact index first when its displayName and kind match so duplicate names
+  // (e.g. Group "Text" at #27 and Text "Text" at #28) never collide.
+  if (
+    byIdx &&
+    (!paramName || String(byIdx.displayName || '') === paramName) &&
+    isPropCompatibleForKind(byIdx, kind)
+  ) {
+    return byIdx;
+  }
+
+  if (paramName) {
+    for (var p = 0; p < count; p++) {
+      var candidate = props[p];
+      if (String(candidate.displayName || '') === paramName && isPropCompatibleForKind(candidate, kind)) {
+        return candidate;
+      }
+    }
+  }
+
+  if (byIdx && isPropCompatibleForKind(byIdx, kind)) {
+    return byIdx;
+  }
+
+  if (kind !== 'text' && kind !== 'color') {
+    if (byIdx) return byIdx;
+    if (paramName) {
+      for (var q = 0; q < count; q++) {
+        if (String(props[q].displayName || '') === paramName) {
+          return props[q];
+        }
+      }
+    }
+  }
+  return null;
+}
+
 export function setPropertyValueAction(opts: {
   paramIndex: number;
   paramName?: string;
@@ -173,18 +263,7 @@ export function setPropertyValueAction(opts: {
   for (var i = 0; i < clips.length; i++) {
     var clip = clips[i];
     var mgt = clip.getMGTComponent();
-    var prop = null;
-    if (opts.paramName) {
-      for (var p = 0; p < getPropCount(mgt.properties); p++) {
-        if (mgt.properties[p].displayName === opts.paramName) {
-          prop = mgt.properties[p];
-          break;
-        }
-      }
-    }
-    if (!prop) {
-      prop = mgt.properties[opts.paramIndex];
-    }
+    var prop = findCompatibleMgtProperty(mgt.properties, opts.paramIndex, opts.paramName, opts.kind);
     if (!prop) continue;
 
     if (opts.kind === 'color') {
@@ -200,7 +279,8 @@ export function setPropertyValueAction(opts: {
     } else if (opts.kind === 'dropdown') {
       prop.setValue(dropdownToPremiere(Number(opts.value)), true);
     } else if (opts.kind === 'text') {
-      var currentRaw = String(prop.getValue() || '{}');
+      var rawVal = prop.getValue();
+      var currentRaw = typeof rawVal === 'string' && rawVal ? rawVal : '{}';
       var nextJson = encodeTextParamJson(currentRaw, opts.value as TextPatch);
       prop.setValue(nextJson, true);
     } else if (opts.kind === 'duration') {
@@ -252,7 +332,10 @@ export function applyPresetAction(opts: {
           prop.setValue(encodeTextParamJson(String(prop.getValue()), val as TextPatch), true);
         } else if (containsNameEs3(opts.dropdownParamNames, name) && typeof val === 'number') {
           prop.setValue(dropdownToPremiere(Number(val)), true);
-        } else {
+        } else if (
+          val !== null &&
+          (typeof val !== 'object' || Object.prototype.toString.call(val) === '[object Array]')
+        ) {
           prop.setValue(val, true);
         }
       } catch (ePre) {}

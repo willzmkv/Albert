@@ -193,7 +193,17 @@ describe('ValetStore', () => {
 
     // saveProfiles([]) falls back to seeded default profiles, and default dataDir uses getDefaultDataDir()
     expect(store.saveProfiles([])[0].id).toBe('default-albert');
-    expect(new ValetStore().dataDir).toBe(getDefaultDataDir());
+    const prevLocalAppData = process.env.LOCALAPPDATA;
+    process.env.LOCALAPPDATA = tmpDir;
+    try {
+      expect(new ValetStore().dataDir).toBe(getDefaultDataDir());
+    } finally {
+      if (prevLocalAppData === undefined) {
+        delete process.env.LOCALAPPDATA;
+      } else {
+        process.env.LOCALAPPDATA = prevLocalAppData;
+      }
+    }
   });
 
   it('pins prfpset, plate, mogrt, tray, and effect buttons and persists across reloads', () => {

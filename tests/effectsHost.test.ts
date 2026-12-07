@@ -1446,6 +1446,227 @@ describe('effectsHost ExtendScript bundle', () => {
     expect(failDiagRes.skippedComponents[0]).toContain('tries=');
   });
 
+  it('restores localized PT-BR & generic "Param N" transition parameters without numComponents, disambiguates Film Impact Push, and warns when params cannot be written', () => {
+    const jsxCode = fs.readFileSync(
+      path.resolve(import.meta.dirname, '..', 'dist', 'jsx', 'albert-ppro.jsx'),
+      'utf8',
+    );
+    const TICKS = 254016000000;
+
+    const adobePushFx = { name: 'Push', matchName: 'AE.ADBE Push' };
+    const impactPushFx = { name: 'Film Impact\\Push', matchName: 'AE.AE_Impact_Push' };
+    const clipDomComps: any = Object.assign([], { numItems: 0 });
+    const clipA: any = {
+      nodeId: 'clip-tr-1',
+      name: 'EarTag.mp4',
+      start: { ticks: '0', seconds: 0 },
+      end: { ticks: String(4 * TICKS), seconds: 4 },
+      inPoint: { ticks: '0', seconds: 0 },
+      outPoint: { ticks: String(4 * TICKS), seconds: 4 },
+      components: clipDomComps,
+    };
+
+    const writtenParams: Array<{ mode: string; name: string; args: unknown[] }> = [];
+    const reverseCalls: boolean[] = [];
+    const qeTransitions: any[] = [];
+    let transitionMode: 'ptbr-no-numcomponents' | 'direct-empty-list' | 'unwritable' =
+      'ptbr-no-numcomponents';
+
+    const qeClipA: any = {
+      name: 'EarTag.mp4',
+      start: clipA.start,
+      addTransition: (fx: { name: string }) => {
+        if (transitionMode === 'ptbr-no-numcomponents') {
+          qeTransitions.push({
+            name: fx.name,
+            start: clipA.end,
+            // numComponents intentionally omitted!
+            setReverse: (v: boolean) => {
+              reverseCalls.push(v);
+            },
+            getComponentAt: () => ({
+              getParamList: () => ['Dire\u00e7\u00e3o', 'Largura da borda', 'Suavidade', 'Inverter'],
+              setParamValue: (pName: string, v: unknown) => {
+                // Simulate Premiere requiring 0/1 integer for boolean 'Inverter'
+                if (pName === 'Inverter' && typeof v === 'boolean') {
+                  return false;
+                }
+                writtenParams.push({ mode: 'comp', name: pName, args: [v] });
+                return true;
+              },
+            }),
+          });
+        } else if (transitionMode === 'direct-empty-list') {
+          qeTransitions.push({
+            name: fx.name,
+            start: clipA.end,
+            getParamList: () => [],
+            getParamValue: (pName: string) =>
+              pName === 'Origin' || pName === 'Direction' ? [0.5, 0.5] : undefined,
+            setParamValue: (pName: string, ...rest: unknown[]) => {
+              // Simulate point2d requiring 2 separate number args (name, x, y)
+              if (pName === 'Origin' && Array.isArray(rest[0])) {
+                return false;
+              }
+              writtenParams.push({ mode: 'direct', name: pName, args: rest });
+              return true;
+            },
+          });
+        } else {
+          qeTransitions.push({
+            nodeId: 'tr-' + String(qeTransitions.length),
+            name: fx.name,
+            start: clipA.end,
+            // Premiere does not expose any param API on this transition
+          });
+        }
+        return true;
+      },
+    };
+
+    const seq: any = {
+      frameSizeHorizontal: 1920,
+      frameSizeVertical: 1080,
+      getSettings: () => ({ videoFrameRate: { ticks: String(Math.round(TICKS / 30)) } }),
+      getPlayerPosition: () => ({ ticks: String(3 * TICKS), seconds: 3 }),
+      getSelection: () => [clipA],
+      videoTracks: Object.assign(
+        [{ get clips() { return Object.assign([clipA], { numItems: 1 }); } }],
+        { numTracks: 1 },
+      ),
+      audioTracks: Object.assign([], { numTracks: 0 }),
+    };
+
+    const sandbox: Record<string, unknown> = {
+      $: {},
+      Time: class {
+        ticks = '0';
+        seconds = 0;
+      },
+      app: { enableQE: () => {}, project: { activeSequence: seq } },
+      qe: {
+        project: {
+          getVideoTransitionList: (useMatchName?: boolean) =>
+            useMatchName ? [] : ['Push', 'Film Impact\\Push'],
+          getVideoTransitionByName: (name: string, useMatchName?: boolean) => {
+            if (useMatchName) return { name: '' };
+            if (name === 'Push') return adobePushFx;
+            if (name === 'Film Impact\\Push') return impactPushFx;
+            return { name: '' };
+          },
+          getActiveSequence: () => ({
+            getVideoTrackAt: () => ({
+              numItems: 1,
+              getItemAt: () => qeClipA,
+              get numTransitions() {
+                return qeTransitions.length;
+              },
+              getTransitionAt: (idx: number) => qeTransitions[idx] ?? null,
+            }),
+            getAudioTrackAt: () => null,
+          }),
+        },
+      },
+      ExternalObject: class {},
+      CSXSEvent: class {
+        dispatch() {}
+      },
+    };
+
+    vm.runInNewContext(jsxCode, sandbox);
+    const albert = (sandbox.$ as { albert: Record<string, (arg?: string) => string> }).albert;
+
+    // 1. AE.AE_Impact_Push must pick Film Impact\Push (NOT Adobe built-in Push),
+    //    must map English "Direction"/"Border Width", generic "Param 3" -> "Suavidade", and boolean "Reverse" -> "Inverter" (1/0 fallback + setReverse).
+    const res1 = JSON.parse(
+      albert.applyEffectStackPreset(
+        JSON.stringify({
+          transitionEdge: 'end',
+          components: [
+            {
+              displayName: 'Push',
+              matchName: 'AE.AE_Impact_Push',
+              mediaType: 'video',
+              effectKind: 'videoTransition',
+              transitionDurationTicks: TICKS,
+              params: [
+                { paramIndex: 0, displayName: 'Direction', kind: 'number', value: 2 },
+                { paramIndex: 1, displayName: 'Border Width', kind: 'number', value: 8 },
+                { paramIndex: 2, displayName: 'Param 3', kind: 'number', value: 75 },
+                { paramIndex: 3, displayName: 'Reverse', kind: 'boolean', value: true },
+              ],
+            },
+          ],
+        }),
+      ),
+    ).result;
+
+    expect(res1.appliedComponents).toBe(1);
+    expect(res1.updatedParams).toBe(4);
+    expect(res1.warnings).toBeUndefined();
+    expect(qeTransitions[0].name).toBe('Film Impact\\Push');
+    expect(reverseCalls).toEqual([true]);
+    expect(writtenParams).toEqual([
+      { mode: 'comp', name: 'Dire\u00e7\u00e3o', args: [2] },
+      { mode: 'comp', name: 'Largura da borda', args: [8] },
+      { mode: 'comp', name: 'Suavidade', args: [75] },
+      { mode: 'comp', name: 'Inverter', args: [1] },
+    ]);
+
+    // 2. Direct trItem.setParamValue with empty getParamList() + point2d (name, x, y) fallback + Adobe Push
+    writtenParams.length = 0;
+    transitionMode = 'direct-empty-list';
+    const res2 = JSON.parse(
+      albert.applyEffectStackPreset(
+        JSON.stringify({
+          transitionEdge: 'end',
+          components: [
+            {
+              displayName: 'Push',
+              matchName: 'AE.ADBE Push',
+              mediaType: 'video',
+              effectKind: 'videoTransition',
+              params: [
+                { paramIndex: 0, displayName: 'Direction', kind: 'number', value: 1 },
+                { paramIndex: 1, displayName: 'Origin', kind: 'point2d', value: [0.5, 0.2] },
+              ],
+            },
+          ],
+        }),
+      ),
+    ).result;
+    expect(res2.appliedComponents).toBe(1);
+    expect(res2.updatedParams).toBe(2);
+    expect(qeTransitions[1].name).toBe('Push');
+    expect(writtenParams).toEqual([
+      { mode: 'direct', name: 'Direction', args: [1] },
+      { mode: 'direct', name: 'Origin', args: [0.5, 0.2] },
+    ]);
+
+    // 3. Emit clear non-fatal warning when a transition has writable params but Premiere QE exposes no param setter
+    transitionMode = 'unwritable';
+    const res3 = JSON.parse(
+      albert.applyEffectStackPreset(
+        JSON.stringify({
+          transitionEdge: 'end',
+          components: [
+            {
+              displayName: 'Push UP Out',
+              matchName: 'AE.ADBE Push',
+              mediaType: 'video',
+              effectKind: 'videoTransition',
+              params: [{ paramIndex: 0, displayName: 'Direction', kind: 'number', value: 2 }],
+            },
+          ],
+        }),
+      ),
+    ).result;
+    expect(res3.appliedComponents).toBe(1);
+    expect(res3.updatedParams).toBe(0);
+    expect(res3.warnings).toHaveLength(1);
+    expect(res3.warnings[0]).toContain('Push UP Out');
+  });
+
   it('resolves effects via useMatchName=true, treats NonDrop properly, falls back to framesStr, and drops TransitionItem shortcuts via Bricks', () => {
     const jsxCode = fs.readFileSync(
       path.resolve(import.meta.dirname, '..', 'dist', 'jsx', 'albert-ppro.jsx'),

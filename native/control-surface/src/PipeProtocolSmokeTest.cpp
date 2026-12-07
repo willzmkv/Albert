@@ -51,6 +51,45 @@ int main() {
   assert(ack.find("\"ok\":true") != std::string::npos);
   assert(ack.find("\"contextId\":\"Timeline\"") != std::string::npos);
 
+  unsigned int mods = 0;
+  unsigned int vk = 0;
+  std::string canon;
+  assert(ParseWin32HotkeySpec("Ctrl+Alt+Space", mods, vk, canon));
+  assert(mods == (kHotkeyModControl | kHotkeyModAlt));
+  assert(vk == 0x20);
+  assert(canon == "Ctrl+Alt+Space");
+
+  assert(ParseWin32HotkeySpec("ctrl + shift + p", mods, vk, canon));
+  assert(mods == (kHotkeyModControl | kHotkeyModShift));
+  assert(vk == 'P');
+  assert(canon == "Ctrl+Shift+P");
+
+  assert(ParseWin32HotkeySpec("F8", mods, vk, canon));
+  assert(mods == 0);
+  assert(vk == 0x77);
+  assert(canon == "F8");
+
+  assert(!ParseWin32HotkeySpec("Space", mods, vk, canon));
+  assert(!ParseWin32HotkeySpec("K", mods, vk, canon));
+
+  std::string outConcierge;
+  std::string outCommand;
+  ExtractConciergeShortcutsFromConfigJson(
+      "{\"language\":\"pt-BR\",\"conciergeShortcut\":\"Ctrl+Alt+Space\",\"conciergeCommandShortcut\":\"Alt+Shift+C\"}",
+      outConcierge,
+      outCommand);
+  assert(outConcierge == "Ctrl+Alt+Space");
+  assert(outCommand == "Shift+Alt+C");
+
+  ExtractConciergeShortcutsFromConfigJson("{}", outConcierge, outCommand);
+  assert(outConcierge == "Ctrl+Alt+K");
+  assert(outCommand == "Ctrl+Shift+P");
+
+  std::string hkJson = BuildHotkeyEventJson(7, "concierge", "Ctrl+Alt+Space", 1700000000000ULL);
+  assert(hkJson.find("\"seq\":7") != std::string::npos);
+  assert(hkJson.find("\"mode\":\"concierge\"") != std::string::npos);
+  assert(hkJson.find("\"shortcut\":\"Ctrl+Alt+Space\"") != std::string::npos);
+
   std::cout << "PipeProtocolSmokeTest PASSED\n";
   return 0;
 }

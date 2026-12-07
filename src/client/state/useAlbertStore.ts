@@ -61,7 +61,7 @@ import {
   DEFAULT_CONCIERGE_COMMAND_SHORTCUT,
   DEFAULT_CONCIERGE_SHORTCUT,
 } from '../../shared/shortcuts';
-import { pickLocale } from '../../shared/i18n';
+import { normalizeAlbertLanguage, pickLocale } from '../../shared/i18n';
 import {
   bakeCurveSegment,
   bakePropertySegments,
@@ -80,7 +80,7 @@ import {
   type ReconcilableKeyframe,
   type TransformControlId,
 } from '../../shared/curvesTransform';
-import { ConfigStore, getDefaultDataDir } from '../../node/configStore';
+import { ConfigStore, getDefaultDataDir, type AlbertUiState } from '../../node/configStore';
 import { isSafeRecordKey, writeAtomicUtf8 } from '../../node/atomicFs';
 import { ValetStore } from '../../node/valetStore';
 import { TrayStore, type TrayScope } from '../../node/trayStore';
@@ -96,6 +96,7 @@ import {
   isControlSurfacePluginInstalled,
   pingControlSurface,
   readControlSurfaceStatus,
+  startControlSurfaceHotkeyWatcher,
 } from '../../node/controlSurfaceClient';
 import {
   ensureUxpBridgeServer,
@@ -134,6 +135,7 @@ import { loadAllPremierePresets, parsePrfpsetXml } from '../../node/prfpsetParse
 import { getNodeModule, isNodeAvailable } from '../../node/fsBridge';
 import {
   ensureHostInitialized,
+  focusAlbertExtensionPanel,
   hostApi,
   isRunningInCep,
   openDirectoryInExplorer,
@@ -214,6 +216,18 @@ export const filterWorkspaceAssets = filterAssets;
 
 const WORKSPACE_LAYOUT_STORAGE_KEY = 'albert.workspace.layout.v1';
 const WORKSPACE_PRESETS_STORAGE_KEY = 'albert.workspace.presets.v1';
+const CONFIG_STORAGE_KEY = 'albert.config.v1';
+
+let stopControlSurfaceHotkeyWatcher: (() => void) | null = null;
+let lastConciergeTriggerMs = 0;
+
+export function markConciergeTriggeredNow(): void {
+  lastConciergeTriggerMs = Date.now();
+}
+
+export function isWithinConciergeTriggerDebounce(windowMs = 260): boolean {
+  return Date.now() - lastConciergeTriggerMs < windowMs;
+}
 
 function readPersistedWorkspaceLayout(): WorkspaceLayoutState {
   if (typeof window === 'undefined') return createSinglePaneWorkspace('browse');
@@ -226,6 +240,15 @@ function readPersistedWorkspaceLayout(): WorkspaceLayoutState {
   }
 }
 
+function hasLocalStorageItem(key: string): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(key) !== null;
+  } catch {
+    return false;
+  }
+}
+
 function writePersistedWorkspaceLayout(layout: WorkspaceLayoutState): void {
   if (typeof window === 'undefined') return;
   try {
@@ -235,29 +258,32 @@ function writePersistedWorkspaceLayout(layout: WorkspaceLayoutState): void {
   }
 }
 
+function parseWorkspacePresetsList(parsed: unknown): SavedWorkspacePreset[] {
+  if (!Array.isArray(parsed)) return [];
+  const valid: SavedWorkspacePreset[] = [];
+  for (const item of parsed) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.id !== 'string' || typeof rec.name !== 'string' || !rec.name.trim()) continue;
+    valid.push({
+      id: rec.id,
+      name: rec.name.trim(),
+      layout: normalizeWorkspaceState(rec.layout, 'browse'),
+      updatedAt:
+        typeof rec.updatedAt === 'string' && rec.updatedAt
+          ? rec.updatedAt
+          : new Date(0).toISOString(),
+    });
+  }
+  return valid;
+}
+
 function readPersistedWorkspacePresets(): SavedWorkspacePreset[] {
   if (typeof window === 'undefined') return [];
   try {
     const raw = window.localStorage.getItem(WORKSPACE_PRESETS_STORAGE_KEY);
     if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const valid: SavedWorkspacePreset[] = [];
-    for (const item of parsed) {
-      if (!item || typeof item !== 'object') continue;
-      const rec = item as Record<string, unknown>;
-      if (typeof rec.id !== 'string' || typeof rec.name !== 'string' || !rec.name.trim()) continue;
-      valid.push({
-        id: rec.id,
-        name: rec.name.trim(),
-        layout: normalizeWorkspaceState(rec.layout, 'browse'),
-        updatedAt:
-          typeof rec.updatedAt === 'string' && rec.updatedAt
-            ? rec.updatedAt
-            : new Date(0).toISOString(),
-      });
-    }
-    return valid;
+    return parseWorkspacePresetsList(JSON.parse(raw));
   } catch {
     return [];
   }
@@ -269,6 +295,48 @@ function writePersistedWorkspacePresets(presets: SavedWorkspacePreset[]): void {
     window.localStorage.setItem(WORKSPACE_PRESETS_STORAGE_KEY, JSON.stringify(presets));
   } catch {
     // ignore storage errors
+  }
+}
+
+function readPersistedStandaloneConfig(): Partial<AlbertConfig> | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(CONFIG_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return parsed as Partial<AlbertConfig>;
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedStandaloneConfig(config: AlbertConfig): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(config));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function syncUiStatePatchToDisk(patch: Partial<AlbertUiState>): void {
+  if (!isNodeAvailable()) return;
+  try {
+    const backend = getBackend();
+    if (backend && typeof backend.cfg.updateUiState === 'function') {
+      backend.cfg.updateUiState(patch);
+    }
+  } catch {
+    // Best-effort UI layout sync; never break interactive drag/panel resizing
+  }
+}
+
+function safeLoad<T>(fn: () => T, fallback: T): T {
+  try {
+    return fn();
+  } catch {
+    return fallback;
   }
 }
 
@@ -354,6 +422,12 @@ interface AlbertStoreState {
 
   initialize: () => Promise<void>;
   refreshLibraries: () => Promise<void>;
+  browseSidebarWidth: number | null;
+  browseSidebarHeight: number | null;
+  curvesLayoutPrefs: unknown | null;
+  setBrowseSidebarSize: (size: { width?: number; height?: number }) => void;
+  setCurvesLayoutPrefs: (prefs: unknown) => void;
+
   setActiveTab: (tab: ActiveTab) => void;
   setSelectedFolder: (folderPath: string | null) => void;
   setFolderExpanded: (folderPath: string, expanded: boolean) => void;
@@ -514,6 +588,7 @@ interface AlbertStoreState {
   applyConciergePreset: (preset: EffectStackPreset, itemId: string) => Promise<void>;
   recordConciergeUse: (itemId: string) => void;
   openConcierge: (mode?: 'concierge' | 'cmd') => void;
+  triggerConciergeFromNativeHotkey: (mode?: 'concierge' | 'cmd') => void;
   refreshConciergeTargetState: () => Promise<void>;
   applySelectedCatalogEffects: (
     entries: Array<{ name: string; kind: InstalledEffectCategory }>,
@@ -2683,6 +2758,9 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   activeTab: 'browse',
   workspace: readPersistedWorkspaceLayout(),
   workspacePresets: readPersistedWorkspacePresets(),
+  browseSidebarWidth: null,
+  browseSidebarHeight: null,
+  curvesLayoutPrefs: null,
   commandBarOpen: false,
   commandBarMode: 'cmd',
   conciergeUsage: {},
@@ -2797,71 +2875,73 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     if (backend) {
       const config = backend.cfg.loadConfig();
       setCepBridgeLanguage(config.language);
-      const favorites = new Set(backend.cfg.getFavorites());
-      const definitions = backend.cfg.getDefinitionsMap();
-      const presets = backend.cfg.getAllPresets();
-      const palettes = backend.cfg.getPalettes();
-      const fonts = listSystemFonts();
-      const albertEffectPresets = backend.cfg.getEffectPresets();
-      const conciergeUsage = (() => {
-        try {
-          return backend.cfg.getConciergeUsage();
-        } catch {
-          return {};
-        }
-      })();
-      const etiquettePrefs = (() => {
-        try {
-          return backend.cfg.getEtiquettePrefs();
-        } catch {
-          return DEFAULT_ETIQUETTE_PREFS;
-        }
-      })();
-      const cachedIndex = backend.cfg.getCachedLibraryIndex();
-      const premiereEffectPresets = loadAllPremierePresets(
-        collectExtraPrfpsetPaths(config, cachedIndex),
+      const favorites = new Set(safeLoad(() => backend.cfg.getFavorites(), []));
+      const definitions = safeLoad(() => backend.cfg.getDefinitionsMap(), {});
+      const presets = safeLoad(() => backend.cfg.getAllPresets(), []);
+      const palettes = safeLoad(() => backend.cfg.getPalettes(), []);
+      const fonts = safeLoad(() => listSystemFonts(), []);
+      const albertEffectPresets = safeLoad(() => backend.cfg.getEffectPresets(), []);
+      const conciergeUsage = safeLoad(() => backend.cfg.getConciergeUsage(), {});
+      const etiquettePrefs = safeLoad(() => backend.cfg.getEtiquettePrefs(), DEFAULT_ETIQUETTE_PREFS);
+      const cachedIndex = safeLoad(() => backend.cfg.getCachedLibraryIndex(), null);
+      const premiereEffectPresets = safeLoad(
+        () => loadAllPremierePresets(collectExtraPrfpsetPaths(config, cachedIndex)),
+        [],
       );
-      const favoriteEffects = new Set(backend.cfg.getFavoriteEffects());
-      const expandedFolders = backend.cfg.getExpandedFolders();
-      const curvePresets = (() => {
-        try {
-          return backend.cfg.getCurvePresets();
-        } catch {
-          return [];
-        }
-      })();
-      const curveMetaByClip = (() => {
-        try {
-          return backend.cfg.getCurveSegmentMetaMap();
-        } catch {
-          return {};
-        }
-      })();
-      const valetProfiles = (() => {
-        try {
-          return new ValetStore({ dataDir: backend.cfg.dataDir }).loadProfiles();
-        } catch {
-          return [];
-        }
-      })();
+      const favoriteEffects = new Set(safeLoad(() => backend.cfg.getFavoriteEffects(), []));
+      const expandedFolders = safeLoad(() => backend.cfg.getExpandedFolders(), {});
+      const curvePresets = safeLoad(() => backend.cfg.getCurvePresets(), []);
+      const curveMetaByClip = safeLoad(() => backend.cfg.getCurveSegmentMetaMap(), {});
+      const valetProfiles = safeLoad(
+        () => new ValetStore({ dataDir: backend.cfg.dataDir }).loadProfiles(),
+        [],
+      );
       const activeValetProfileId =
         valetProfiles.find((p) => p.id === config.activeValetProfileId)?.id ??
         valetProfiles[0]?.id ??
         'default';
-      const installedVersion = (() => {
-        try {
-          return readInstalledAlbertVersion(resolveExtensionRootDir());
-        } catch {
-          return '1.0.0';
-        }
-      })();
-      const pendingUpdaterResult = (() => {
-        try {
-          return readPendingUpdaterResult(backend.cfg.dataDir);
-        } catch {
-          return null;
-        }
-      })();
+      const installedVersion = safeLoad(
+        () => readInstalledAlbertVersion(resolveExtensionRootDir()),
+        '1.0.0',
+      );
+      const pendingUpdaterResult = safeLoad(
+        () => readPendingUpdaterResult(backend.cfg.dataDir),
+        null,
+      );
+
+      const uiState = safeLoad(
+        () =>
+          typeof backend.cfg.getUiState === 'function' ? backend.cfg.getUiState() : {},
+        {},
+      );
+      const uiPatchToMigrate: Partial<AlbertUiState> = {};
+
+      let workspace = get().workspace;
+      if (uiState.workspaceLayout !== undefined) {
+        workspace = normalizeWorkspaceState(uiState.workspaceLayout, 'browse');
+        writePersistedWorkspaceLayout(workspace);
+      } else if (hasLocalStorageItem(WORKSPACE_LAYOUT_STORAGE_KEY)) {
+        uiPatchToMigrate.workspaceLayout = workspace;
+      }
+
+      let workspacePresets = get().workspacePresets;
+      if (uiState.workspacePresets !== undefined) {
+        workspacePresets = parseWorkspacePresetsList(uiState.workspacePresets);
+        writePersistedWorkspacePresets(workspacePresets);
+      } else if (
+        hasLocalStorageItem(WORKSPACE_PRESETS_STORAGE_KEY) &&
+        workspacePresets.length > 0
+      ) {
+        uiPatchToMigrate.workspacePresets = workspacePresets;
+      }
+
+      const browseSidebarWidth = uiState.browseSidebarWidth ?? get().browseSidebarWidth;
+      const browseSidebarHeight = uiState.browseSidebarHeight ?? get().browseSidebarHeight;
+      const curvesLayoutPrefs = uiState.curvesLayoutPrefs ?? get().curvesLayoutPrefs;
+
+      if (Object.keys(uiPatchToMigrate).length > 0 && typeof backend.cfg.updateUiState === 'function') {
+        safeLoad(() => backend.cfg.updateUiState(uiPatchToMigrate), {});
+      }
 
       const cachedItems = cachedIndex?.items ?? [];
       const cachedTree = cachedIndex?.tree ?? [];
@@ -2881,6 +2961,12 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         initialized: true,
         inPremiere,
         config,
+        activeTab: resolveFocusedModule(workspace),
+        workspace,
+        workspacePresets,
+        browseSidebarWidth,
+        browseSidebarHeight,
+        curvesLayoutPrefs,
         favorites,
         definitions,
         presets,
@@ -2914,11 +3000,24 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
             : pickLocale(config.language, 'Indexing folders...', 'Indexando pastas...'),
       });
     } else {
-      const lang = get().config.language;
+      const standaloneRaw = readPersistedStandaloneConfig();
+      const restoredConfig: AlbertConfig = standaloneRaw
+        ? {
+            ...get().config,
+            ...standaloneRaw,
+            language: normalizeAlbertLanguage(standaloneRaw.language ?? get().config.language),
+            libraries: Array.isArray(standaloneRaw.libraries)
+              ? standaloneRaw.libraries
+              : get().config.libraries,
+          }
+        : get().config;
+      const lang = restoredConfig.language;
+      setCepBridgeLanguage(lang);
       const curStatus = get().statusMessage;
       set({
         initialized: true,
         inPremiere,
+        config: restoredConfig,
         curvePresets: [],
         curveMetaByClip: {},
         ...(curStatus === null || curStatus === 'Ready' || curStatus === 'Pronto'
@@ -2969,6 +3068,12 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     if (hostReady && inPremiere && isNodeAvailable()) {
       void ensureUxpBridgeServer().catch(() => undefined);
     }
+    if (inPremiere && isNodeAvailable()) {
+      stopControlSurfaceHotkeyWatcher?.();
+      stopControlSurfaceHotkeyWatcher = startControlSurfaceHotkeyWatcher((evt) => {
+        get().triggerConciergeFromNativeHotkey(evt.mode);
+      });
+    }
     if (hostReady) {
       void Promise.allSettled([
         get().refreshSelection(),
@@ -3008,7 +3113,6 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     }));
     try {
       const config = backend.cfg.loadConfig();
-      setCepBridgeLanguage(config.language);
       const applyScanSnapshot = (
         snapshot: { tree: FolderNode[]; items: AssetItem[] },
         done: boolean,
@@ -3045,7 +3149,6 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
                 `${snapshot.items.length} items (${libName ?? 'indexing'}...)`,
                 `${snapshot.items.length} itens (${libName ?? 'indexando'}...)`,
               ),
-          config,
           tree: snapshot.tree,
           items: snapshot.items,
           filteredItems,
@@ -3068,7 +3171,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       });
 
       const premiereEffectPresets = loadAllPremierePresets(
-        collectExtraPrfpsetPaths(config, res),
+        collectExtraPrfpsetPaths(get().config, res),
       );
       set({ premiereEffectPresets });
 
@@ -3103,6 +3206,32 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       commandBarMode: mode,
     });
     void get().refreshConciergeTargetState();
+  },
+
+  triggerConciergeFromNativeHotkey: (mode = 'concierge') => {
+    if (get().settingsOpen) return;
+    if (isWithinConciergeTriggerDebounce(260)) return;
+    markConciergeTriggeredNow();
+
+    const hadPanelFocus =
+      typeof document === 'undefined' ||
+      ((typeof document.hasFocus !== 'function' || document.hasFocus()) &&
+        document.visibilityState !== 'hidden');
+
+    focusAlbertExtensionPanel();
+    const { commandBarOpen, commandBarMode } = get();
+    if (commandBarOpen && commandBarMode === mode && hadPanelFocus) {
+      get().setCommandBarOpen(false);
+    } else {
+      get().openConcierge(mode);
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+        try {
+          window.dispatchEvent(new CustomEvent('albert:concierge-focus', { detail: { mode } }));
+        } catch {
+          // Ignore CustomEvent failures in restricted runtimes
+        }
+      }
+    }
   },
 
   refreshConciergeTargetState: async () => {
@@ -3190,10 +3319,12 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
               ` | Não aplicados: ${res.skippedComponents.join(', ')}`,
             )
           : '';
+      const warnMsg =
+        res.warnings && res.warnings.length > 0 ? ` | ${res.warnings.join(' | ')}` : '';
       return pickLocale(
         lang,
-        `Preset "${preset.name}": ${res.appliedComponents} effect(s) applied, ${res.updatedParams} param(s)${skipMsg}.`,
-        `Preset "${preset.name}": ${res.appliedComponents} efeito(s) aplicado(s), ${res.updatedParams} param(s)${skipMsg}.`,
+        `Preset "${preset.name}": ${res.appliedComponents} effect(s) applied, ${res.updatedParams} param(s)${skipMsg}${warnMsg}.`,
+        `Preset "${preset.name}": ${res.appliedComponents} efeito(s) aplicado(s), ${res.updatedParams} param(s)${skipMsg}${warnMsg}.`,
       );
     });
   },
@@ -3208,6 +3339,29 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     const nextActiveTab = resolveFocusedModule(next);
     set({ workspace: next, activeTab: nextActiveTab });
     writePersistedWorkspaceLayout(next);
+    syncUiStatePatchToDisk({ workspaceLayout: next });
+  },
+
+  setBrowseSidebarSize: (size) => {
+    const patch: Partial<AlbertUiState> = {};
+    if (typeof size.width === 'number' && Number.isFinite(size.width)) {
+      patch.browseSidebarWidth = Math.round(size.width);
+    }
+    if (typeof size.height === 'number' && Number.isFinite(size.height)) {
+      patch.browseSidebarHeight = Math.round(size.height);
+    }
+    set((s) => ({
+      browseSidebarWidth: patch.browseSidebarWidth ?? s.browseSidebarWidth,
+      browseSidebarHeight: patch.browseSidebarHeight ?? s.browseSidebarHeight,
+    }));
+    if (Object.keys(patch).length > 0) {
+      syncUiStatePatchToDisk(patch);
+    }
+  },
+
+  setCurvesLayoutPrefs: (prefs) => {
+    set({ curvesLayoutPrefs: prefs });
+    syncUiStatePatchToDisk({ curvesLayoutPrefs: prefs });
   },
 
   focusOrOpenModuleInWorkspace: (module, opts) => {
@@ -3321,6 +3475,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       ),
     });
     writePersistedWorkspacePresets(next);
+    syncUiStatePatchToDisk({ workspacePresets: next });
     return true;
   },
 
@@ -3341,6 +3496,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     const next = get().workspacePresets.filter((p) => p.id !== presetId);
     set({ workspacePresets: next });
     writePersistedWorkspacePresets(next);
+    syncUiStatePatchToDisk({ workspacePresets: next });
   },
 
   executeWorkspaceCommand: (cmd, viewport) => {
@@ -3578,29 +3734,52 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   },
 
   updateConfig: (patch) => {
-    const next = { ...get().config, ...patch };
+    const curConfig = get().config;
+    const nextInMemory: AlbertConfig = {
+      ...curConfig,
+      ...patch,
+      ...(patch.updater
+        ? {
+            updater: {
+              ...(curConfig.updater ?? {
+                manifestUrl: DEFAULT_UPDATER_MANIFEST_URL,
+                allowedHosts: [...DEFAULT_UPDATER_ALLOWED_HOSTS],
+                autoCheckOnStartup: true,
+              }),
+              ...patch.updater,
+            },
+          }
+        : {}),
+    };
     try {
       const backend = getBackend();
+      let persisted = nextInMemory;
       if (backend) {
-        backend.cfg.saveConfig(next);
+        if (typeof backend.cfg.updateConfig === 'function') {
+          persisted = backend.cfg.updateConfig(patch);
+        } else {
+          backend.cfg.saveConfig(nextInMemory);
+        }
         if (patch.ffmpegPath !== undefined || patch.ffprobePath !== undefined) {
           previewGen = new PreviewGenerator({
             cacheDir: backend.cfg.getCacheDir(),
-            ffmpegPath: next.ffmpegPath || undefined,
-            ffprobePath: next.ffprobePath || undefined,
+            ffmpegPath: persisted.ffmpegPath || undefined,
+            ffprobePath: persisted.ffprobePath || undefined,
           });
         }
+      } else {
+        writePersistedStandaloneConfig(nextInMemory);
       }
-      setCepBridgeLanguage(next.language);
+      setCepBridgeLanguage(persisted.language);
       const curStatus = get().statusMessage;
       const shouldRefreshIdleStatus =
         patch.language !== undefined &&
         (curStatus === null || curStatus === 'Ready' || curStatus === 'Pronto');
       set({
-        config: next,
+        config: persisted,
         errorMessage: null,
         ...(shouldRefreshIdleStatus
-          ? { statusMessage: pickLocale(next.language, 'Ready', 'Pronto') }
+          ? { statusMessage: pickLocale(persisted.language, 'Ready', 'Pronto') }
           : {}),
       });
     } catch (err) {
@@ -5352,10 +5531,12 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
               ` | Não aplicados: ${res.skippedComponents.join(', ')}`,
             )
           : '';
+      const warnMsg =
+        res.warnings && res.warnings.length > 0 ? ` | ${res.warnings.join(' | ')}` : '';
       return pickLocale(
         lang,
-        `${presets.length} preset(s): ${res.appliedComponents} effect(s) applied, ${res.updatedParams} param(s)${skipMsg}.`,
-        `${presets.length} preset(s): ${res.appliedComponents} efeito(s) aplicado(s), ${res.updatedParams} param(s)${skipMsg}.`,
+        `${presets.length} preset(s): ${res.appliedComponents} effect(s) applied, ${res.updatedParams} param(s)${skipMsg}${warnMsg}.`,
+        `${presets.length} preset(s): ${res.appliedComponents} efeito(s) aplicado(s), ${res.updatedParams} param(s)${skipMsg}${warnMsg}.`,
       );
     });
   },
@@ -5508,10 +5689,12 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
                 ` | Ignorado(s): ${res.skipped.join(', ')}`,
               )
             : '';
+        const warnMsg =
+          res.warnings && res.warnings.length > 0 ? ` | ${res.warnings.join(' | ')}` : '';
         return pickLocale(
           lang,
-          `"${opts.label}" applied via drag to "${res.clipName ?? 'clip'}" (${res.appliedCount} item(s))${skipMsg}.`,
-          `"${opts.label}" aplicado via drag em "${res.clipName ?? 'clipe'}" (${res.appliedCount} item(s))${skipMsg}.`,
+          `"${opts.label}" applied via drag to "${res.clipName ?? 'clip'}" (${res.appliedCount} item(s))${skipMsg}${warnMsg}.`,
+          `"${opts.label}" aplicado via drag em "${res.clipName ?? 'clipe'}" (${res.appliedCount} item(s))${skipMsg}${warnMsg}.`,
         );
       });
     } finally {
@@ -5954,10 +6137,12 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
               ` | Não aplicados: ${res.skippedComponents.join(', ')}`,
             )
           : '';
+      const warnMsg =
+        res.warnings && res.warnings.length > 0 ? ` | ${res.warnings.join(' | ')}` : '';
       return pickLocale(
         lang,
-        `Preset "${preset.name}": ${res.appliedComponents} effect(s) applied, ${res.updatedParams} param(s)${skipMsg}.`,
-        `Preset "${preset.name}": ${res.appliedComponents} efeito(s) aplicado(s), ${res.updatedParams} param(s)${skipMsg}.`,
+        `Preset "${preset.name}": ${res.appliedComponents} effect(s) applied, ${res.updatedParams} param(s)${skipMsg}${warnMsg}.`,
+        `Preset "${preset.name}": ${res.appliedComponents} efeito(s) aplicado(s), ${res.updatedParams} param(s)${skipMsg}${warnMsg}.`,
       );
     });
   },

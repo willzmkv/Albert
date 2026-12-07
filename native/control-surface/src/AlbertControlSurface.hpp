@@ -89,6 +89,7 @@ class AlbertControlSurface
   void StartPipeServer();
   void StopPipeServer();
   void PipeServerMain();
+  void HotkeyThreadMain();
   void HandleSinglePipeClient(HANDLE pipeHandle);
   void DrainPendingExecJobsOnMainThread();
   bool ResolveCommandContext(const PipeCommandRequest& req, std::string& outContextId) const;
@@ -117,6 +118,9 @@ class AlbertControlSurface
   std::atomic<bool> mStopRequested{false};
   HANDLE mStopEvent = nullptr;
   std::thread mPipeThread;
+  std::thread mHotkeyThread;
+  std::atomic<DWORD> mHotkeyThreadId{0};
+  std::atomic<unsigned long long> mHotkeySeq{0};
 #endif
 };
 

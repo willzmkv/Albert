@@ -45,6 +45,9 @@ export const BrowsePanel: React.FC<BrowsePanelProps> = ({ isolateState = false }
   const globalQuery = useAlbertStore((s) => s.searchQuery);
   const globalKind = useAlbertStore((s) => s.kindFilter);
   const globalFavOnly = useAlbertStore((s) => s.favoritesOnly);
+  const storeSidebarWidth = useAlbertStore((s) => s.browseSidebarWidth);
+  const storeSidebarHeight = useAlbertStore((s) => s.browseSidebarHeight);
+  const setBrowseSidebarSize = useAlbertStore((s) => s.setBrowseSidebarSize);
 
   const [localFolderPath, setLocalFolderPath] = useState<string | null>(() => globalFolder);
   const [localQuery, setLocalQuery] = useState<string>(() => (isolateState ? '' : globalQuery));
@@ -56,12 +59,30 @@ export const BrowsePanel: React.FC<BrowsePanelProps> = ({ isolateState = false }
 
   const [widthClass, setWidthClass] = useState<'wide' | 'narrow' | 'compact'>('wide');
   const [sidebarWidthPx, setSidebarWidthPx] = useState<number>(() =>
+    storeSidebarWidth ??
     readPersistedPx(SIDEBAR_WIDTH_STORAGE_KEY, DEFAULT_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, 520),
   );
   const [sidebarHeightPx, setSidebarHeightPx] = useState<number>(() =>
+    storeSidebarHeight ??
     readPersistedPx(SIDEBAR_HEIGHT_STORAGE_KEY, DEFAULT_SIDEBAR_HEIGHT, MIN_SIDEBAR_HEIGHT, 520),
   );
   const [resizing, setResizing] = useState(false);
+
+  useEffect(() => {
+    if (resizing) return;
+    if (typeof storeSidebarWidth === 'number') {
+      setSidebarWidthPx(storeSidebarWidth);
+      writePersistedPx(SIDEBAR_WIDTH_STORAGE_KEY, storeSidebarWidth);
+    }
+  }, [storeSidebarWidth, resizing]);
+
+  useEffect(() => {
+    if (resizing) return;
+    if (typeof storeSidebarHeight === 'number') {
+      setSidebarHeightPx(storeSidebarHeight);
+      writePersistedPx(SIDEBAR_HEIGHT_STORAGE_KEY, storeSidebarHeight);
+    }
+  }, [storeSidebarHeight, resizing]);
 
   const isStacked = widthClass !== 'wide';
 
@@ -99,6 +120,8 @@ export const BrowsePanel: React.FC<BrowsePanelProps> = ({ isolateState = false }
       const startY = e.clientY;
       const startWidth = sidebarWidthPx;
       const startHeight = sidebarHeightPx;
+      let latestWidth = startWidth;
+      let latestHeight = startHeight;
 
       setResizing(true);
 
@@ -109,6 +132,7 @@ export const BrowsePanel: React.FC<BrowsePanelProps> = ({ isolateState = false }
             MIN_SIDEBAR_HEIGHT,
             Math.min(maxH, Math.round(startHeight + (ev.clientY - startY))),
           );
+          latestHeight = nextH;
           setSidebarHeightPx(nextH);
           writePersistedPx(SIDEBAR_HEIGHT_STORAGE_KEY, nextH);
         } else {
@@ -117,6 +141,7 @@ export const BrowsePanel: React.FC<BrowsePanelProps> = ({ isolateState = false }
             MIN_SIDEBAR_WIDTH,
             Math.min(maxW, Math.round(startWidth + (ev.clientX - startX))),
           );
+          latestWidth = nextW;
           setSidebarWidthPx(nextW);
           writePersistedPx(SIDEBAR_WIDTH_STORAGE_KEY, nextW);
         }
@@ -125,6 +150,9 @@ export const BrowsePanel: React.FC<BrowsePanelProps> = ({ isolateState = false }
       const onUp = () => {
         cleanup();
         setResizing(false);
+        setBrowseSidebarSize(
+          isStacked ? { height: latestHeight } : { width: latestWidth },
+        );
       };
 
       const cleanup = () => {
@@ -139,18 +167,20 @@ export const BrowsePanel: React.FC<BrowsePanelProps> = ({ isolateState = false }
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onUp);
     },
-    [isStacked, sidebarHeightPx, sidebarWidthPx],
+    [isStacked, sidebarHeightPx, sidebarWidthPx, setBrowseSidebarSize],
   );
 
   const handleSplitterDoubleClick = useCallback(() => {
     if (isStacked) {
       setSidebarHeightPx(DEFAULT_SIDEBAR_HEIGHT);
       writePersistedPx(SIDEBAR_HEIGHT_STORAGE_KEY, DEFAULT_SIDEBAR_HEIGHT);
+      setBrowseSidebarSize({ height: DEFAULT_SIDEBAR_HEIGHT });
     } else {
       setSidebarWidthPx(DEFAULT_SIDEBAR_WIDTH);
       writePersistedPx(SIDEBAR_WIDTH_STORAGE_KEY, DEFAULT_SIDEBAR_WIDTH);
+      setBrowseSidebarSize({ width: DEFAULT_SIDEBAR_WIDTH });
     }
-  }, [isStacked]);
+  }, [isStacked, setBrowseSidebarSize]);
 
   const isolatedItems = useMemo(() => {
     if (!isolateState) return null;

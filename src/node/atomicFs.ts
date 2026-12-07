@@ -1,9 +1,11 @@
 import { getNodeModule } from './fsBridge';
 
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const RETRYABLE_FS_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'EEXIST']);
+const RETRYABLE_FS_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'EEXIST', 'EAGAIN']);
 const RENAME_MAX_ATTEMPTS = 5;
 const RENAME_RETRY_BASE_MS = 25;
+const READ_MAX_ATTEMPTS = 5;
+const READ_RETRY_BASE_MS = 20;
 
 /** Returns true for plain JS objects (excluding arrays, null, and class instances). */
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -90,17 +92,70 @@ export function writeAtomicJson(targetPath: string, data: unknown, pretty = true
   writeAtomicUtf8(targetPath, json);
 }
 
-/** Reads and parses a JSON file, returning `undefined` if missing or malformed. */
-export function readJsonSafe(targetPath: string): unknown | undefined {
+/** Reads a UTF-8 file with bounded retries on transient Windows file-lock errors. */
+export function readTextWithRetry(targetPath: string): string {
+  const fs = getNodeModule('fs');
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < READ_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      return fs.readFileSync(targetPath, 'utf8');
+    } catch (err) {
+      lastErr = err;
+      const code = (err as { code?: string } | null)?.code;
+      if (!code || !RETRYABLE_FS_CODES.has(code) || attempt === READ_MAX_ATTEMPTS - 1) {
+        break;
+      }
+      sleepSyncMs(READ_RETRY_BASE_MS * (attempt + 1));
+    }
+  }
+  throw lastErr;
+}
+
+export type JsonReadResult =
+  | { status: 'missing' }
+  | { status: 'ok'; data: unknown }
+  | { status: 'corrupt'; error: unknown }
+  | { status: 'io-error'; error: unknown };
+
+/** Reads and parses JSON, distinguishing missing, OS lock errors, and actual JSON corruption. */
+export function readJsonResilient(targetPath: string): JsonReadResult {
   const fs = getNodeModule('fs');
   if (!fs.existsSync(targetPath)) {
-    return undefined;
+    return { status: 'missing' };
   }
-  try {
-    return JSON.parse(fs.readFileSync(targetPath, 'utf8').replace(/^\uFEFF/, '')) as unknown;
-  } catch {
-    return undefined;
+
+  const readOnce = (): JsonReadResult => {
+    let rawText: string;
+    try {
+      rawText = readTextWithRetry(targetPath);
+    } catch (err) {
+      const code = (err as { code?: string } | null)?.code;
+      if (code === 'ENOENT') {
+        return { status: 'missing' };
+      }
+      return { status: 'io-error', error: err };
+    }
+    try {
+      const parsed = JSON.parse(rawText.replace(/^\uFEFF/, '')) as unknown;
+      return { status: 'ok', data: parsed };
+    } catch (err) {
+      return { status: 'corrupt', error: err };
+    }
+  };
+
+  const first = readOnce();
+  if (first.status === 'corrupt') {
+    // Brief re-read protects against another non-atomic writer mid-flush on Windows
+    sleepSyncMs(READ_RETRY_BASE_MS);
+    return readOnce();
   }
+  return first;
+}
+
+/** Reads and parses a JSON file, returning `undefined` if missing, locked, or malformed. */
+export function readJsonSafe(targetPath: string): unknown | undefined {
+  const res = readJsonResilient(targetPath);
+  return res.status === 'ok' ? res.data : undefined;
 }
 
 /** Moves or copies a corrupt file to `<filePath>.corrupt.<ts>` before overwriting with recovery defaults. */

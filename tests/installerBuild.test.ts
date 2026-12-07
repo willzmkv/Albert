@@ -236,7 +236,16 @@ describe('scripts/build-installer.mjs', () => {
       // Seed existing user data that must survive both install and default uninstall
       const userConfigPath = path.join(sandboxRoot, 'LocalAppData', 'Albert', 'config.json');
       fs.mkdirSync(path.dirname(userConfigPath), { recursive: true });
-      fs.writeFileSync(userConfigPath, '{"keep":true}', 'utf8');
+      const richUserConfig = JSON.stringify(
+        {
+          language: 'pt-BR',
+          valetTextMogrtPath: 'D:\\Mogrts\\Basic Title.mogrt',
+          libraries: [{ id: 'lib-1', name: 'Assets', path: 'D:\\Assets', enabled: true }],
+        },
+        null,
+        2,
+      );
+      fs.writeFileSync(userConfigPath, richUserConfig, 'utf8');
 
       const installRun = spawnSync(
         compiled.exePath,
@@ -255,7 +264,7 @@ describe('scripts/build-installer.mjs', () => {
           path.join(sandboxRoot, 'AppData', 'Adobe', 'UXP', 'Plugins', 'External', 'com.albert.bridge_0.1.0', 'index.js'),
         ),
       ).toBe(true);
-      expect(fs.readFileSync(userConfigPath, 'utf8')).toBe('{"keep":true}');
+      expect(fs.readFileSync(userConfigPath, 'utf8')).toBe(richUserConfig);
 
       const uninstallRun = spawnSync(
         compiled.exePath,
@@ -274,7 +283,104 @@ describe('scripts/build-installer.mjs', () => {
           path.join(sandboxRoot, 'AppData', 'Adobe', 'UXP', 'Plugins', 'External', 'com.albert.bridge_0.1.0'),
         ),
       ).toBe(false);
-      expect(fs.readFileSync(userConfigPath, 'utf8')).toBe('{"keep":true}');
+      expect(fs.readFileSync(userConfigPath, 'utf8')).toBe(richUserConfig);
+
+      // Verify InstallerEngine language persistence guards directly (fail-closed corrupt JSON, non-overwrite on update, merge preserve)
+      const probeDir = path.dirname(compiled.exePath);
+      const probeCsPath = path.join(tmpDir, 'ConfigPersistenceProbe.cs');
+      const probeExePath = path.join(probeDir, 'ConfigPersistenceProbe.exe');
+      fs.writeFileSync(
+        probeCsPath,
+        [
+          'using System;',
+          'using AlbertInstaller;',
+          'public static class ConfigPersistenceProbe {',
+          '  public static int Main(string[] args) {',
+          '    string cmd = args[0];',
+          '    string sb = args[1];',
+          '    string lang = args[2];',
+          '    if (cmd == "if-needed-keep") {',
+          '      InstallerEngine.SaveLanguagePreferenceIfNeeded(sb, lang, false, null);',
+          '    } else if (cmd == "if-needed-change") {',
+          '      InstallerEngine.SaveLanguagePreferenceIfNeeded(sb, lang, true, null);',
+          '    } else if (cmd == "save") {',
+          '      InstallerEngine.SaveLanguagePreference(sb, lang, null);',
+          '    }',
+          '    return 0;',
+          '  }',
+          '}',
+        ].join('\r\n'),
+        'utf8',
+      );
+      const compileProbe = spawnSync(
+        CSC_PATH,
+        ['/nologo', '/target:exe', `/out:${probeExePath}`, `/r:${compiled.exePath}`, probeCsPath],
+        { encoding: 'utf8', windowsHide: true },
+      );
+      expect(compileProbe.status).toBe(0);
+
+      // A. Update/repair without explicit language change must keep existing pt-BR + libraries + MOGRT path
+      const sbPreserve = path.join(tmpDir, 'sb-preserve');
+      const cfgPreservePath = path.join(sbPreserve, 'LocalAppData', 'Albert', 'config.json');
+      fs.mkdirSync(path.dirname(cfgPreservePath), { recursive: true });
+      fs.writeFileSync(
+        cfgPreservePath,
+        JSON.stringify({
+          language: 'pt-BR',
+          valetTextMogrtPath: 'D:\\Keep.mogrt',
+          libraries: [{ id: 'lib-1', name: 'Assets', path: 'D:\\Assets', enabled: true }],
+        }),
+        'utf8',
+      );
+      const runPreserve = spawnSync(probeExePath, ['if-needed-keep', sbPreserve, 'en'], {
+        encoding: 'utf8',
+        windowsHide: true,
+      });
+      expect(runPreserve.status).toBe(0);
+      const parsedPreserve = JSON.parse(fs.readFileSync(cfgPreservePath, 'utf8'));
+      expect(parsedPreserve.language).toBe('pt-BR');
+      expect(parsedPreserve.valetTextMogrtPath).toBe('D:\\Keep.mogrt');
+      expect(parsedPreserve.libraries).toHaveLength(1);
+
+      // B. Explicit language change updates language while preserving libraries + MOGRT path even with open shared read handle
+      const openFd = fs.openSync(cfgPreservePath, 'r');
+      try {
+        const runChange = spawnSync(probeExePath, ['if-needed-change', sbPreserve, 'en'], {
+          encoding: 'utf8',
+          windowsHide: true,
+        });
+        expect(runChange.status).toBe(0);
+      } finally {
+        fs.closeSync(openFd);
+      }
+      const parsedChanged = JSON.parse(fs.readFileSync(cfgPreservePath, 'utf8'));
+      expect(parsedChanged.language).toBe('en');
+      expect(parsedChanged.valetTextMogrtPath).toBe('D:\\Keep.mogrt');
+      expect(parsedChanged.libraries).toHaveLength(1);
+
+      // C. Fresh install with no existing config.json seeds language cleanly
+      const sbFresh = path.join(tmpDir, 'sb-fresh');
+      const runFresh = spawnSync(probeExePath, ['if-needed-keep', sbFresh, 'pt-BR'], {
+        encoding: 'utf8',
+        windowsHide: true,
+      });
+      expect(runFresh.status).toBe(0);
+      const parsedFresh = JSON.parse(
+        fs.readFileSync(path.join(sbFresh, 'LocalAppData', 'Albert', 'config.json'), 'utf8'),
+      );
+      expect(parsedFresh.language).toBe('pt-BR');
+
+      // D. Corrupt/unparseable config.json is preserved untouched (fail-closed) rather than wiped
+      const sbCorrupt = path.join(tmpDir, 'sb-corrupt');
+      const cfgCorruptPath = path.join(sbCorrupt, 'LocalAppData', 'Albert', 'config.json');
+      fs.mkdirSync(path.dirname(cfgCorruptPath), { recursive: true });
+      fs.writeFileSync(cfgCorruptPath, '{corrupt-not-json', 'utf8');
+      const runCorrupt = spawnSync(probeExePath, ['save', sbCorrupt, 'en'], {
+        encoding: 'utf8',
+        windowsHide: true,
+      });
+      expect(runCorrupt.status).toBe(0);
+      expect(fs.readFileSync(cfgCorruptPath, 'utf8')).toBe('{corrupt-not-json');
     },
   );
 });

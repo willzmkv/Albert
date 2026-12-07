@@ -613,4 +613,79 @@ describe('prfpsetParser', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('parses transition <Reverse>/<Direction>, TransitionItem component params, and comma-separated PointComponentParam CurrentValue', () => {
+    const TRANSITION_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<PremiereData Version="3">
+  <Tree ObjectID="1" Version="1"><RootBin ObjectRef="2"/></Tree>
+  <BinTreeItem ObjectID="2" Version="4">
+    <TreeItemBase Version="4"><Name>Root</Name></TreeItemBase>
+    <Items Version="1">
+      <Item Index="0" ObjectRef="3"/>
+      <Item Index="1" ObjectRef="4"/>
+    </Items>
+  </BinTreeItem>
+  <TreeItem ObjectID="3" Version="3">
+    <TreeItemBase Version="4"><Name>Push UP Out</Name><Data ObjectRef="10"/></TreeItemBase>
+  </TreeItem>
+  <TreeItem ObjectID="4" Version="3">
+    <TreeItemBase Version="4"><Name>Legacy Push Reverse</Name><Data ObjectRef="30"/></TreeItemBase>
+  </TreeItem>
+  <FilterPresetItem ObjectID="10" Version="2">
+    <FilterPresets Version="1"><FilterPreset Index="0" ObjectRef="11"/></FilterPresets>
+  </FilterPresetItem>
+  <FilterPreset ObjectID="11" Version="3">
+    <Component ObjectRef="12"/>
+    <FilterMatchName>AE.AE_Impact_Push</FilterMatchName>
+    <TransitionDuration>127008000000</TransitionDuration>
+    <Type>1</Type>
+  </FilterPreset>
+  <VideoTransitionComponent ObjectID="12" Version="9">
+    <DisplayName>Push</DisplayName>
+    <MatchName>AE.AE_Impact_Push</MatchName>
+    <Reverse>true</Reverse>
+    <Direction>2</Direction>
+    <Params Version="1">
+      <Param Index="0" ObjectRef="13"/>
+    </Params>
+  </VideoTransitionComponent>
+  <PointComponentParam ObjectID="13" Version="4">
+    <Name>Origin</Name>
+    <ParameterControlType>6</ParameterControlType>
+    <IsTimeVarying>false</IsTimeVarying>
+    <CurrentValue>0.25,0.75</CurrentValue>
+  </PointComponentParam>
+  <TransitionItem ObjectID="30" Version="1">
+    <MatchName>AE.ADBE Push</MatchName>
+    <DisplayName>Push</DisplayName>
+    <TransitionDuration>254016000000</TransitionDuration>
+    <Reverse>true</Reverse>
+  </TransitionItem>
+</PremiereData>`;
+
+    const parsed = parsePrfpsetXml(TRANSITION_XML, 'transitions.prfpset');
+    expect(parsed).toHaveLength(2);
+
+    const pushUp = parsed.find((p) => p.name === 'Push UP Out')!;
+    expect(pushUp.components[0].effectKind).toBe('videoTransition');
+    expect(pushUp.components[0].transitionEdge).toBe('end');
+    expect(pushUp.components[0].params.find((p) => p.displayName === 'Origin')).toMatchObject({
+      kind: 'point2d',
+      value: [0.25, 0.75],
+    });
+    expect(pushUp.components[0].params.find((p) => p.displayName === 'Reverse')).toMatchObject({
+      kind: 'boolean',
+      value: true,
+    });
+    expect(pushUp.components[0].params.find((p) => p.displayName === 'Direction')).toMatchObject({
+      kind: 'number',
+      value: 2,
+    });
+
+    const legacyPush = parsed.find((p) => p.name === 'Legacy Push Reverse')!;
+    expect(legacyPush.components[0].params.find((p) => p.displayName === 'Reverse')).toMatchObject({
+      kind: 'boolean',
+      value: true,
+    });
+  });
 });

@@ -1379,6 +1379,7 @@ namespace AlbertInstaller
 
             bool closePremiereFirst = (opKind != OperationKind.Uninstall) && (_chkClosePremiere.IsChecked == true);
             string languageToPersist = _selectedLanguage;
+            bool userChangedLanguage = _userChangedLanguage;
 
             _progressBar.SetResourceReference(
                 Control.ForegroundProperty,
@@ -1408,7 +1409,7 @@ namespace AlbertInstaller
 
                     if (result != null && result.Ok && mode != InstallMode.Uninstall)
                     {
-                        InstallerEngine.SaveLanguagePreference(null, languageToPersist, OnWorkerLogCallback);
+                        InstallerEngine.SaveLanguagePreferenceIfNeeded(null, languageToPersist, userChangedLanguage, OnWorkerLogCallback);
                     }
                 }
                 catch (Exception ex)
@@ -1435,6 +1436,7 @@ namespace AlbertInstaller
             _lastResult = null;
 
             string languageToPersist = _selectedLanguage;
+            bool userChangedLanguage = _userChangedLanguage;
 
             _progressBar.SetResourceReference(Control.ForegroundProperty, KeyAccent);
             _lastStepTitle = GetRunningHeadline(OperationKind.ControlSurfaceSetup);
@@ -1459,7 +1461,7 @@ namespace AlbertInstaller
 
                     if (result != null && result.Ok)
                     {
-                        InstallerEngine.SaveLanguagePreference(null, languageToPersist, OnWorkerLogCallback);
+                        InstallerEngine.SaveLanguagePreferenceIfNeeded(null, languageToPersist, userChangedLanguage, OnWorkerLogCallback);
                     }
                 }
                 catch (Exception ex)

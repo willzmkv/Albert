@@ -29,9 +29,17 @@ export interface CachedLibraryIndex {
   discoveredPrfpsets: string[];
   updatedAt: string;
 }
-import { backupCorruptFile, writeAtomicJson } from './atomicFs';
+import { backupCorruptFile, readJsonResilient, writeAtomicJson } from './atomicFs';
 import { getNodeModule, getNodeProcess } from './fsBridge';
 import { normalizeAlbertLanguage } from '../shared/i18n';
+
+export interface AlbertUiState {
+  workspaceLayout?: unknown;
+  workspacePresets?: unknown[];
+  browseSidebarWidth?: number;
+  browseSidebarHeight?: number;
+  curvesLayoutPrefs?: unknown;
+}
 
 export interface CandidateLibrary {
   id: string;
@@ -48,7 +56,10 @@ export function getDefaultDataDir(): string {
   const path = getNodeModule('path');
   const os = getNodeModule('os');
   const proc = getNodeProcess();
-  const localAppData = proc.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+  const localAppData =
+    proc.env.LOCALAPPDATA ||
+    proc.env.LocalAppData ||
+    path.join(os.homedir(), 'AppData', 'Local');
   return path.join(localAppData, 'Albert');
 }
 
@@ -185,6 +196,37 @@ function sanitizePinnedEffectFolders(raw: unknown): string[] {
   return cleaned;
 }
 
+function sanitizeUiState(raw: unknown): AlbertUiState {
+  if (!isPlainObject(raw)) return {};
+  const out: AlbertUiState = {};
+  if (isPlainObject(raw.workspaceLayout)) {
+    out.workspaceLayout = raw.workspaceLayout;
+  }
+  if (Array.isArray(raw.workspacePresets)) {
+    out.workspacePresets = raw.workspacePresets;
+  }
+  if (
+    typeof raw.browseSidebarWidth === 'number' &&
+    Number.isFinite(raw.browseSidebarWidth) &&
+    raw.browseSidebarWidth >= 140 &&
+    raw.browseSidebarWidth <= 520
+  ) {
+    out.browseSidebarWidth = Math.round(raw.browseSidebarWidth);
+  }
+  if (
+    typeof raw.browseSidebarHeight === 'number' &&
+    Number.isFinite(raw.browseSidebarHeight) &&
+    raw.browseSidebarHeight >= 88 &&
+    raw.browseSidebarHeight <= 520
+  ) {
+    out.browseSidebarHeight = Math.round(raw.browseSidebarHeight);
+  }
+  if (isPlainObject(raw.curvesLayoutPrefs)) {
+    out.curvesLayoutPrefs = raw.curvesLayoutPrefs;
+  }
+  return out;
+}
+
 function sanitizeConfig(raw: unknown, defaults: AlbertConfig): AlbertConfig {
   if (!isPlainObject(raw)) {
     return defaults;
@@ -310,6 +352,7 @@ function sanitizeCurveSegmentMetaMap(raw: unknown): Record<string, CurveSegmentM
 export class ConfigStore {
   public readonly dataDir: string;
   private readonly candidates: CandidateLibrary[];
+  private lastGoodConfig: AlbertConfig | null = null;
 
   constructor(options: ConfigStoreOptions = {}) {
     this.dataDir = options.dataDir ?? getDefaultDataDir();
@@ -332,39 +375,60 @@ export class ConfigStore {
   }
 
   public loadConfig(): AlbertConfig {
-    const fs = getNodeModule('fs');
     const file = this.filePath('config.json');
-    if (!fs.existsSync(file)) {
-      const defaults = this.buildDefaultConfig();
+    const defaults = this.buildDefaultConfig();
+    const res = readJsonResilient(file);
+
+    if (res.status === 'missing') {
       this.saveConfig(defaults);
       return defaults;
     }
-    try {
-      const raw: unknown = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
-      const defaults = this.buildDefaultConfig();
-      if (!isPlainObject(raw)) {
-        this.backupCorruptFile(file);
-        this.saveConfig(defaults);
-        return defaults;
-      }
-      return sanitizeConfig(raw, defaults);
-    } catch {
+
+    if (res.status === 'io-error') {
+      // Preserve on-disk config.json intact during transient Windows/antivirus locks
+      return this.lastGoodConfig ? sanitizeConfig(this.lastGoodConfig, defaults) : defaults;
+    }
+
+    if (res.status === 'corrupt' || !isPlainObject(res.data)) {
       this.backupCorruptFile(file);
-      const defaults = this.buildDefaultConfig();
       this.saveConfig(defaults);
       return defaults;
     }
+
+    const sanitized = sanitizeConfig(res.data, defaults);
+    this.lastGoodConfig = sanitized;
+    return sanitized;
   }
 
   public saveConfig(config: AlbertConfig): void {
     const defaults = this.buildDefaultConfig();
-    this.writeJson('config.json', sanitizeConfig(config, defaults));
+    const sanitized = sanitizeConfig(config, defaults);
+    this.writeJson('config.json', sanitized);
+    this.lastGoodConfig = sanitized;
+  }
+
+  public updateConfig(patch: Partial<AlbertConfig>): AlbertConfig {
+    const current = this.loadConfigForMutation();
+    const merged: AlbertConfig = { ...current };
+    for (const [k, v] of Object.entries(patch)) {
+      if (!isSafeRecordKey(k) || v === undefined) continue;
+      if (k === 'updater' && isPlainObject(v)) {
+        const baseUpdater = current.updater ?? this.buildDefaultConfig().updater!;
+        merged.updater = { ...baseUpdater, ...(v as UpdaterConfig) };
+      } else {
+        (merged as unknown as Record<string, unknown>)[k] = v;
+      }
+    }
+    const defaults = this.buildDefaultConfig();
+    const sanitized = sanitizeConfig(merged, defaults);
+    this.saveConfig(sanitized);
+    return sanitized;
   }
 
   public addLibraryFolder(folderPath: string, customName?: string): AlbertConfig {
     const path = getNodeModule('path');
     const crypto = getNodeModule('crypto');
-    const config = this.loadConfig();
+    const config = this.loadConfigForMutation();
     const resolved = path.resolve(folderPath);
     const key = normalizePathKey(resolved);
     const exists = config.libraries.some((lib) => normalizePathKey(lib.path) === key);
@@ -383,7 +447,7 @@ export class ConfigStore {
   }
 
   public removeLibraryFolder(libraryId: string): AlbertConfig {
-    const config = this.loadConfig();
+    const config = this.loadConfigForMutation();
     config.libraries = config.libraries.filter((lib) => lib.id !== libraryId);
     this.saveConfig(config);
     return config;
@@ -597,7 +661,7 @@ export class ConfigStore {
 
   public addPrfpsetPath(filePath: string): AlbertConfig {
     const path = getNodeModule('path');
-    const config = this.loadConfig();
+    const config = this.loadConfigForMutation();
     const resolved = path.resolve(filePath);
     const list = config.prfpsetPaths ?? [];
     if (!list.some((p) => p.toLowerCase() === resolved.toLowerCase())) {
@@ -605,6 +669,28 @@ export class ConfigStore {
       this.saveConfig(config);
     }
     return config;
+  }
+
+  public getUiState(): AlbertUiState {
+    const raw = this.readJson<unknown>('ui-state.json', {});
+    return sanitizeUiState(raw);
+  }
+
+  public saveUiState(state: AlbertUiState): void {
+    this.writeJson('ui-state.json', sanitizeUiState(state));
+  }
+
+  public updateUiState(patch: Partial<AlbertUiState>): AlbertUiState {
+    const current = this.getUiState();
+    const next: AlbertUiState = { ...current };
+    if (patch.workspaceLayout !== undefined) next.workspaceLayout = patch.workspaceLayout;
+    if (patch.workspacePresets !== undefined) next.workspacePresets = patch.workspacePresets;
+    if (patch.browseSidebarWidth !== undefined) next.browseSidebarWidth = patch.browseSidebarWidth;
+    if (patch.browseSidebarHeight !== undefined) next.browseSidebarHeight = patch.browseSidebarHeight;
+    if (patch.curvesLayoutPrefs !== undefined) next.curvesLayoutPrefs = patch.curvesLayoutPrefs;
+    const sanitized = sanitizeUiState(next);
+    this.saveUiState(sanitized);
+    return sanitized;
   }
 
   public getCachedLibraryIndex(): CachedLibraryIndex | null {
@@ -719,16 +805,43 @@ export class ConfigStore {
     backupCorruptFile(file);
   }
 
+  private loadConfigForMutation(): AlbertConfig {
+    const file = this.filePath('config.json');
+    const defaults = this.buildDefaultConfig();
+    const res = readJsonResilient(file);
+
+    if (res.status === 'missing') {
+      return defaults;
+    }
+
+    if (res.status === 'io-error') {
+      if (this.lastGoodConfig) {
+        return sanitizeConfig(this.lastGoodConfig, defaults);
+      }
+      throw res.error instanceof Error ? res.error : new Error('Could not read config.json');
+    }
+
+    if (res.status === 'corrupt' || !isPlainObject(res.data)) {
+      this.backupCorruptFile(file);
+      return defaults;
+    }
+
+    const sanitized = sanitizeConfig(res.data, defaults);
+    this.lastGoodConfig = sanitized;
+    return sanitized;
+  }
+
   private readJson<T>(name: string, fallback: T): T {
-    const fs = getNodeModule('fs');
     const file = this.filePath(name);
-    if (!fs.existsSync(file)) return fallback;
-    try {
-      return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) as T;
-    } catch {
+    const res = readJsonResilient(file);
+    if (res.status === 'missing' || res.status === 'io-error') {
+      return fallback;
+    }
+    if (res.status === 'corrupt') {
       this.backupCorruptFile(file);
       return fallback;
     }
+    return res.data as T;
   }
 
   private writeJson(name: string, data: unknown): void {

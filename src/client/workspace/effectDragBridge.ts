@@ -67,3 +67,38 @@ export function extractEffectDragPayload(dt: DataTransfer | null | undefined): E
   }
   return activeInternalDrag?.payload ?? null;
 }
+
+export function attachEffectDragToDataTransfer(
+  dt: DataTransfer | null | undefined,
+  payload: EffectDragPayload,
+  bricksPath: string | null,
+  dragGhostEl: HTMLElement | null,
+): void {
+  setActiveInternalEffectDrag(payload);
+  if (dt && typeof dt.setData === 'function') {
+    try {
+      dt.setData(
+        ALBERT_EFFECT_DND_MIME,
+        JSON.stringify({
+          payloadKind: payload.payloadKind,
+          label: payload.label,
+          hasVideo: payload.hasVideo,
+          hasAudio: payload.hasAudio,
+          effects: payload.effects,
+          components: payload.components,
+        }),
+      );
+    } catch {
+      // Ignore MIME write quirks
+    }
+    dt.effectAllowed = 'copy';
+    dt.dropEffect = 'copy';
+    if (bricksPath) {
+      dt.setData('com.adobe.cep.dnd.file.0', bricksPath);
+    }
+  }
+  if (dragGhostEl && dt && typeof dt.setDragImage === 'function') {
+    dragGhostEl.textContent = payload.label;
+    dt.setDragImage(dragGhostEl, 10, 10);
+  }
+}

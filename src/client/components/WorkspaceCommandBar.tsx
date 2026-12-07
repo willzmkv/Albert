@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type {
   ConciergeFilterMode,
+  TrayItem,
 } from '../../shared/types';
 import {
   createConciergeSearcher,
@@ -21,7 +22,12 @@ import {
   matchesShortcutEvent,
   resolveEffectiveShortcut,
 } from '../../shared/shortcuts';
-import { useAlbertStore } from '../state/useAlbertStore';
+import { focusAlbertExtensionPanel } from '../cepBridge';
+import {
+  isWithinConciergeTriggerDebounce,
+  markConciergeTriggeredNow,
+  useAlbertStore,
+} from '../state/useAlbertStore';
 import {
   parseWorkspaceCommand,
 } from '../workspace/workspaceCommands';
@@ -29,6 +35,12 @@ import {
   buildConciergeCandidates,
   type ConciergeCandidateMeta,
 } from '../workspace/conciergeItems';
+import {
+  attachEffectDragToDataTransfer,
+  clearInternalEffectDrag,
+  getActiveInternalEffectDrag,
+  type EffectDragPayload,
+} from '../workspace/effectDragBridge';
 import { useI18n } from '../useI18n';
 
 const FILTER_TABS: ReadonlyArray<{ id: ConciergeFilterMode; labelEn: string; labelPt: string }> = [
@@ -98,12 +110,33 @@ export const WorkspaceCommandBar: React.FC = () => {
   const runValetSlotAction = useAlbertStore((s) => s.runValetSlotAction);
   const insertTrayItem = useAlbertStore((s) => s.insertTrayItem);
   const recordConciergeUse = useAlbertStore((s) => s.recordConciergeUse);
+  const applyingEffects = useAlbertStore((s) => s.applyingEffects);
+  const bricksEnabled = useAlbertStore((s) => s.config.bricksEnabled);
+  const prepareEffectBricksDrag = useAlbertStore((s) => s.prepareEffectBricksDrag);
+  const finishEffectBricksDrop = useAlbertStore((s) => s.finishEffectBricksDrop);
+  const prepareTrayBricksDrag = useAlbertStore((s) => s.prepareTrayBricksDrag);
+  const finishTrayBricksDrop = useAlbertStore((s) => s.finishTrayBricksDrop);
 
   const [query, setQuery] = useState('');
   const [filterMode, setFilterMode] = useState<ConciergeFilterMode>('all');
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [isDraggingItem, setIsDraggingItem] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const dragGhostRef = useRef<HTMLDivElement | null>(null);
+  const dragPassthroughRafRef = useRef<number | null>(null);
+  const suppressClickUntilRef = useRef<number>(0);
+  const activeEffectDragRef = useRef<{
+    payload: EffectDragPayload;
+    tempBricksPath: string | null;
+    itemId: string;
+  } | null>(null);
+  const activeTrayDragRef = useRef<{
+    tray: TrayItem;
+    tempBricksPath: string;
+    droppedInsideAlbert: boolean;
+    itemId: string;
+  } | null>(null);
 
   const measureWorkspaceViewport = () => {
     const hostEl =
@@ -133,6 +166,10 @@ export const WorkspaceCommandBar: React.FC = () => {
       // Command Mode shortcut (default Ctrl+Shift+P, customizable)
       if (matchesShortcutEvent(e, commandShortcut)) {
         e.preventDefault();
+        e.stopPropagation();
+        if (isWithinConciergeTriggerDebounce(260)) return;
+        markConciergeTriggeredNow();
+        focusAlbertExtensionPanel();
         setFeedback(null);
         setQuery('');
         setSelectedIdx(0);
@@ -141,9 +178,13 @@ export const WorkspaceCommandBar: React.FC = () => {
         return;
       }
 
-      // Concierge Spotlight shortcut (default Ctrl+Alt+K to avoid Premiere Ctrl+K cut conflict)
+      // Concierge Spotlight shortcut (default Ctrl+Alt+K, customizable)
       if (matchesShortcutEvent(e, conciergeShortcut)) {
         e.preventDefault();
+        e.stopPropagation();
+        if (isWithinConciergeTriggerDebounce(260)) return;
+        markConciergeTriggeredNow();
+        focusAlbertExtensionPanel();
         const isOpen = useAlbertStore.getState().commandBarOpen;
         if (isOpen && useAlbertStore.getState().commandBarMode === 'concierge') {
           setCommandBarOpen(false);
@@ -252,24 +293,58 @@ export const WorkspaceCommandBar: React.FC = () => {
       }
     };
 
-    window.addEventListener('keydown', onGlobalKeyDown);
-    return () => window.removeEventListener('keydown', onGlobalKeyDown);
+    window.addEventListener('keydown', onGlobalKeyDown, true);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown, true);
   }, [executeWorkspaceCommand, openConcierge, setCommandBarOpen]);
 
-  // Autofocus & pre-select search text whenever Concierge becomes active
+  // Autofocus & pre-select search text whenever Concierge becomes active or Premiere switches tabs
   useEffect(() => {
-    if (!commandBarOpen) return;
+    if (!commandBarOpen) {
+      setIsDraggingItem(false);
+      return;
+    }
     setFeedback(null);
     setSelectedIdx(0);
     setFilterMode(commandBarMode === 'cmd' ? 'cmd' : 'all');
-    const timer = setTimeout(() => {
+
+    const focusInputNow = (selectAll: boolean) => {
       const el = inputRef.current;
-      if (el) {
-        el.focus();
-        el.select();
+      if (!el) return;
+      el.focus();
+      if (selectAll) el.select();
+    };
+
+    const scheduleMultiTickFocus = () => {
+      const timers: Array<ReturnType<typeof setTimeout>> = [];
+      let rafId = 0;
+      timers.push(setTimeout(() => focusInputNow(true), 0));
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        rafId = window.requestAnimationFrame(() => focusInputNow(true));
       }
-    }, 0);
-    return () => clearTimeout(timer);
+      timers.push(setTimeout(() => focusInputNow(false), 60));
+      timers.push(setTimeout(() => focusInputNow(false), 180));
+      return () => {
+        timers.forEach((t) => clearTimeout(t));
+        if (rafId && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+          window.cancelAnimationFrame(rafId);
+        }
+      };
+    };
+
+    let cleanupTicks = scheduleMultiTickFocus();
+    const onConciergeFocusEvent = () => {
+      cleanupTicks();
+      const mode = useAlbertStore.getState().commandBarMode;
+      setFeedback(null);
+      setSelectedIdx(0);
+      setFilterMode(mode === 'cmd' ? 'cmd' : 'all');
+      cleanupTicks = scheduleMultiTickFocus();
+    };
+    window.addEventListener('albert:concierge-focus', onConciergeFocusEvent);
+    return () => {
+      cleanupTicks();
+      window.removeEventListener('albert:concierge-focus', onConciergeFocusEvent);
+    };
   }, [commandBarOpen, commandBarMode]);
 
   const effectiveFilter: ConciergeFilterMode = query.trimStart().startsWith('>')
@@ -429,9 +504,160 @@ export const WorkspaceCommandBar: React.FC = () => {
 
   const isCmdMode = effectiveFilter === 'cmd';
 
+  const buildDragPayloadForHit = (hitMeta: ConciergeCandidateMeta): EffectDragPayload | null => {
+    if (hitMeta.itemKind === 'effect') {
+      return {
+        payloadKind: 'catalog',
+        label: hitMeta.effectName,
+        hasVideo:
+          hitMeta.effectKind === 'videoEffect' || hitMeta.effectKind === 'videoTransition',
+        hasAudio:
+          hitMeta.effectKind === 'audioEffect' || hitMeta.effectKind === 'audioTransition',
+        effects: [{ effectName: hitMeta.effectName, effectKind: hitMeta.effectKind }],
+      };
+    }
+    if (hitMeta.itemKind === 'preset') {
+      const hasAudio = hitMeta.preset.components.some((c) => c.mediaType === 'audio');
+      const hasVideo =
+        hitMeta.preset.components.some((c) => c.mediaType !== 'audio') || !hasAudio;
+      return {
+        payloadKind: 'preset',
+        label: hitMeta.preset.name,
+        hasVideo,
+        hasAudio,
+        components: hitMeta.preset.components,
+        presets: [hitMeta.preset],
+      };
+    }
+    return null;
+  };
+
+  const scheduleDragPassthrough = () => {
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.requestAnimationFrame === 'function'
+    ) {
+      if (dragPassthroughRafRef.current) {
+        window.cancelAnimationFrame(dragPassthroughRafRef.current);
+      }
+      dragPassthroughRafRef.current = window.requestAnimationFrame(() => {
+        dragPassthroughRafRef.current = null;
+        setIsDraggingItem(true);
+      });
+    } else {
+      setIsDraggingItem(true);
+    }
+  };
+
+  const clearDragPassthrough = () => {
+    if (
+      dragPassthroughRafRef.current &&
+      typeof window !== 'undefined' &&
+      typeof window.cancelAnimationFrame === 'function'
+    ) {
+      window.cancelAnimationFrame(dragPassthroughRafRef.current);
+      dragPassthroughRafRef.current = null;
+    }
+    setIsDraggingItem(false);
+  };
+
+  const handleConciergeItemDragStart = (
+    e: React.DragEvent,
+    hitMeta: ConciergeCandidateMeta,
+    itemId: string,
+  ) => {
+    e.stopPropagation();
+    if (applyingEffects) {
+      e.preventDefault();
+      return;
+    }
+    if (hitMeta.itemKind === 'tray') {
+      if (!bricksEnabled) {
+        e.preventDefault();
+        return;
+      }
+      const tempBricksPath = prepareTrayBricksDrag(hitMeta.tray);
+      if (!tempBricksPath) {
+        e.preventDefault();
+        return;
+      }
+      if (e.dataTransfer?.setData) {
+        e.dataTransfer.setData('com.adobe.cep.dnd.file.0', tempBricksPath);
+        e.dataTransfer.effectAllowed = 'copy';
+        e.dataTransfer.dropEffect = 'copy';
+      }
+      if (dragGhostRef.current && e.dataTransfer?.setDragImage) {
+        dragGhostRef.current.textContent = hitMeta.tray.name || 'Tray';
+        e.dataTransfer.setDragImage(dragGhostRef.current, 10, 10);
+      }
+      activeTrayDragRef.current = {
+        tray: hitMeta.tray,
+        tempBricksPath,
+        droppedInsideAlbert: false,
+        itemId,
+      };
+      scheduleDragPassthrough();
+      return;
+    }
+
+    const payload = buildDragPayloadForHit(hitMeta);
+    if (!payload) {
+      e.preventDefault();
+      return;
+    }
+    const bricksPath = bricksEnabled
+      ? prepareEffectBricksDrag({
+          label: payload.label,
+          hasVideo: payload.hasVideo,
+          hasAudio: payload.hasAudio,
+        })
+      : null;
+    attachEffectDragToDataTransfer(e.dataTransfer, payload, bricksPath, dragGhostRef.current);
+    activeEffectDragRef.current = { payload, tempBricksPath: bricksPath, itemId };
+    scheduleDragPassthrough();
+  };
+
+  const handleConciergeItemDragEnd = () => {
+    clearDragPassthrough();
+    suppressClickUntilRef.current = Date.now() + 200;
+
+    const fxDrag = activeEffectDragRef.current;
+    if (fxDrag) {
+      activeEffectDragRef.current = null;
+      const internalState = getActiveInternalEffectDrag();
+      clearInternalEffectDrag();
+      const droppedInsideAlbert = Boolean(internalState?.droppedInsideAlbert);
+      if (droppedInsideAlbert || fxDrag.tempBricksPath) {
+        recordConciergeUse(fxDrag.itemId);
+        void finishEffectBricksDrop({
+          payloadKind: fxDrag.payload.payloadKind,
+          label: fxDrag.payload.label,
+          effects: fxDrag.payload.effects,
+          components: fxDrag.payload.components,
+          tempBricksPath: fxDrag.tempBricksPath,
+          droppedInsideAlbert,
+        }).catch(() => {});
+        if (droppedInsideAlbert) {
+          setCommandBarOpen(false);
+        }
+      }
+    }
+
+    const trayDrag = activeTrayDragRef.current;
+    if (trayDrag) {
+      activeTrayDragRef.current = null;
+      recordConciergeUse(trayDrag.itemId);
+      void finishTrayBricksDrop({
+        tray: trayDrag.tray,
+        tempBricksPath: trayDrag.tempBricksPath,
+        droppedInsideAlbert: trayDrag.droppedInsideAlbert,
+      }).catch(() => {});
+    }
+  };
+
   return (
     <div
-      className="ws-cmd-backdrop"
+      className={`ws-cmd-backdrop ${isDraggingItem ? 'is-dragging' : ''}`}
       role="dialog"
       aria-label={
         isCmdMode
@@ -529,7 +755,9 @@ export const WorkspaceCommandBar: React.FC = () => {
 
         {feedback && <div className="ws-cmd-feedback">{feedback}</div>}
 
-        <div className="ws-cmd-list">
+        <div ref={dragGhostRef} className="effects-drag-ghost" />
+
+        <div className="ws-cmd-list" role="listbox">
           {hits.length === 0 ? (
             <div className="concierge-empty">
               <Search size={14} />
@@ -544,13 +772,30 @@ export const WorkspaceCommandBar: React.FC = () => {
             hits.map((hit, idx) => {
               const meta = hit.item.meta;
               const isFav = favoriteEffects.has(hit.item.id);
+              const isRowDraggable =
+                !applyingEffects &&
+                (meta.itemKind === 'effect' ||
+                  meta.itemKind === 'preset' ||
+                  (meta.itemKind === 'tray' && bricksEnabled));
               return (
-                <button
+                <div
                   key={hit.item.id}
-                  type="button"
+                  role="option"
+                  aria-selected={idx === selectedIdx}
+                  tabIndex={-1}
+                  draggable={isRowDraggable}
                   className={`ws-cmd-item ${idx === selectedIdx ? 'active' : ''}`}
                   onMouseEnter={() => setSelectedIdx(idx)}
-                  onClick={() => activateHit(meta, hit.item.id)}
+                  onDragStart={
+                    isRowDraggable
+                      ? (e) => handleConciergeItemDragStart(e, meta, hit.item.id)
+                      : undefined
+                  }
+                  onDragEnd={isRowDraggable ? handleConciergeItemDragEnd : undefined}
+                  onClick={() => {
+                    if (Date.now() < suppressClickUntilRef.current) return;
+                    activateHit(meta, hit.item.id);
+                  }}
                 >
                   <span className="ws-cmd-item-left">
                     {meta.itemKind === 'command' ? (
@@ -579,7 +824,7 @@ export const WorkspaceCommandBar: React.FC = () => {
                       </>
                     )}
                   </span>
-                </button>
+                </div>
               );
             })
           )}

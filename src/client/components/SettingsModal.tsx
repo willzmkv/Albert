@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Download, FolderPlus, Globe, Keyboard, RefreshCw, RotateCcw, Trash2, Upload, X } from 'lucide-react';
 import { EXPECTED_HOST_VERSION, pickLocalFilesDialogAsync } from '../cepBridge';
+import { setControlSurfaceHotkeyRecorderActive } from '../../node/controlSurfaceClient';
 import {
   DEFAULT_UPDATER_MANIFEST_URL,
   type AlbertLanguage,
@@ -41,6 +42,29 @@ export const SettingsModal: React.FC = () => {
   const [recordingField, setRecordingField] = useState<'concierge' | 'command' | null>(null);
   const [shortcutFeedback, setShortcutFeedback] = useState<string | null>(null);
   const [mogrtPickerError, setMogrtPickerError] = useState<string | null>(null);
+  const [ffmpegDraft, setFfmpegDraft] = useState(config.ffmpegPath);
+  const [mogrtDraft, setMogrtDraft] = useState(config.valetTextMogrtPath ?? '');
+  const focusedFieldRef = useRef<'ffmpeg' | 'mogrt' | null>(null);
+
+  useEffect(() => {
+    if (focusedFieldRef.current !== 'ffmpeg') {
+      setFfmpegDraft(config.ffmpegPath);
+    }
+  }, [config.ffmpegPath, open]);
+
+  useEffect(() => {
+    if (focusedFieldRef.current !== 'mogrt') {
+      setMogrtDraft(config.valetTextMogrtPath ?? '');
+    }
+  }, [config.valetTextMogrtPath, open]);
+
+  useEffect(() => {
+    const active = Boolean(open && recordingField !== null);
+    setControlSurfaceHotkeyRecorderActive(active);
+    return () => {
+      if (active) setControlSurfaceHotkeyRecorderActive(false);
+    };
+  }, [open, recordingField]);
 
   if (!open) return null;
 
@@ -310,7 +334,11 @@ export const SettingsModal: React.FC = () => {
                     aria-label={tx('Customize Concierge shortcut', 'Personalizar atalho do Concierge')}
                     onClick={() => {
                       setShortcutFeedback(null);
-                      setRecordingField((cur) => (cur === 'concierge' ? null : 'concierge'));
+                      setRecordingField((cur) => {
+                        const next = cur === 'concierge' ? null : 'concierge';
+                        setControlSurfaceHotkeyRecorderActive(next !== null);
+                        return next;
+                      });
                     }}
                     onKeyDown={(e) => handleShortcutKeyDown(e, 'concierge')}
                     onBlur={() => {
@@ -351,7 +379,11 @@ export const SettingsModal: React.FC = () => {
                     aria-label={tx('Customize Commands mode shortcut', 'Personalizar atalho do modo Comandos')}
                     onClick={() => {
                       setShortcutFeedback(null);
-                      setRecordingField((cur) => (cur === 'command' ? null : 'command'));
+                      setRecordingField((cur) => {
+                        const next = cur === 'command' ? null : 'command';
+                        setControlSurfaceHotkeyRecorderActive(next !== null);
+                        return next;
+                      });
                     }}
                     onKeyDown={(e) => handleShortcutKeyDown(e, 'command')}
                     onBlur={() => {
@@ -394,9 +426,22 @@ export const SettingsModal: React.FC = () => {
             <input
               type="text"
               className="prop-input"
-              value={config.ffmpegPath}
+              value={ffmpegDraft}
               placeholder={tx('e.g. C:\\ffmpeg\\bin\\ffmpeg.exe', 'Ex.: C:\\ffmpeg\\bin\\ffmpeg.exe')}
-              onChange={(e) => updateConfig({ ffmpegPath: e.target.value })}
+              onFocus={() => {
+                focusedFieldRef.current = 'ffmpeg';
+              }}
+              onBlur={() => {
+                if (focusedFieldRef.current === 'ffmpeg') {
+                  focusedFieldRef.current = null;
+                }
+                setFfmpegDraft(config.ffmpegPath);
+              }}
+              onChange={(e) => {
+                const rawVal = e.target.value;
+                setFfmpegDraft(rawVal);
+                updateConfig({ ffmpegPath: rawVal });
+              }}
             />
           </div>
 
@@ -454,12 +499,25 @@ export const SettingsModal: React.FC = () => {
                   <input
                     type="text"
                     className="prop-input"
-                    value={config.valetTextMogrtPath ?? ''}
+                    value={mogrtDraft}
                     placeholder={tx(
                       'Auto-uses Premiere Basic Title when empty',
                       'Opcional — usa Basic Title do Premiere se vazio',
                     )}
-                    onChange={(e) => updateConfig({ valetTextMogrtPath: e.target.value })}
+                    onFocus={() => {
+                      focusedFieldRef.current = 'mogrt';
+                    }}
+                    onBlur={() => {
+                      if (focusedFieldRef.current === 'mogrt') {
+                        focusedFieldRef.current = null;
+                      }
+                      setMogrtDraft(config.valetTextMogrtPath ?? '');
+                    }}
+                    onChange={(e) => {
+                      const rawVal = e.target.value;
+                      setMogrtDraft(rawVal);
+                      updateConfig({ valetTextMogrtPath: rawVal });
+                    }}
                   />
                   <button
                     type="button"
@@ -475,6 +533,7 @@ export const SettingsModal: React.FC = () => {
                           allowMultiple: false,
                         });
                         if (picked[0]) {
+                          setMogrtDraft(picked[0]);
                           updateConfig({ valetTextMogrtPath: picked[0] });
                         }
                       } catch (err) {
