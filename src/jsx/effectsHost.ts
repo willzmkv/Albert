@@ -1216,10 +1216,27 @@ function getOrderFlagMap(kind: 'dom' | 'qe'): Record<string, boolean> {
   return {};
 }
 
+/**
+ * Premiere 27 lists a newly applied video effect right after the intrinsic ones in BOTH the DOM and QE
+ * component arrays, while the Effect Controls panel shows it at the bottom of the stack (verified live on
+ * 27.0.0 build 88). Until a real insert has calibrated the flags, assume that direction so the list is not
+ * shown upside down on first read. Older versions and audio stay undetected (calibrated by the first insert).
+ */
+function getPlatformDefaultReverseFlag(mediaType: 'video' | 'audio'): boolean | undefined {
+  if (mediaType !== 'video') return undefined;
+  try {
+    if (typeof app !== 'undefined' && app && app.version) {
+      var major = parseInt(String(app.version).split('.')[0], 10);
+      if (major >= 27) return true;
+    }
+  } catch (e) {}
+  return undefined;
+}
+
 function getDetectedReverseFlag(kind: 'dom' | 'qe', mediaType: 'video' | 'audio'): boolean | undefined {
   var map = getOrderFlagMap(kind);
   if (typeof map[mediaType] === 'boolean') return map[mediaType];
-  return undefined;
+  return getPlatformDefaultReverseFlag(mediaType);
 }
 
 function setDetectedReverseFlag(kind: 'dom' | 'qe', mediaType: 'video' | 'audio', val: boolean): void {
@@ -3844,6 +3861,18 @@ function countMatchingComponents(clip: any, matchName: string, displayName: stri
   return cnt;
 }
 
+function findNthComponentIndex(clip: any, matchName: string, displayName: string, nth: number): number {
+  if (!clip || !clip.components) return -1;
+  var seen = 0;
+  for (var i = 0; i < clip.components.numItems; i++) {
+    if (componentMatchesSpec(clip.components[i], matchName, displayName)) {
+      if (seen === nth) return i;
+      seen++;
+    }
+  }
+  return -1;
+}
+
 function findNthComponent(clip: any, matchName: string, displayName: string, nth: number): any {
   if (!clip || !clip.components) return null;
   var seen = 0;
@@ -4725,9 +4754,9 @@ function addQeEffectAndFindDomTarget(
   qeFx: any,
   matchName: string,
   displayName: string,
-): { domClip: any; targetComp: any } {
+): { domClip: any; targetComp: any; targetIndex: number } {
   var qeItem = qeSeq ? findMatchingQeClip(qeSeq, domClipIn, trackType, trackIndex) : null;
-  if (!qeItem || !qeFx) return { domClip: domClipIn, targetComp: null };
+  if (!qeItem || !qeFx) return { domClip: domClipIn, targetComp: null, targetIndex: -1 };
 
   var beforeDom = snapshotNonIntrinsicDomList(domClipIn);
   var beforeQe = snapshotNonIntrinsicQeList(qeItem);
@@ -4758,7 +4787,8 @@ function addQeEffectAndFindDomTarget(
   }
 
   var targetComp = findNthComponent(domClip, matchName, displayName, targetNth);
-  return { domClip: domClip, targetComp: targetComp };
+  var targetIndex = findNthComponentIndex(domClip, matchName, displayName, targetNth);
+  return { domClip: domClip, targetComp: targetComp, targetIndex: targetIndex };
 }
 
 function applyCachedInterpOverridesToParam(
@@ -5005,11 +5035,13 @@ function applyStackSpecsToMatches(
   skippedComponents: string[];
   updatedParams: number;
   warnings?: string[];
+  createdDomIndices?: number[];
 } {
   var appliedComponents = 0;
   var updatedParams = 0;
   var skippedComponents: string[] = [];
   var paramWarnings: string[] = [];
+  var createdDomIndices: number[] = [];
 
   for (var cIdx = 0; cIdx < clips.length; cIdx++) {
     var clipInfo = clips[cIdx];
@@ -5084,6 +5116,7 @@ function applyStackSpecsToMatches(
       }
 
       var targetComp: any = null;
+      var createdIndex = -1;
       var isCapsuleSpec =
         String(spec.matchName || '') === 'AE.ADBE Capsule' ||
         (!spec.matchName && isCapsuleDisplayName(spec.displayName));
@@ -5136,6 +5169,7 @@ function applyStackSpecsToMatches(
             );
             domClip = addedRes.domClip;
             targetComp = addedRes.targetComp;
+            createdIndex = addedRes.targetIndex;
           } catch (e) {
             skippedComponents.push(spec.displayName || spec.matchName);
             continue;
@@ -5149,6 +5183,7 @@ function applyStackSpecsToMatches(
       }
 
       appliedComponents++;
+      if (createdIndex >= 0) createdDomIndices.push(createdIndex);
       updatedParams += applyCapturedParamsToComponent(
         seq,
         domClip,
@@ -5165,11 +5200,15 @@ function applyStackSpecsToMatches(
     skippedComponents: string[];
     updatedParams: number;
     warnings?: string[];
+    createdDomIndices?: number[];
   } = {
     appliedComponents: appliedComponents,
     skippedComponents: skippedComponents,
     updatedParams: updatedParams,
   };
+  if (createdDomIndices.length > 0) {
+    stackRes.createdDomIndices = createdDomIndices;
+  }
   if (paramWarnings.length > 0) {
     stackRes.warnings = paramWarnings;
   }
@@ -5248,11 +5287,14 @@ export function applyEffectStackPresetAction(opts: {
   transitionEdge?: 'auto' | 'start' | 'end' | 'both';
   usePlayheadFallback?: boolean;
   exactCurve?: boolean;
+  /** When set, ONLY this clip receives the effects; refused if it is not part of the selection. */
+  onlyClipNodeId?: string;
 }): {
   appliedComponents: number;
   skippedComponents: string[];
   updatedParams: number;
   warnings?: string[];
+  createdDomIndices?: number[];
 } {
   ensureQeReady();
   var seq = app.project ? app.project.activeSequence : null;
@@ -5266,6 +5308,18 @@ export function applyEffectStackPresetAction(opts: {
     } else {
       throw new Error('NO_SELECTION: Selecione pelo menos um clipe na timeline para aplicar o preset.');
     }
+  }
+
+  if (opts.onlyClipNodeId) {
+    var wantedNodeId = String(opts.onlyClipNodeId);
+    var onlyThatClip: Array<{ clip: any; trackType: 'video' | 'audio'; trackIndex: number }> = [];
+    for (var oc = 0; oc < clips.length; oc++) {
+      if (String(clips[oc].clip.nodeId || '') === wantedNodeId) onlyThatClip.push(clips[oc]);
+    }
+    if (onlyThatClip.length === 0) {
+      throw new Error('CLIP_NOT_SELECTED: O clipe de origem nao esta selecionado na timeline.');
+    }
+    clips = onlyThatClip;
   }
 
   return applyStackSpecsToMatches(

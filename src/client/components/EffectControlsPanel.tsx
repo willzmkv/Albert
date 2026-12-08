@@ -54,6 +54,7 @@ import {
 import { resolveHeaderTimecode } from './curvesTimelineHelpers';
 import { usePanelState } from '../state/usePanelState';
 import { Dropdown } from './PremiereMenu';
+import type { PausedEffect } from '../../shared/pausedEffects';
 
 // Survives tab switches (the panel unmounts when its tab is not active).
 let lastEcScrollTop = 0;
@@ -140,6 +141,10 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
   const applyEffectStackPreset = useAlbertStore((s) => s.applyEffectStackPreset);
   const setActiveTab = useAlbertStore((s) => s.setActiveTab);
   const registerClipEffectsSync = useAlbertStore((s) => s.registerClipEffectsSync);
+  const pausedEffects = useAlbertStore((s) => s.pausedEffects);
+  const pauseClipEffect = useAlbertStore((s) => s.pauseClipEffect);
+  const resumePausedEffect = useAlbertStore((s) => s.resumePausedEffect);
+  const discardPausedEffect = useAlbertStore((s) => s.discardPausedEffect);
 
   const [expandedByKey, setExpandedByKey] = usePanelState<Record<string, boolean>>('ec.expanded', {});
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -837,10 +842,21 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
                     onBeginInteraction={beginEffectsInteraction}
                     onEndInteraction={endEffectsInteraction}
                     onOpenCurves={openCurvesPanel}
+                    onPauseEffect={() => void pauseClipEffect(comp.componentIndex)}
                   />
                 );
               });
             })()}
+            {pausedEffects
+              .filter((p) => p.clipNodeId === clipEffectsState.clipNodeId)
+              .map((p) => (
+                <PausedEffectRow
+                  key={p.id}
+                  entry={p}
+                  onResume={() => void resumePausedEffect(p.id)}
+                  onDiscard={() => discardPausedEffect(p.id)}
+                />
+              ))}
             <div className="ec-footer">
               <span
                 className="ec-footer-timecode"
@@ -851,6 +867,62 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
             </div>
           </div>
         )}
+      </div>
+    </div>
+  );
+};
+
+const PausedEffectRow: React.FC<{
+  entry: PausedEffect;
+  onResume: () => void;
+  onDiscard: () => void;
+}> = ({ entry, onResume, onDiscard }) => {
+  const { tx } = useI18n();
+  const [confirming, setConfirming] = useState(false);
+  return (
+    <div className="prop-group ec-paused">
+      <div className="prop-group-header">
+        <div className="ec-gh-left">
+          <button
+            type="button"
+            className="ec-fx-badge ec-fx-toggle ec-fx-paused"
+            title={tx(
+              'Paused effect. Click to restore it with the same settings.',
+              'Efeito pausado. Clique para restaurar com os mesmos ajustes.',
+            )}
+            aria-label={tx(`Restore ${entry.displayName}`, `Restaurar ${entry.displayName}`)}
+            onClick={onResume}
+          >
+            fx
+          </button>
+          <span className="ec-paused-name">{entry.displayName}</span>
+          <span className="curves-pill">{tx('paused', 'pausado')}</span>
+          <span className="ec-paused-spacer" />
+          {confirming ? (
+            <>
+              <button type="button" className="icon-btn ec-paused-discard-confirm" onClick={onDiscard}>
+                {tx('Discard for good', 'Descartar de vez')}
+              </button>
+              <button type="button" className="icon-btn" onClick={() => setConfirming(false)}>
+                {tx('Cancel', 'Cancelar')}
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="icon-btn"
+              title={tx(
+                'Discard the saved effect permanently (it will not come back)',
+                'Descartar o efeito guardado de vez (ele não volta)',
+              )}
+              aria-label={tx(`Discard ${entry.displayName}`, `Descartar ${entry.displayName}`)}
+              onClick={() => setConfirming(true)}
+            >
+              <X size={11} />
+            </button>
+          )}
+        </div>
+        <div className="ec-tl-fill" aria-hidden="true" />
       </div>
     </div>
   );
@@ -1229,6 +1301,7 @@ const EffectKeyframeCurveSvg: React.FC<{
 };
 
 interface EffectComponentCardProps {
+  onPauseEffect: () => void;
   clipNodeId: string;
   component: ClipEffectComponentInfo;
   instanceLabel?: string;
@@ -1327,6 +1400,7 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
   onBeginInteraction,
   onEndInteraction,
   onOpenCurves,
+  onPauseEffect,
 }) => {
   const { tx } = useI18n();
   const stateKey = `${component.matchName || component.displayName}${instanceLabel ?? ''}`;
@@ -1383,15 +1457,33 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
             </span>
           )}
           {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-          <span
-            className="ec-fx-badge"
-            title={tx(
-              'Turning an effect on/off is only available in Premiere’s native Effect Controls (the scripting API cannot do it)',
-              'Ligar/desligar um efeito só é possível no Effect Controls nativo do Premiere (a API de script não permite)',
-            )}
-          >
-            fx
-          </span>
+          {component.isIntrinsic ? (
+            <span
+              className="ec-fx-badge"
+              title={tx(
+                'Built-in effect: Albert cannot pause it.',
+                'Efeito nativo: o Albert não consegue pausá-lo.',
+              )}
+            >
+              fx
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="ec-fx-badge ec-fx-toggle"
+              title={tx(
+                'Pause effect: removes it from the clip and saves its settings. Click its fx (struck through) below to restore.',
+                'Pausar efeito: remove do clipe e guarda os ajustes. Clique no fx dele (riscado) abaixo para restaurar.',
+              )}
+              aria-label={tx(`Pause ${component.displayName}`, `Pausar ${component.displayName}`)}
+              onClick={(e) => {
+                e.stopPropagation();
+                onPauseEffect();
+              }}
+            >
+              fx
+            </button>
+          )}
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {component.displayName}
           </span>

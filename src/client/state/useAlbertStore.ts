@@ -108,6 +108,10 @@ import {
   readControlSurfaceStatus,
   startControlSurfaceHotkeyWatcher,
 } from '../../node/controlSurfaceClient';
+import { readPausedEffects, writePausedEffects } from '../../node/pausedEffectsStore';
+import { pauseEffect, resumeEffect, type EffectPauseDeps } from '../effectPause';
+import { withTimeout } from '../withTimeout';
+import { shiftPositionsAfterDiscard, type PausedEffect } from '../../shared/pausedEffects';
 import {
   ensureUxpBridgeServer,
   isUxpBridgeConnected,
@@ -229,6 +233,146 @@ const WORKSPACE_PRESETS_STORAGE_KEY = 'albert.workspace.presets.v1';
 const CONFIG_STORAGE_KEY = 'albert.config.v1';
 
 let stopControlSurfaceHotkeyWatcher: (() => void) | null = null;
+
+let pauseEffectBusy = false;
+/** How long a host call may take before the panel stops waiting and releases its lock. */
+const EFFECTS_APPLY_TIMEOUT_MS = 120_000;
+const PAUSE_EFFECT_TIMEOUT_MS = 180_000;
+
+function safeReadPausedEffects(): PausedEffect[] {
+  try {
+    return isNodeAvailable() ? readPausedEffects() : [];
+  } catch {
+    return [];
+  }
+}
+
+function describePauseFailure(
+  r: Exclude<Awaited<ReturnType<typeof pauseEffect>>, { ok: true }>,
+  lang: AlbertLanguage | undefined,
+): string {
+  switch (r.code) {
+    case 'NO_CLIP':
+      return pickLocale(lang, 'Select a clip on the timeline first.', 'Selecione um clipe na timeline primeiro.');
+    case 'STALE':
+      return pickLocale(
+        lang,
+        'The clip or its effects changed. Nothing was paused; try again.',
+        'O clipe ou os efeitos mudaram. Nada foi pausado; tente de novo.',
+      );
+    case 'INTRINSIC':
+      return pickLocale(
+        lang,
+        'Built-in effects (Motion, Opacity) cannot be paused by Albert.',
+        'Efeitos nativos (Motion, Opacity) não podem ser pausados pelo Albert.',
+      );
+    case 'LOSSY':
+      return pickLocale(
+        lang,
+        'This effect has data Albert cannot save safely (masks, plug-in private data). Nothing was removed.',
+        'Este efeito tem dados que o Albert não consegue guardar com segurança (máscaras, dados do plugin). Nada foi removido.',
+      );
+    case 'CAPTURE_FAILED':
+      return pickLocale(
+        lang,
+        `Could not read the effect, nothing was removed: ${r.detail}`,
+        `Não foi possível ler o efeito, nada foi removido: ${r.detail}`,
+      );
+    case 'SAVE_FAILED':
+      return pickLocale(
+        lang,
+        `Could not save the effect to disk, nothing was removed: ${r.detail}`,
+        `Não foi possível guardar o efeito em disco, nada foi removido: ${r.detail}`,
+      );
+    case 'REMOVE_FAILED':
+      return pickLocale(
+        lang,
+        `Premiere refused to remove the effect: ${r.detail}`,
+        `O Premiere recusou remover o efeito: ${r.detail}`,
+      );
+    case 'REMOVE_UNCONFIRMED':
+      return pickLocale(
+        lang,
+        'Could not confirm the effect was removed, so it was not paused. Check the clip.',
+        'Não foi possível confirmar a remoção, então o efeito não foi pausado. Confira o clipe.',
+      );
+  }
+}
+
+function describeResumeFailure(
+  r: Exclude<Awaited<ReturnType<typeof resumeEffect>>, { ok: true }>,
+  lang: AlbertLanguage | undefined,
+): string {
+  switch (r.code) {
+    case 'WRONG_CLIP':
+      return pickLocale(
+        lang,
+        'Select the clip this effect came from to restore it.',
+        'Selecione o clipe de onde este efeito veio para restaurá-lo.',
+      );
+    case 'APPLY_FAILED':
+      return pickLocale(
+        lang,
+        `Could not restore the effect (the saved copy was kept): ${r.detail}`,
+        `Não foi possível restaurar o efeito (a cópia guardada foi mantida): ${r.detail}`,
+      );
+    case 'APPLY_UNCONFIRMED':
+      return pickLocale(
+        lang,
+        'Could not confirm the effect came back. The saved copy was kept; check the clip before trying again.',
+        'Não foi possível confirmar que o efeito voltou. A cópia guardada foi mantida; confira o clipe antes de tentar de novo.',
+      );
+  }
+}
+
+function buildEffectPauseDeps(
+  set: (partial: Partial<AlbertStoreState>) => void,
+  get: () => AlbertStoreState,
+): EffectPauseDeps {
+  return {
+    getState: () => hostApi.getClipEffectsState(),
+    captureComponent: async (clipNodeId, componentIndex) => {
+      const captured = await hostApi.captureClipEffectsPreset({
+        clipNodeId,
+        componentIndices: [componentIndex],
+      });
+      const components = captured.components ?? [];
+      if (buildTrayComponentsHaveKeyframes(components)) {
+        const uxpClips = await inspectActiveSelectionKeyframesViaUxp();
+        if (uxpClips.length > 0) enrichPresetComponentsWithUxpKeyframes(components, uxpClips);
+      }
+      return components;
+    },
+    removeComponent: (clipNodeId, componentIndex) => hostApi.removeClipEffect({ clipNodeId, componentIndex }),
+    applySnapshot: async (clipNodeId, components) => {
+      const res = await hostApi.applyEffectStackPreset({
+        components,
+        onlyClipNodeId: clipNodeId,
+        exactCurve: true,
+      });
+      return {
+        appliedComponents: res.appliedComponents,
+        skippedComponents: res.skippedComponents,
+        createdDomIndices: res.createdDomIndices,
+      };
+    },
+    reorder: async (clipNodeId, orderedComponentIndices) => {
+      await hostApi.reorderClipEffects({ clipNodeId, orderedComponentIndices });
+    },
+    loadPaused: () => get().pausedEffects,
+    savePaused: (items) => {
+      writePausedEffects(items);
+      set({ pausedEffects: items });
+    },
+    forgetPaused: (id) => {
+      const next = get().pausedEffects.filter((p) => p.id !== id);
+      set({ pausedEffects: next });
+      writePausedEffects(next);
+    },
+    newId: () => `paused-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    now: () => new Date().toISOString(),
+  };
+}
 let lastConciergeTriggerMs = 0;
 
 export function markConciergeTriggeredNow(): void {
@@ -612,6 +756,11 @@ interface AlbertStoreState {
     folderPath?: string,
   ) => Promise<boolean>;
   removeClipEffect: (componentIndex: number) => Promise<void>;
+  /** Effects the user paused in Albert (removed from the clip, state kept on disk). */
+  pausedEffects: PausedEffect[];
+  pauseClipEffect: (componentIndex: number) => Promise<void>;
+  resumePausedEffect: (pausedId: string) => Promise<void>;
+  discardPausedEffect: (pausedId: string) => void;
   reorderClipEffects: (orderedComponentIndices: number[]) => Promise<void>;
   setTransitionEdge: (edge: TransitionPlacement) => void;
   prepareEffectBricksDrag: (opts: {
@@ -2069,7 +2218,15 @@ async function executeGuardedEffectsApply(
   applyEffectsInFlight = true;
   set({ applyingEffects: true, errorMessage: null });
   try {
-    const statusNote = await run();
+    const statusNote = await withTimeout(
+      run(),
+      EFFECTS_APPLY_TIMEOUT_MS,
+      pickLocale(
+        get().config.language,
+        'Premiere did not respond in time. The action may not have finished; check the clip.',
+        'O Premiere não respondeu a tempo. A ação pode não ter terminado; confira o clipe.',
+      ),
+    );
     set({ effectsStatusNote: statusNote });
     await get().refreshClipEffects();
     await get().refreshAnimatedProperties();
@@ -3154,6 +3311,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   capturingPreviewIds: {},
   effectsStatusNote: null,
   effectsError: null,
+  pausedEffects: safeReadPausedEffects(),
   applyingEffects: false,
   effectsInteractionDepth: 0,
   transitionEdge: 'auto',
@@ -6118,6 +6276,104 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     } catch (err) {
       set({ errorMessage: err instanceof Error ? err.message : String(err) });
     }
+  },
+
+  pauseClipEffect: async (componentIndex) => {
+    if (pauseEffectBusy) return;
+    pauseEffectBusy = true;
+    const lang = get().config.language;
+    const fx = get().clipEffectsState;
+    const comp = fx?.components.find((c) => c.componentIndex === componentIndex);
+    try {
+      set({ effectsError: null });
+      const result = await withTimeout(
+        pauseEffect(buildEffectPauseDeps(set, get), fx?.clipNodeId, componentIndex, comp?.matchName ?? ''),
+        PAUSE_EFFECT_TIMEOUT_MS,
+        pickLocale(
+          lang,
+          'Premiere did not respond in time. If the effect left the clip, it is saved: restore it from the paused row.',
+          'O Premiere não respondeu a tempo. Se o efeito saiu do clipe, ele está guardado: restaure pela linha de pausados.',
+        ),
+      );
+      if (result.ok) {
+        set({
+          effectsStatusNote: pickLocale(
+            lang,
+            `"${result.entry.displayName}" paused: removed from the clip and saved. Click its fx to restore it.`,
+            `"${result.entry.displayName}" pausado: removido do clipe e guardado. Clique no fx dele para restaurar.`,
+          ),
+        });
+      } else {
+        set({ effectsError: describePauseFailure(result, lang) });
+      }
+      await get().refreshClipEffects();
+      await get().refreshAnimatedProperties();
+    } catch (err) {
+      set({ effectsError: err instanceof Error ? err.message : String(err) });
+    } finally {
+      pauseEffectBusy = false;
+    }
+  },
+
+  resumePausedEffect: async (pausedId) => {
+    if (pauseEffectBusy) return;
+    const entry = get().pausedEffects.find((p) => p.id === pausedId);
+    if (!entry) return;
+    pauseEffectBusy = true;
+    const lang = get().config.language;
+    try {
+      set({ effectsError: null });
+      const result = await withTimeout(
+        resumeEffect(buildEffectPauseDeps(set, get), entry),
+        PAUSE_EFFECT_TIMEOUT_MS,
+        pickLocale(
+          lang,
+          'Premiere did not respond in time. The saved copy was kept; check the clip before trying again.',
+          'O Premiere não respondeu a tempo. A cópia guardada foi mantida; confira o clipe antes de tentar de novo.',
+        ),
+      );
+      if (result.ok) {
+        const orderWarn = result.reorderError
+          ? pickLocale(
+              lang,
+              ' The original position could not be restored; it was added at the end.',
+              ' Não foi possível restaurar a posição original; foi adicionado no fim.',
+            )
+          : '';
+        const cleanupWarn = result.cleanupError
+          ? pickLocale(
+              lang,
+              ' Could not update the saved file; the entry may come back after a restart (discard it if so).',
+              ' Não foi possível atualizar o arquivo guardado; a entrada pode voltar após reiniciar (descarte-a se isso acontecer).',
+            )
+          : '';
+        set({
+          effectsStatusNote:
+            pickLocale(lang, `"${entry.displayName}" restored.`, `"${entry.displayName}" restaurado.`) +
+            orderWarn +
+            cleanupWarn,
+        });
+      } else {
+        set({ effectsError: describeResumeFailure(result, lang) });
+      }
+      await get().refreshClipEffects();
+      await get().refreshAnimatedProperties();
+    } catch (err) {
+      set({ effectsError: err instanceof Error ? err.message : String(err) });
+    } finally {
+      pauseEffectBusy = false;
+    }
+  },
+
+  discardPausedEffect: (pausedId) => {
+    const next = shiftPositionsAfterDiscard(get().pausedEffects, pausedId);
+    try {
+      writePausedEffects(next);
+    } catch (err) {
+      set({ effectsError: err instanceof Error ? err.message : String(err) });
+      return;
+    }
+    set({ pausedEffects: next });
   },
 
   reorderClipEffects: async (orderedComponentIndices) => {

@@ -98,7 +98,7 @@ export function filePathToUrl(filePath: string): string {
   return encodeURI(`file://${normalized}`).replace(/#/g, '%23');
 }
 
-export const EXPECTED_HOST_VERSION = '2026-12-07-v43';
+export const EXPECTED_HOST_VERSION = '2026-12-08-v45';
 
 export interface SequenceSnapshotInfo {
   hasProject: boolean;
@@ -1185,11 +1185,13 @@ export const hostApi = {
     transitionEdge?: TransitionPlacement;
     usePlayheadFallback?: boolean;
     exactCurve?: boolean;
+    onlyClipNodeId?: string;
   }): Promise<{
     appliedComponents: number;
     skippedComponents: string[];
     updatedParams: number;
     warnings?: string[];
+    createdDomIndices?: number[];
   }> => {
     const serialized = JSON.stringify({ action: 'applyEffectStackPreset', opts: payload });
     const inlineArgLen = serializeEvalScriptArg(payload).length;
@@ -1204,6 +1206,7 @@ export const hostApi = {
           skippedComponents: string[];
           updatedParams: number;
           warnings?: string[];
+          createdDomIndices?: number[];
         }>('applyEffectPayloadFile', { filePath: tmpFile }),
       );
     }
@@ -1212,6 +1215,7 @@ export const hostApi = {
       skippedComponents: string[];
       updatedParams: number;
       warnings?: string[];
+      createdDomIndices?: number[];
     }>('applyEffectStackPreset', payload);
   },
   applyEffectPayloadFile: (filePath: string) =>

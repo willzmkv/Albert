@@ -4867,6 +4867,8 @@ describe('effectsHost ExtendScript bundle', () => {
         appliedComponents: 4,
         skippedComponents: [],
         updatedParams: 5,
+        // only the two effects that were really added (Transform, Gaussian Blur) are reported, with their DOM index
+        createdDomIndices: [2, 3],
       });
       expect(qeGetVideoCalls).not.toContain('AE.ADBE Capsule');
       expect(qeGetVideoCalls).not.toContain('Graphic Parameters');
