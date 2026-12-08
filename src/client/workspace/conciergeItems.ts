@@ -1,4 +1,5 @@
 import type { ConciergeSearchableInput } from '../../shared/conciergeSearch';
+import { isTransitionPresetWithParams } from '../../shared/effectsUtils';
 import { normalizeAlbertLanguage, pickLocale } from '../../shared/i18n';
 import type {
   AlbertLanguage,
@@ -182,6 +183,10 @@ export function buildConciergeCandidates(
     });
   }
   for (const p of premiereEffectPresets) {
+    const baseSubtitle = p.folderPath ? `Preset · ${p.folderPath}` : '.prfpset';
+    const trWarnSuffix = isTransitionPresetWithParams(p)
+      ? pickLocale(lang, ' · Default transition only', ' · Só transição padrão')
+      : '';
     raw.push({
       id: `preset:${p.id}`,
       name: p.name,
@@ -190,7 +195,7 @@ export function buildConciergeCandidates(
       meta: {
         itemKind: 'preset',
         preset: p,
-        subtitle: p.folderPath ? `Preset · ${p.folderPath}` : '.prfpset',
+        subtitle: `${baseSubtitle}${trWarnSuffix}`,
       },
     });
   }

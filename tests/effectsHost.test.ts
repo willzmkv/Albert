@@ -9,6 +9,7 @@ import {
   moveClipEffectKeyframeAction,
   reorderClipEffectsAction,
 } from '../src/jsx/effectsHost';
+import { isTransitionPresetWithParams } from '../src/shared/effectsUtils';
 
 function createFakeProp(name: string, val: unknown, color?: number[]) {
   let current = val;
@@ -5729,5 +5730,71 @@ describe('effectsHost ExtendScript bundle', () => {
       (globalThis as Record<string, unknown>).qe = prevGlobals.qe;
       (globalThis as Record<string, unknown>).Time = prevGlobals.Time;
     }
+  });
+
+  it('matches bilingual EN <-> PT-BR filter parameter aliases and flags transition presets carrying saved parameters', () => {
+    expect(
+      isTransitionPresetWithParams({
+        source: 'prfpset',
+        components: [
+          {
+            displayName: 'Push',
+            matchName: 'AE.ADBE Push',
+            mediaType: 'video',
+            effectKind: 'videoTransition',
+            params: [{ displayName: 'Direction', paramIndex: 0, kind: 'number', value: 1 }],
+          },
+        ],
+      }),
+    ).toBe(true);
+    expect(
+      isTransitionPresetWithParams({
+        source: 'albert',
+        components: [
+          {
+            displayName: 'Push',
+            matchName: 'AE.ADBE Push',
+            mediaType: 'video',
+            effectKind: 'videoTransition',
+            params: [{ displayName: 'Direction', paramIndex: 0, kind: 'number', value: 1 }],
+          },
+        ],
+      }),
+    ).toBe(false);
+
+    const ptProps = [createFakeProp('Escala Uniforme', true), createFakeProp('Desfoque', 0)];
+    const blurComp = {
+      displayName: 'Desfoque Gaussiano',
+      matchName: 'AE.ADBE Gaussian Blur 2',
+      properties: Object.assign(ptProps, { numItems: ptProps.length }),
+    };
+    const domClip = {
+      name: 'ClipPT.mp4',
+      inPoint: { ticks: '0' },
+      outPoint: { ticks: '254016000000' },
+      components: Object.assign([blurComp], { numItems: 1 }),
+    };
+    const res = applyComponentsToHostClip(
+      { timebase: '8467200000' },
+      null,
+      domClip,
+      'video',
+      0,
+      [
+        {
+          displayName: 'Gaussian Blur',
+          matchName: 'AE.ADBE Gaussian Blur 2',
+          mediaType: 'video',
+          params: [
+            { displayName: 'Blurriness', paramIndex: 9, kind: 'number', value: 42 },
+            { displayName: 'Uniform Scale', paramIndex: 8, kind: 'boolean', value: false },
+          ],
+        },
+      ],
+    );
+    expect(res.appliedComponents).toBe(1);
+    expect(res.updatedParams).toBe(2);
+    expect(ptProps[1].getValue()).toBe(42);
+    expect(ptProps[0].getValue()).toBe(false);
   });
 });

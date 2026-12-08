@@ -27,6 +27,7 @@ import {
 import {
   buildCatalogFolderTree,
   flattenCatalogEffects,
+  isTransitionPresetWithParams,
   type CatalogEffectEntry,
   type CatalogFolderNode,
 } from '../../shared/effectsUtils';
@@ -1851,6 +1852,7 @@ const PresetRowCard: React.FC<PresetRowCardProps> = ({
 }) => {
   const { tx } = useI18n();
   const hasMaskWarn = Boolean(preset.maskLostEffects && preset.maskLostEffects.length > 0);
+  const hasTransitionParamWarn = isTransitionPresetWithParams(preset);
   const inlineSummary = showFolderTag && preset.folderPath
     ? `${preset.folderPath} · ${preset.components.length} fx`
     : `${preset.components.length} fx`;
@@ -1891,6 +1893,17 @@ const PresetRowCard: React.FC<PresetRowCardProps> = ({
             )}
           >
             ({tx('No mask', 'Sem máscara')})
+          </span>
+        )}
+        {hasTransitionParamWarn && (
+          <span
+            className="effects-inline-warn"
+            title={tx(
+              'Premiere blocks scripting access to .prfpset transition parameters (such as Push direction). Albert inserts the default transition; apply from Premiere Effects panel to keep saved direction/settings.',
+              'O Premiere bloqueia via script os parâmetros/direções de presets .prfpset de transição (ex.: direção do Push). O Albert aplica a transição padrão; para manter a direção salva, aplique pelo painel Effects do Premiere.',
+            )}
+          >
+            ({tx('Default tr.', 'Tr. padrão')})
           </span>
         )}
       </div>

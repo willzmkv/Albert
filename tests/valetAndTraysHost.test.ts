@@ -4789,8 +4789,8 @@ describe('traysHost pure helpers and Premiere host actions', () => {
       }
     }
 
-    // 5. Verify cepBridge v42 version alignment and >24KB temp-file forwarding of packagedMogrtPathsByKey
-    expect(cepBridge.EXPECTED_HOST_VERSION).toBe('2026-12-07-v42');
+    // 5. Verify cepBridge v43 version alignment and >24KB temp-file forwarding of packagedMogrtPathsByKey
+    expect(cepBridge.EXPECTED_HOST_VERSION).toBe('2026-12-07-v43');
     const prevCep = (globalThis as Record<string, unknown>).__adobe_cep__;
     try {
       const sentScripts: string[] = [];

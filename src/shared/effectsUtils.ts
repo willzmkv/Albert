@@ -1,4 +1,4 @@
-import type { InstalledEffectCategory } from './types';
+import type { EffectStackPreset, InstalledEffectCategory } from './types';
 
 export interface CatalogEffectEntry {
   key: string;
@@ -397,4 +397,28 @@ export function buildCatalogFolderTree(entries: CatalogEffectEntry[]): CatalogFo
   };
 
   return finalize(roots, true);
+}
+
+/**
+ * Detects Premiere `.prfpset` transition presets carrying saved parameters.
+ * Premiere's ExtendScript/UXP API inserts transitions by name but cannot apply
+ * saved `.prfpset` transition direction or custom parameter values.
+ */
+export function isTransitionPresetWithParams(
+  preset: Pick<EffectStackPreset, 'source' | 'components'>,
+): boolean {
+  if (preset.source !== 'prfpset') return false;
+  return preset.components.some((comp) => {
+    const isTransition =
+      comp.effectKind === 'videoTransition' || comp.effectKind === 'audioTransition';
+    if (!isTransition) return false;
+    if (comp.hasArbitraryData) return true;
+    return comp.params.some(
+      (p) =>
+        p.kind === 'opaque' ||
+        (p.value !== null && p.value !== undefined) ||
+        (p.kind === 'color' && Array.isArray(p.colorValue)) ||
+        (Boolean(p.isTimeVarying) && Array.isArray(p.keyframes) && p.keyframes.length > 0),
+    );
+  });
 }

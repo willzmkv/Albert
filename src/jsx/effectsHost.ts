@@ -1822,6 +1822,59 @@ var TRANS_PARAM_ALIAS_GROUPS: string[][] = [
   ['slide', 'deslizar'],
 ];
 
+var FILTER_PARAM_ALIAS_GROUPS: string[][] = [
+  ['position', 'posicao'],
+  ['scale', 'escala'],
+  ['scale height', 'altura da escala'],
+  ['scale width', 'largura da escala'],
+  ['uniform scale', 'escala uniforme', 'escala proporcional'],
+  ['rotation', 'rotacao'],
+  ['anchor point', 'ponto de ancoragem'],
+  ['anti-flicker filter', 'filtro anticintilacao'],
+  ['opacity', 'opacidade'],
+  ['blend mode', 'modo de mesclagem'],
+  ['blurriness', 'desfoque'],
+  ['blur dimensions', 'dimensoes do desfoque'],
+  ['repeat edge pixels', 'repetir pixels da borda'],
+  ['direction', 'direcao'],
+  ['blur length', 'comprimento do desfoque'],
+  ['softness', 'suavidade', 'maciez', 'suavizacao'],
+  ['amount', 'quantidade'],
+  ['threshold', 'limiar'],
+  ['radius', 'raio'],
+  ['intensity', 'intensidade'],
+  ['angle', 'angulo'],
+  ['center', 'centro'],
+  ['feather', 'difusao'],
+  ['expansion', 'expansao'],
+  ['left', 'esquerda'],
+  ['top', 'superior', 'topo'],
+  ['right', 'direita'],
+  ['bottom', 'inferior'],
+  ['width', 'largura'],
+  ['height', 'altura'],
+  ['color', 'cor'],
+  ['brightness', 'brilho'],
+  ['contrast', 'contraste'],
+  ['saturation', 'saturacao'],
+  ['exposure', 'exposicao'],
+  ['highlights', 'realces'],
+  ['shadows', 'sombras'],
+  ['whites', 'brancos'],
+  ['blacks', 'pretos'],
+  ['temperature', 'temperatura'],
+  ['tint', 'tonalidade'],
+  ['vibrance', 'vibratilidade'],
+  ['shutter angle', 'angulo do obturador'],
+  ["use composition's shutter angle", 'usar angulo do obturador da composicao'],
+  ['skew', 'inclinacao'],
+  ['skew axis', 'eixo de inclinacao'],
+  ['level', 'nivel'],
+  ['gain', 'ganho'],
+  ['bypass', 'ignorar'],
+  ['mix', 'mistura'],
+];
+
 function foldLatinDiacritics(str: string): string {
   return String(str || '')
     .replace(/[\u00e0-\u00e5\u00c0-\u00c5]/g, 'a')
@@ -1837,12 +1890,12 @@ function normalizeAliasKey(str: string): string {
   return foldLatinDiacritics(normalizeLookupKey(str));
 }
 
-function getTransParamCandidateKeys(displayName: string): string[] {
+function getParamCandidateKeysFromGroups(displayName: string, groups: string[][]): string[] {
   var base = normalizeAliasKey(displayName);
   var out: string[] = [];
   if (base) out.push(base);
-  for (var g = 0; g < TRANS_PARAM_ALIAS_GROUPS.length; g++) {
-    var grp = TRANS_PARAM_ALIAS_GROUPS[g];
+  for (var g = 0; g < groups.length; g++) {
+    var grp = groups[g];
     var hit = false;
     for (var i = 0; i < grp.length; i++) {
       if (grp[i] === base) {
@@ -1857,6 +1910,23 @@ function getTransParamCandidateKeys(displayName: string): string[] {
     }
   }
   return out;
+}
+
+function getTransParamCandidateKeys(displayName: string): string[] {
+  return getParamCandidateKeysFromGroups(displayName, TRANS_PARAM_ALIAS_GROUPS);
+}
+
+function getFilterParamCandidateKeys(displayName: string): string[] {
+  return getParamCandidateKeysFromGroups(displayName, FILTER_PARAM_ALIAS_GROUPS);
+}
+
+function doesParamNameMatchKeys(candidateName: string, targetKeys: string[]): boolean {
+  var candKey = normalizeAliasKey(candidateName);
+  if (!candKey) return false;
+  for (var i = 0; i < targetKeys.length; i++) {
+    if (candKey === targetKeys[i]) return true;
+  }
+  return false;
 }
 
 function isReverseTransParamKey(name: string): boolean {
@@ -2429,7 +2499,7 @@ function applyTransitionToClipMatch(
     trWarning =
       'Transi\u00e7\u00e3o "' +
       String((specForParams && (specForParams.displayName || specForParams.matchName)) || 'Transition') +
-      '" inserida com par\u00e2metros padr\u00e3o (a API QE do Premiere n\u00e3o exp\u00f4s os par\u00e2metros salvos).';
+      '" inserida no modo padr\u00e3o (a API do Premiere bloqueia dire\u00e7\u00f5es/ajustes salvos de presets de transi\u00e7\u00e3o; para manter a dire\u00e7\u00e3o, aplique pelo painel Effects do Premiere)';
   }
 
   var outTr: { applied: number; updatedParams: number; diag: string; warning?: string } = {
@@ -3799,10 +3869,37 @@ function isGenericParamPlaceholder(name: string): boolean {
   return /^Param \d+$/.test(String(name || ''));
 }
 
+function findNthMatchingProp(
+  props: any,
+  targetNth: number,
+  exactName: string,
+  candidateKeys: string[] | null,
+): any {
+  var seen = 0;
+  var firstMatch: any = null;
+  for (var i = 0; i < props.numItems; i++) {
+    var pr = props[i];
+    var prName = String(pr.displayName || '');
+    var matched = candidateKeys
+      ? doesParamNameMatchKeys(prName, candidateKeys)
+      : prName === exactName;
+    if (matched) {
+      if (!firstMatch) firstMatch = pr;
+      if (seen === targetNth) return pr;
+      seen++;
+    }
+  }
+  return firstMatch;
+}
+
 function findPropInComponent(comp: any, paramSnap: any, occurrenceIndex?: number): any {
   if (!comp || !comp.properties) return null;
   var wantedName = String(paramSnap.displayName || '');
   var idx = Number(paramSnap.paramIndex);
+  var candidateKeys =
+    wantedName && !isGenericParamPlaceholder(wantedName)
+      ? getFilterParamCandidateKeys(wantedName)
+      : [];
   // Prefer exact paramIndex first so duplicate displayNames (e.g. Rounded Crop "Left"/"Right") never overwrite earlier params
   if (isFinite(idx) && idx >= 0 && idx < comp.properties.numItems) {
     var byIdx = comp.properties[idx];
@@ -3811,24 +3908,21 @@ function findPropInComponent(comp: any, paramSnap: any, occurrenceIndex?: number
       !wantedName ||
       byIdxName === wantedName ||
       isGenericParamPlaceholder(wantedName) ||
-      isGenericParamPlaceholder(byIdxName)
+      isGenericParamPlaceholder(byIdxName) ||
+      doesParamNameMatchKeys(byIdxName, candidateKeys)
     ) {
       return byIdx;
     }
   }
   if (wantedName && !isGenericParamPlaceholder(wantedName)) {
     var targetNth = typeof occurrenceIndex === 'number' && occurrenceIndex >= 0 ? occurrenceIndex : 0;
-    var seen = 0;
-    var firstMatch: any = null;
-    for (var i = 0; i < comp.properties.numItems; i++) {
-      var pr = comp.properties[i];
-      if (String(pr.displayName || '') === wantedName) {
-        if (!firstMatch) firstMatch = pr;
-        if (seen === targetNth) return pr;
-        seen++;
-      }
+    var exactMatch = findNthMatchingProp(comp.properties, targetNth, wantedName, null);
+    if (exactMatch) return exactMatch;
+
+    if (candidateKeys.length > 0) {
+      var aliasMatch = findNthMatchingProp(comp.properties, targetNth, '', candidateKeys);
+      if (aliasMatch) return aliasMatch;
     }
-    if (firstMatch) return firstMatch;
   }
   if (isFinite(idx) && idx >= 0 && idx < comp.properties.numItems) {
     return comp.properties[idx];
