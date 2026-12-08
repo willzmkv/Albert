@@ -9390,3 +9390,56 @@ input[type='range'].pm-slider:focus-visible::-webkit-slider-thumb {
   background: #d8d8d8;
   border-color: #d8d8d8;
 }
+
+/* Folio — selected controls are neutral grey like every other panel */
+.folio-scope-btn,
+.folio-tool-btn {
+  border-color: transparent;
+}
+
+.folio-scope-btn.active,
+.folio-tool-btn.active {
+  background: #474747;
+  border-color: transparent;
+  color: #fff;
+  font-weight: 400;
+}
+
+.folio-note-item.active {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: transparent;
+}
+
+/* Effect card headers: the move up/down arrows only take room while the header is hovered or focused,
+   so the effect name is not cut short at rest */
+.ec-root .prop-group-header .ec-reorder-group {
+  max-width: 0;
+  overflow: hidden;
+  pointer-events: none;
+  transition: max-width 0.12s ease, opacity 0.1s ease;
+}
+
+.ec-root .prop-group-header:hover .ec-reorder-group,
+.ec-root .prop-group-header:focus-within .ec-reorder-group {
+  max-width: 48px;
+  pointer-events: auto;
+}
+
+/* "Pin to Valet" and "Remove" are hover-only: collapse them (not just fade them) until the header is hovered.
+   The restore/reset button and the paused-row discard button stay put. */
+.ec-root .prop-group:not(.ec-paused) .prop-group-header .icon-btn:not(.ec-comp-reset-btn):not(.ec-reorder-btn) {
+  width: auto;
+  max-width: 0;
+  padding: 0;
+  border-width: 0;
+  overflow: hidden;
+  transition: max-width 0.12s ease, opacity 0.1s ease;
+}
+
+.ec-root .prop-group:not(.ec-paused) .prop-group-header:hover .icon-btn:not(.ec-comp-reset-btn):not(.ec-reorder-btn),
+.ec-root .prop-group:not(.ec-paused) .prop-group-header:focus-within .icon-btn:not(.ec-comp-reset-btn):not(.ec-reorder-btn) {
+  max-width: 26px;
+  width: 26px;
+  border-width: 1px;
+  justify-content: center;
+}
