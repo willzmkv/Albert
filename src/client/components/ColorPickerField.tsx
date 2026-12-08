@@ -24,6 +24,10 @@ import {
 } from '../../shared/colorUtils';
 import type { SequenceFramePreviewResult } from '../../shared/types';
 import { useI18n } from '../useI18n';
+import { isScreenEyedropperSupported, pickScreenColor } from '../screenEyedropper';
+
+/** Set once the browser's screen picker fails at runtime, so later clicks go straight to the frame picker. */
+let screenPickBroken = false;
 
 export type ColorPickerMode = 'palette' | 'eyedropper';
 
@@ -108,6 +112,9 @@ export interface ColorPickerBarProps {
   onToggleOpen: () => void;
   onOpenEyedropper?: () => void;
   eyedropperActive?: boolean;
+  /** When set, the pipette picks from anywhere on screen; the frame picker stays in the expanded panel. */
+  onPickScreen?: () => void;
+  screenPickBusy?: boolean;
   ariaLabel?: string;
 }
 
@@ -118,6 +125,8 @@ export const ColorPickerBar: React.FC<ColorPickerBarProps> = ({
   onToggleOpen,
   onOpenEyedropper,
   eyedropperActive = false,
+  onPickScreen,
+  screenPickBusy = false,
   ariaLabel,
 }) => {
   const { tx } = useI18n();
@@ -180,7 +189,22 @@ export const ColorPickerBar: React.FC<ColorPickerBarProps> = ({
           }
         }}
       />
-      {onOpenEyedropper && (
+      {onPickScreen && (
+        <button
+          type="button"
+          className={`albert-color-pipette-btn ${screenPickBusy ? 'active' : ''}`}
+          onClick={onPickScreen}
+          aria-pressed={screenPickBusy}
+          aria-label={tx('Eyedropper: pick from the screen', 'Conta-gotas: pegar da tela')}
+          title={tx(
+            'Pick a color from anywhere on screen, such as the video in the Program Monitor (Esc cancels)',
+            'Pegar uma cor de qualquer lugar da tela, como o vídeo no Program Monitor (Esc cancela)',
+          )}
+        >
+          <Pipette size={12} />
+        </button>
+      )}
+      {!onPickScreen && onOpenEyedropper && (
         <button
           type="button"
           className={`albert-color-pipette-btn ${eyedropperActive ? 'active' : ''}`}
@@ -836,6 +860,13 @@ export interface ColorPickerFieldProps {
   onChange: (hex: string) => void;
   ariaLabel?: string;
   onCaptureFrame?: (stepFrames?: number) => Promise<SequenceFramePreviewResult>;
+  /** Pipette picks from the screen (with fallback to the frame picker). Off by default. */
+  screenPick?: boolean;
+  /**
+   * Called when a screen pick starts; returns a check run when it finishes. If it returns false (for
+   * example the user selected another clip meanwhile) the picked color is dropped instead of applied.
+   */
+  captureGuard?: () => () => boolean;
 }
 
 export const ColorPickerField: React.FC<ColorPickerFieldProps> = ({
@@ -843,9 +874,53 @@ export const ColorPickerField: React.FC<ColorPickerFieldProps> = ({
   onChange,
   ariaLabel,
   onCaptureFrame,
+  screenPick = false,
+  captureGuard,
 }) => {
+  const { tx } = useI18n();
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<ColorPickerMode>('palette');
+  const [screenBusy, setScreenBusy] = useState(false);
+  const [screenNote, setScreenNote] = useState<string | null>(null);
+
+  const openFramePicker = () => {
+    setOpen(true);
+    setMode('eyedropper');
+  };
+
+  const runScreenPick = async () => {
+    if (screenBusy) return;
+    setScreenNote(null);
+    if (screenPickBroken || !isScreenEyedropperSupported()) {
+      openFramePicker();
+      return;
+    }
+    const stillValid = captureGuard ? captureGuard() : () => true;
+    setScreenBusy(true);
+    const res = await pickScreenColor();
+    setScreenBusy(false);
+    if (res.status === 'picked') {
+      if (stillValid()) {
+        onChange(res.hex);
+      } else {
+        setScreenNote(
+          tx(
+            'The selection changed while picking; the color was not applied.',
+            'A seleção mudou durante a escolha; a cor não foi aplicada.',
+          ),
+        );
+      }
+    } else if (res.status === 'failed' || res.status === 'unsupported') {
+      screenPickBroken = true;
+      setScreenNote(
+        tx(
+          'Screen picker unavailable here; using the video frame picker.',
+          'Conta-gotas de tela indisponível aqui; usando o conta-gotas do frame do vídeo.',
+        ),
+      );
+      openFramePicker();
+    }
+  };
 
   return (
     <div className="albert-color-field">
@@ -860,13 +935,13 @@ export const ColorPickerField: React.FC<ColorPickerFieldProps> = ({
             return next;
           });
         }}
-        onOpenEyedropper={() => {
-          setOpen(true);
-          setMode('eyedropper');
-        }}
+        onOpenEyedropper={openFramePicker}
         eyedropperActive={open && mode === 'eyedropper'}
+        onPickScreen={screenPick ? () => void runScreenPick() : undefined}
+        screenPickBusy={screenBusy}
         ariaLabel={ariaLabel}
       />
+      {screenNote && <div className="albert-color-note">{screenNote}</div>}
       {open && (
         <ColorPickerPanel
           value={value}
