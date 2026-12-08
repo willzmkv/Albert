@@ -14,6 +14,7 @@ import {
   computeMarqueeSelectedAnchors,
   DEFAULT_CURVES_LAYOUT_PREFS,
   normalizeCurvesLayoutPrefs,
+  fitTimelineWindowToRatios,
   formatOpacityDisplay,
   formatPositionPixels,
   formatRotationDisplay,
@@ -1174,5 +1175,35 @@ describe('curvesTimelineHelpers', () => {
     const outsideFallback = resizeTimelineWindowEdgeAnchored({ start: 0.4, end: 0.9 }, 'end', -0.2, 0.1);
     expect(outsideFallback.start).toBeCloseTo(0.4, 6);
     expect(outsideFallback.end).toBeCloseTo(0.7, 6);
+  });
+});
+
+describe('fitTimelineWindowToRatios', () => {
+  it('frames the first to the last keyframe with padding', () => {
+    const win = fitTimelineWindowToRatios([0.2, 0.3, 0.4]);
+    expect(win.start).toBeLessThan(0.2);
+    expect(win.end).toBeGreaterThan(0.4);
+    expect(win.end - win.start).toBeLessThan(0.5);
+  });
+
+  it('falls back to the whole clip with fewer than two keys or when they already span most of it', () => {
+    expect(fitTimelineWindowToRatios([])).toEqual({ start: 0, end: 1 });
+    expect(fitTimelineWindowToRatios([0.5])).toEqual({ start: 0, end: 1 });
+    expect(fitTimelineWindowToRatios([0.02, 0.98])).toEqual({ start: 0, end: 1 });
+  });
+
+  it('never zooms in past the minimum window and stays inside the clip', () => {
+    const tight = fitTimelineWindowToRatios([0.5, 0.505]);
+    expect(tight.end - tight.start).toBeGreaterThanOrEqual(0.125 - 1e-9);
+    const edge = fitTimelineWindowToRatios([0, 0.05]);
+    expect(edge.start).toBe(0);
+    expect(edge.end).toBeLessThanOrEqual(1);
+    const late = fitTimelineWindowToRatios([0.95, 1]);
+    expect(late.end).toBe(1);
+    expect(late.start).toBeGreaterThanOrEqual(0);
+  });
+
+  it('ignores non-finite values', () => {
+    expect(fitTimelineWindowToRatios([Number.NaN, 0.3, 0.4, Number.POSITIVE_INFINITY]).end).toBeLessThanOrEqual(1);
   });
 });

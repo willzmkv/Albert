@@ -915,6 +915,37 @@ export function getTimelineWindowZoom(win: TimelineViewportWindow): number {
   return clampTimelineZoom(1 / Math.max(MIN_TIMELINE_WINDOW_SPAN, norm.end - norm.start));
 }
 
+/**
+ * The window that frames a clip's keyframes (first to last, plus padding) so dragging a key moves it by a small
+ * amount per pixel instead of showing the whole clip. Falls back to the full clip when there is nothing to frame
+ * or the keys already cover most of it.
+ */
+export function fitTimelineWindowToRatios(ratios: number[], padFraction = 0.12): TimelineViewportWindow {
+  const values = ratios.filter((r) => Number.isFinite(r)).map((r) => Math.max(0, Math.min(1, r)));
+  if (values.length < 2) return { start: 0, end: 1 };
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const pad = Math.max((max - min) * padFraction, 0.02);
+  let start = min - pad;
+  let end = max + pad;
+  if (end - start < MIN_TIMELINE_WINDOW_SPAN) {
+    const mid = (min + max) / 2;
+    start = mid - MIN_TIMELINE_WINDOW_SPAN / 2;
+    end = mid + MIN_TIMELINE_WINDOW_SPAN / 2;
+  }
+  if (start < 0) {
+    end -= start;
+    start = 0;
+  }
+  if (end > 1) {
+    start -= end - 1;
+    end = 1;
+  }
+  start = Math.max(0, start);
+  if (end - start >= 0.85) return { start: 0, end: 1 };
+  return { start: Number(start.toFixed(4)), end: Number(end.toFixed(4)) };
+}
+
 /** Pans the visible timeline window horizontally by `deltaRatio` while preserving zoom span. */
 export function panTimelineWindow(
   initial: TimelineViewportWindow,

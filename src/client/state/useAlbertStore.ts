@@ -235,6 +235,13 @@ const CONFIG_STORAGE_KEY = 'albert.config.v1';
 let stopControlSurfaceHotkeyWatcher: (() => void) | null = null;
 
 let pauseEffectBusy = false;
+/**
+ * True while the current effectsError was produced by a failed clip-effects refresh. A later successful refresh
+ * clears only that kind of error: refusals from user actions (lossy pause, unconfirmed restore, apply failures)
+ * must stay up until dismissed or replaced, even though the panel refreshes every ~600 ms and again right after
+ * each action.
+ */
+let effectsErrorFromRefresh = false;
 /** How long a host call may take before the panel stops waiting and releases its lock. */
 const EFFECTS_APPLY_TIMEOUT_MS = 120_000;
 const PAUSE_EFFECT_TIMEOUT_MS = 180_000;
@@ -2216,7 +2223,7 @@ async function executeGuardedEffectsApply(
 ): Promise<void> {
   if (applyEffectsInFlight || get().applyingEffects) return;
   applyEffectsInFlight = true;
-  set({ applyingEffects: true, errorMessage: null });
+  set({ applyingEffects: true, errorMessage: null, effectsError: null });
   try {
     const statusNote = await withTimeout(
       run(),
@@ -5838,7 +5845,10 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
 
   clearError: () => set({ errorMessage: null, hostInitError: null }),
 
-  clearEffectsError: () => set({ effectsError: null }),
+  clearEffectsError: () => {
+    effectsErrorFromRefresh = false;
+    set({ effectsError: null });
+  },
 
   refreshEffectsCatalog: async () => {
     if (!isRunningInCep()) return;
@@ -5965,9 +5975,11 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
             ) {
               void stopPreviewLoop(set, get, { restorePlayhead: false });
             }
+            const clearRefreshError = effectsErrorFromRefresh;
+            effectsErrorFromRefresh = false;
             set((s) => ({
               clipEffectsState,
-              effectsError: null,
+              effectsError: clearRefreshError ? null : s.effectsError,
               selectedTransformByClip: syncSelectedTransformForClipState(
                 clipEffectsState,
                 s.selectedTransformByClip,
@@ -5976,6 +5988,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
           } catch (err) {
             if (token !== activeClipEffectsRefreshToken) continue;
             if (!opts?.fromPoll) {
+              effectsErrorFromRefresh = true;
               set({ effectsError: err instanceof Error ? err.message : String(err) });
             }
           }

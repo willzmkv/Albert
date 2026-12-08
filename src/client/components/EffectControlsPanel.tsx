@@ -109,6 +109,8 @@ interface CurveKeyframeDragPreview {
   value?: unknown;
 }
 
+const EFFECTS_ERROR_LIFETIME_MS = 20_000;
+
 export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
   isVisibleInWorkspace,
   onOpenCurves,
@@ -122,6 +124,13 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
   const applyingEffects = useAlbertStore((s) => s.applyingEffects);
 
   const clearEffectsError = useAlbertStore((s) => s.clearEffectsError);
+
+  // An action refusal stays readable (background refreshes no longer wipe it) but does not linger forever.
+  useEffect(() => {
+    if (!effectsError) return undefined;
+    const timer = setTimeout(clearEffectsError, EFFECTS_ERROR_LIFETIME_MS);
+    return () => clearTimeout(timer);
+  }, [effectsError, clearEffectsError]);
   const refreshClipEffects = useAlbertStore((s) => s.refreshClipEffects);
   const removeClipEffect = useAlbertStore((s) => s.removeClipEffect);
   const reorderClipEffects = useAlbertStore((s) => s.reorderClipEffects);

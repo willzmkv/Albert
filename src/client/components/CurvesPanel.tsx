@@ -71,6 +71,7 @@ import {
   resolveSelectedTargetControls,
   revealRatioInTimelineWindow,
   zoomTimelineWindowAtAnchor,
+  fitTimelineWindowToRatios,
   type CurvesLayoutPrefs,
   type CurvesPaneId,
   type MarqueeLaneGeometry,
@@ -1032,7 +1033,19 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
   useEffect(() => {
     setMotionMenuOpen(false);
     setViewWindow({ start: 0, end: 1 });
+    fittedKeysForClipRef.current = null;
   }, [clipNodeId]);
+
+  // Once per clip, frame the keyframes instead of the whole clip so keys can be placed precisely.
+  // Double-clicking the zoom bar goes back to the full clip.
+  const fittedKeysForClipRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!clipNodeId || fittedKeysForClipRef.current === clipNodeId) return;
+    const ratios = controlRows.flatMap((row) => row.anchors.map((anchor) => anchor.offsetRatio));
+    if (ratios.length < 2) return;
+    fittedKeysForClipRef.current = clipNodeId;
+    setViewWindow(fitTimelineWindowToRatios(ratios));
+  }, [clipNodeId, controlRows]);
 
   // Close Motion popover on outside pointerdown or Escape
   useEffect(() => {
