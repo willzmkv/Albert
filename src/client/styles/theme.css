@@ -8058,3 +8058,38 @@ textarea {
 .ec-root .ec-blend-dropdown {
   min-width: 132px;
 }
+
+/* "Include in Plate" marker: discreet icon, clearly not an enable/disable checkbox */
+.ec-root .ec-plate-toggle {
+  position: relative;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  justify-content: center;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  opacity: 0.4;
+  transition: opacity 0.1s ease;
+}
+
+.ec-root .ec-plate-toggle input {
+  position: absolute;
+  width: 0;
+  height: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.ec-root .ec-plate-toggle:hover,
+.ec-root .ec-plate-toggle:focus-within,
+.ec-root .prop-group-header:hover .ec-plate-toggle {
+  opacity: 1;
+}
+
+.ec-root .ec-plate-toggle.active {
+  opacity: 1;
+  color: var(--accent-hover);
+  background: var(--accent-soft);
+  border-color: transparent;
+}

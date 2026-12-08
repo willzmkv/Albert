@@ -1383,7 +1383,15 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
             </span>
           )}
           {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-          <span className="ec-fx-badge">fx</span>
+          <span
+            className="ec-fx-badge"
+            title={tx(
+              'Turning an effect on/off is only available in Premiere’s native Effect Controls (the scripting API cannot do it)',
+              'Ligar/desligar um efeito só é possível no Effect Controls nativo do Premiere (a API de script não permite)',
+            )}
+          >
+            fx
+          </span>
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {component.displayName}
           </span>
@@ -1416,16 +1424,24 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
             </div>
           )}
           <label
-            className={`effects-stack-pill ${checkedForStack ? 'active' : ''}`}
+            className={`effects-stack-pill ec-plate-toggle ${checkedForStack ? 'active' : ''}`}
             title={tx(
-              'Check to include when saving multiple effects as 1 Plate',
-              'Marcar para incluir ao salvar múltiplos efeitos como 1 Plate',
+              'Include this effect when saving multiple effects as 1 Plate (does not enable or disable the effect)',
+              'Incluir este efeito ao salvar múltiplos efeitos como 1 Plate (não liga nem desliga o efeito)',
             )}
             onClick={(e) => e.stopPropagation()}
           >
-            <input type="checkbox" checked={checkedForStack} onChange={onToggleChecked} {...blockHtml5DragProps} />
-            <Check size={10} />
-            <span>Preset</span>
+            <input
+              type="checkbox"
+              checked={checkedForStack}
+              aria-label={tx(
+                `Include ${component.displayName} in the Plate`,
+                `Incluir ${component.displayName} no Plate`,
+              )}
+              onChange={onToggleChecked}
+              {...blockHtml5DragProps}
+            />
+            <BookmarkPlus size={12} />
           </label>
           <button
             type="button"
