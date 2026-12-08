@@ -653,21 +653,29 @@ export interface CurvesLayoutPrefs {
   layoutMode: CurvesLayoutMode;
 }
 
+/**
+ * Effect Controls gets most of the width and, inside it, the timeline gets more than the parameter column,
+ * like having the native Effect Controls and the curve editor open side by side.
+ */
 export const DEFAULT_CURVES_LAYOUT_PREFS: CurvesLayoutPrefs = {
   paneOrder: ['inspector', 'editor'],
-  splitRatio: 0.54,
-  inspectorRatio: 0.56,
+  splitRatio: 0.64,
+  inspectorRatio: 0.36,
   layoutMode: 'split',
 };
 
+/** The ratios shipped before the wider timeline default; saved prefs that still equal them were never changed by the user. */
+const LEGACY_DEFAULT_SPLIT_RATIO = 0.54;
+const LEGACY_DEFAULT_INSPECTOR_RATIO = 0.56;
+
 export function clampSplitRatio(ratio: number): number {
   if (!Number.isFinite(ratio)) return DEFAULT_CURVES_LAYOUT_PREFS.splitRatio;
-  return Math.max(0.28, Math.min(0.72, Number(ratio.toFixed(4))));
+  return Math.max(0.28, Math.min(0.8, Number(ratio.toFixed(4))));
 }
 
 export function clampInspectorRatio(ratio: number): number {
   if (!Number.isFinite(ratio)) return DEFAULT_CURVES_LAYOUT_PREFS.inspectorRatio;
-  return Math.max(0.38, Math.min(0.76, Number(ratio.toFixed(4))));
+  return Math.max(0.26, Math.min(0.76, Number(ratio.toFixed(4))));
 }
 
 export function normalizeCurvesLayoutPrefs(raw: unknown): CurvesLayoutPrefs {
@@ -695,18 +703,24 @@ export function normalizeCurvesLayoutPrefs(raw: unknown): CurvesLayoutPrefs {
   }
   const layoutMode: CurvesLayoutMode =
     obj.layoutMode === 'stacked' ? 'stacked' : 'split';
-  return {
-    paneOrder,
-    splitRatio: clampSplitRatio(
-      typeof obj.splitRatio === 'number' ? obj.splitRatio : DEFAULT_CURVES_LAYOUT_PREFS.splitRatio,
-    ),
-    inspectorRatio: clampInspectorRatio(
-      typeof obj.inspectorRatio === 'number'
-        ? obj.inspectorRatio
-        : DEFAULT_CURVES_LAYOUT_PREFS.inspectorRatio,
-    ),
-    layoutMode,
-  };
+  const splitRatio = clampSplitRatio(
+    typeof obj.splitRatio === 'number' ? obj.splitRatio : DEFAULT_CURVES_LAYOUT_PREFS.splitRatio,
+  );
+  const inspectorRatio = clampInspectorRatio(
+    typeof obj.inspectorRatio === 'number'
+      ? obj.inspectorRatio
+      : DEFAULT_CURVES_LAYOUT_PREFS.inspectorRatio,
+  );
+  // Saved prefs that still equal the old defaults were never adjusted by the user: upgrade them to the wider timeline.
+  if (splitRatio === LEGACY_DEFAULT_SPLIT_RATIO && inspectorRatio === LEGACY_DEFAULT_INSPECTOR_RATIO) {
+    return {
+      paneOrder,
+      splitRatio: DEFAULT_CURVES_LAYOUT_PREFS.splitRatio,
+      inspectorRatio: DEFAULT_CURVES_LAYOUT_PREFS.inspectorRatio,
+      layoutMode,
+    };
+  }
+  return { paneOrder, splitRatio, inspectorRatio, layoutMode };
 }
 
 export interface AdaptiveCanvasSizeOptions {

@@ -23,7 +23,7 @@ const TreeBranch: React.FC<{
     <div>
       <button
         type="button"
-        className={`tree-row ${isSelected ? 'selected' : ''}`}
+        className={`tree-row ${isSelected ? 'selected' : ''}${depth === 0 ? ' is-root' : ''}`}
         style={{ paddingLeft: `${6 + depth * 12}px` }}
         onClick={() => onSelect(node.path)}
       >

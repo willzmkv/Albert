@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { BookmarkPlus, Palette, Redo2, Sliders, Trash2, Undo2 } from 'lucide-react';
+import { BookmarkPlus, ChevronDown, ChevronRight, Palette, Redo2, Sliders, Trash2, Undo2 } from 'lucide-react';
 import { MogrtControlType, type EnrichedPropertyNode, type RgbaColor01 } from '../../shared/types';
 import { useAlbertStore } from '../state/useAlbertStore';
+import { usePanelState } from '../state/usePanelState';
 import { PropertyRenderer } from './PropertyRenderer';
 import { useI18n } from '../useI18n';
 
@@ -37,6 +38,8 @@ export const EditPanel: React.FC = () => {
 
   const [presetName, setPresetName] = useState('');
   const [paletteName, setPaletteName] = useState('');
+  const [presetsOpen, setPresetsOpen] = usePanelState<boolean>('edit.presetsOpen', true);
+  const [palettesOpen, setPalettesOpen] = usePanelState<boolean>('edit.palettesOpen', true);
 
   const matchingPresets = useMemo(
     () => presets.filter((p) => p.templateKey === activeTemplateKey),
@@ -65,18 +68,21 @@ export const EditPanel: React.FC = () => {
 
   return (
     <div className="edit-container">
-      <div className="edit-toolbar">
-        <div>
-          <div style={{ fontWeight: 600 }}>
-            {editableClips.length === 1
-              ? editableClips[0].clipName
-              : tx(
-                  `${editableClips.length} MOGRTs selected (shared parameters)`,
-                  `${editableClips.length} MOGRTs selecionados (parâmetros em comum)`,
-                )}
+      <div className="edit-clip-bar">
+        <div className="edit-clip-info">
+          <div className="edit-clip-name">
+            <span className="edit-clip-prefix">{tx('Clip:', 'Clipe:')}</span>
+            <strong title={editableClips.length === 1 ? editableClips[0].clipName : undefined}>
+              {editableClips.length === 1
+                ? editableClips[0].clipName
+                : tx(
+                    `${editableClips.length} MOGRTs selected (shared parameters)`,
+                    `${editableClips.length} MOGRTs selecionados (parâmetros em comum)`,
+                  )}
+            </strong>
           </div>
           {(selectionRaw?.truncatedCount ?? 0) > 0 && (
-            <div style={{ fontSize: 10, color: '#f5b942' }}>
+            <div className="edit-clip-warn">
               {tx(
                 'Showing intersection of the first 8 selected clips.',
                 'Mostrando interseção dos primeiros 8 clipes selecionados.',
@@ -85,7 +91,7 @@ export const EditPanel: React.FC = () => {
           )}
         </div>
 
-        <div style={{ display: 'flex', gap: 4 }}>
+        <div className="edit-clip-actions">
           <button
             type="button"
             className="icon-btn"
@@ -107,7 +113,25 @@ export const EditPanel: React.FC = () => {
         </div>
       </div>
 
-      {/* Presets strip */}
+      {/* Presets section */}
+      <div
+        className="pe-section-bar"
+        role="button"
+        tabIndex={0}
+        aria-expanded={presetsOpen}
+        onClick={() => setPresetsOpen(!presetsOpen)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setPresetsOpen(!presetsOpen);
+          }
+        }}
+      >
+        {presetsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        <span>Presets</span>
+        <span className="pe-section-count">{matchingPresets.length}</span>
+      </div>
+      {presetsOpen && (
       <div className="preset-strip">
         <BookmarkPlus size={13} color="#9b9ba5" />
         <input
@@ -147,7 +171,27 @@ export const EditPanel: React.FC = () => {
         ))}
       </div>
 
-      {/* Palettes strip */}
+      )}
+
+      {/* Palettes section */}
+      <div
+        className="pe-section-bar"
+        role="button"
+        tabIndex={0}
+        aria-expanded={palettesOpen}
+        onClick={() => setPalettesOpen(!palettesOpen)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setPalettesOpen(!palettesOpen);
+          }
+        }}
+      >
+        {palettesOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        <span>{tx('Palettes', 'Paletas')}</span>
+        <span className="pe-section-count">{palettes.length}</span>
+      </div>
+      {palettesOpen && (
       <div className="preset-strip">
         <Palette size={13} color="#9b9ba5" />
         <input
@@ -202,6 +246,8 @@ export const EditPanel: React.FC = () => {
           </div>
         ))}
       </div>
+
+      )}
 
       <div className="edit-scroll">
         {propertyTree.map((section) => (

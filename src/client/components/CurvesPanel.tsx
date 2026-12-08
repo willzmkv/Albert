@@ -771,6 +771,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
   const [isWideLayout, setIsWideLayout] = useState<boolean>(
     () => typeof window !== 'undefined' && window.innerWidth >= 640,
   );
+  const [timelineViewWidth, setTimelineViewWidth] = useState(0);
   const [narrowTier, setNarrowTier] = useState<'none' | 'compact-360' | 'compact-300'>(() => {
     const w = typeof window !== 'undefined' ? window.innerWidth : 800;
     return w <= 300 ? 'compact-300' : w <= 360 ? 'compact-360' : 'none';
@@ -1089,6 +1090,12 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
       setIsWideLayout((prev) => (prev === nextWide ? prev : nextWide));
       setNarrowTier((prev) => (prev === nextTier ? prev : nextTier));
 
+      const timelineEl = timelineScrollRef.current;
+      if (timelineEl) {
+        const timelineW = Math.round(timelineEl.clientWidth);
+        setTimelineViewWidth((prev) => (prev === timelineW ? prev : timelineW));
+      }
+
       if (!stageEl) return;
       const stageRect = stageEl.getBoundingClientRect();
       if (!Number.isFinite(stageRect.width) || stageRect.width <= 0) return;
@@ -1149,6 +1156,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
       if (stageRef.current) obs.observe(stageRef.current);
       if (editorPaneRef.current) obs.observe(editorPaneRef.current);
       if (scrollBodyRef.current) obs.observe(scrollBodyRef.current);
+      if (timelineScrollRef.current) obs.observe(timelineScrollRef.current);
     }
     window.addEventListener('resize', scheduleSync);
     return () => {
@@ -1256,9 +1264,16 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
     };
   }, [hasVideoClip, layoutPrefs.paneOrder[0], layoutPrefs.layoutMode]);
 
+  // Ruler labels follow the real timeline width (about one label per 64px) so they never overlap in a narrow pane.
   const rulerTicks = useMemo(
-    () => generateRulerTicks({ durationSeconds, zoom }),
-    [durationSeconds, zoom],
+    () =>
+      generateRulerTicks({
+        durationSeconds,
+        zoom,
+        maxMajorTicks:
+          timelineViewWidth > 0 ? Math.max(2, Math.floor((timelineViewWidth * zoom) / 64)) : undefined,
+      }),
+    [durationSeconds, zoom, timelineViewWidth],
   );
 
   const selectControlRow = (controlId: TransformControlId) => {
@@ -3325,7 +3340,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
               </div>
             </div>
 
-            {animatedControlIds.length >= 2 && (
+            {animatedControlIds.length >= 1 && (
               <div
                 className="curves-target-pills"
                 role="group"
@@ -3362,6 +3377,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                     </button>
                   );
                 })}
+                {animatedControlIds.length >= 2 && (
                 <button
                   type="button"
                   className={`curves-target-pill curves-target-pill-all ${allAnimatedSelected ? 'active' : ''}`}
@@ -3378,6 +3394,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                 >
                   {tx('All', 'Todas')}
                 </button>
+                )}
               </div>
             )}
 

@@ -157,6 +157,16 @@ textarea {
   color: var(--text-primary);
 }
 
+/* an icon must never be squeezed to 0px by a narrow fixed-width button */
+.icon-btn > svg {
+  flex-shrink: 0;
+}
+
+.curves-pane-action-btn {
+  padding: 0;
+  justify-content: center;
+}
+
 .icon-btn.active {
   background: var(--accent-soft);
   border-color: var(--accent);
@@ -1078,7 +1088,7 @@ textarea {
 
 .curves-timeline-grid {
   display: grid;
-  grid-template-columns: minmax(198px, var(--curves-inspector-fr, 1.25fr)) 5px minmax(88px, var(--curves-timeline-fr, 1fr));
+  grid-template-columns: minmax(198px, var(--curves-inspector-fr, 1.25fr)) 5px minmax(140px, var(--curves-timeline-fr, 1fr));
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background: var(--bg-panel);
@@ -3592,7 +3602,7 @@ textarea {
 /* Native class + @media fallback so CEP 11 (Chromium 88 without CSS @container) renders side-by-side */
 .curves-root.curves-wide:not(.curves-stacked) .curves-scroll-body {
   display: grid;
-  grid-template-columns: minmax(294px, var(--curves-col-a, 0.54fr)) 6px minmax(210px, var(--curves-col-b, 0.46fr));
+  grid-template-columns: minmax(360px, var(--curves-col-a, 0.64fr)) 6px minmax(250px, var(--curves-col-b, 0.36fr));
   gap: 0 6px;
   align-items: stretch;
   overflow: hidden;
@@ -3643,7 +3653,7 @@ textarea {
 @media (min-width: 640px) {
   .curves-root:not(.curves-stacked):not(.curves-narrow) .curves-scroll-body {
     display: grid;
-    grid-template-columns: minmax(294px, var(--curves-col-a, 0.54fr)) 6px minmax(210px, var(--curves-col-b, 0.46fr));
+    grid-template-columns: minmax(360px, var(--curves-col-a, 0.64fr)) 6px minmax(250px, var(--curves-col-b, 0.36fr));
     gap: 0 6px;
     align-items: stretch;
     overflow: hidden;
@@ -3695,7 +3705,7 @@ textarea {
 @container albert-shell (min-width: 640px) {
   .curves-root:not(.curves-stacked):not(.curves-narrow) .curves-scroll-body {
     display: grid;
-    grid-template-columns: minmax(294px, var(--curves-col-a, 0.54fr)) 6px minmax(210px, var(--curves-col-b, 0.46fr));
+    grid-template-columns: minmax(360px, var(--curves-col-a, 0.64fr)) 6px minmax(250px, var(--curves-col-b, 0.36fr));
     gap: 0 6px;
     align-items: stretch;
     overflow: hidden;
@@ -8092,4 +8102,1291 @@ textarea {
   color: var(--accent-hover);
   background: var(--accent-soft);
   border-color: transparent;
+}
+
+/* fx badge as a button: runs Premiere's "toggle effect" command on the natively selected effect */
+.ec-fx-toggle {
+  padding: 0 3px;
+  border: none;
+  border-radius: 2px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.ec-fx-toggle:hover,
+.ec-fx-toggle:focus-visible {
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+  outline: none;
+}
+
+/* Paused effects: removed from the clip, kept by Albert; the struck-through fx restores them */
+.ec-root .ec-paused {
+  opacity: 0.85;
+}
+
+.ec-root .ec-paused .prop-group-header .icon-btn {
+  opacity: 1;
+}
+
+.ec-fx-paused {
+  position: relative;
+  opacity: 0.7;
+}
+
+.ec-fx-paused::after {
+  content: '';
+  position: absolute;
+  left: 1px;
+  right: 1px;
+  top: 50%;
+  height: 1px;
+  background: currentColor;
+  transform: rotate(-35deg);
+}
+
+.ec-paused-name {
+  color: var(--text-muted);
+  text-decoration: line-through;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ec-paused-spacer {
+  flex: 1 1 auto;
+}
+
+.ec-paused-discard-confirm {
+  color: var(--danger);
+}
+
+/* Effects panel — Premiere's tree look: regular weight text, square flat rows, text-only underlined sub-tabs */
+.effects-container:not(.effect-controls-panel) .effects-topbar {
+  border-bottom: none;
+}
+
+.effects-container:not(.effect-controls-panel) .effects-search-box {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border-color: #3d3d3d;
+}
+
+.effects-container:not(.effect-controls-panel) .effects-search-box input {
+  font-size: 12px;
+}
+
+.effects-container:not(.effect-controls-panel) .effects-subtabs {
+  display: flex;
+  gap: 16px;
+  padding: 0 10px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--bg-base);
+}
+
+.effects-container:not(.effect-controls-panel) .effects-subtabs::-webkit-scrollbar {
+  display: none;
+}
+
+.effects-container:not(.effect-controls-panel) .effects-subtab-btn {
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 2px;
+  border-bottom: 1px solid transparent;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.effects-container:not(.effect-controls-panel) .effects-subtab-btn svg {
+  display: none;
+}
+
+.effects-container:not(.effect-controls-panel) .effects-subtab-btn:hover {
+  background: transparent;
+}
+
+.effects-container:not(.effect-controls-panel) .effects-subtab-btn.active {
+  border-bottom-color: #fff;
+  color: #fff;
+  font-weight: 400;
+}
+
+.effects-container:not(.effect-controls-panel) .effects-folder-row {
+  height: 22px;
+  gap: 6px;
+  border-radius: 0;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.effects-container:not(.effect-controls-panel) .effects-folder-row.is-expanded {
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-primary);
+}
+
+.effects-container:not(.effect-controls-panel) .effects-row-card {
+  min-height: 22px;
+  border-radius: 0;
+}
+
+.effects-container:not(.effect-controls-panel) .effects-row-title {
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.effects-container:not(.effect-controls-panel) .effects-folder-chevron,
+.effects-container:not(.effect-controls-panel) .effects-folder-icon,
+.effects-container:not(.effect-controls-panel) .effects-leaf-icon {
+  color: var(--text-secondary);
+}
+
+.effects-container:not(.effect-controls-panel) .effects-tree-root,
+.effects-container:not(.effect-controls-panel) .effects-list {
+  gap: 0;
+}
+
+/* Premiere draws folders solid, and highlights the focused/pinned row in neutral grey (not blue) */
+.effects-container:not(.effect-controls-panel) svg.effects-folder-icon.lucide-folder,
+.effects-container:not(.effect-controls-panel) svg.effects-folder-icon.lucide-folder-open {
+  fill: currentColor;
+  fill-opacity: 0.85;
+}
+
+.effects-container:not(.effect-controls-panel) .effects-folder-row.is-folder-pinned {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.effects-container:not(.effect-controls-panel) .effects-folder-row.is-folder-pinned:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* Premiere-style slider (track + hollow knob), shared by Browse zoom and Edit sliders */
+input[type='range'].pm-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 14px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type='range'].pm-slider::-webkit-slider-runnable-track {
+  height: 2px;
+  border-radius: 1px;
+  background: #5a5a5a;
+}
+
+input[type='range'].pm-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -5px;
+  border-radius: 50%;
+  border: 2px solid #d0d0d0;
+  background: var(--bg-panel);
+}
+
+input[type='range'].pm-slider:focus-visible::-webkit-slider-thumb {
+  border-color: #fff;
+}
+
+/* Browse — Animation Composer's browser look: flat tree with section bars, borderless thumbnail cards, zoom + Insert footer */
+.browse-panel .sidebar {
+  background: var(--bg-base);
+}
+
+.browse-panel .sidebar-header {
+  display: none;
+}
+
+.browse-panel .tree-scroll {
+  padding: 0;
+}
+
+.browse-panel .tree-row {
+  height: 22px;
+  gap: 6px;
+  padding-top: 0;
+  padding-bottom: 0;
+  border-radius: 0;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.browse-panel .tree-row:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.browse-panel .tree-row.selected {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.browse-panel .tree-row.is-root {
+  height: 24px;
+  background: rgba(0, 0, 0, 0.3);
+}
+
+.browse-panel .tree-row.is-root.selected {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.browse-panel .tree-row svg {
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.browse-panel .tree-row svg.lucide-folder,
+.browse-panel .tree-row svg.lucide-folder-open {
+  fill: currentColor;
+  fill-opacity: 0.85;
+}
+
+.browse-panel .tree-count {
+  opacity: 0.55;
+}
+
+.browse-panel .filter-bar {
+  gap: 6px 10px;
+  padding: 8px;
+  justify-content: flex-start;
+  border-bottom: none;
+  background: var(--bg-panel);
+}
+
+.browse-panel .browse-inline-search {
+  flex: 1 1 160px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border-color: #3d3d3d;
+}
+
+.browse-panel .browse-inline-search input {
+  font-size: 12px;
+}
+
+.browse-panel .browse-inline-fav {
+  width: 28px;
+  height: 28px;
+}
+
+.browse-panel .browse-inline-fav.active {
+  background: transparent;
+  border-color: transparent;
+  color: var(--amber);
+}
+
+.browse-panel .chip-group {
+  gap: 14px;
+}
+
+.browse-panel .chip-btn {
+  padding: 0 2px;
+  height: 24px;
+  border: none;
+  border-bottom: 1px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.browse-panel .chip-btn:hover {
+  color: var(--text-primary);
+}
+
+.browse-panel .chip-btn.active {
+  background: transparent;
+  border-bottom-color: #fff;
+  color: #fff;
+}
+
+.browse-panel .toggle-label {
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.browse-panel .toggle-label input[type='checkbox'] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  border: 1px solid #6a6a6a;
+  border-radius: 2px;
+  background: var(--bg-input);
+  cursor: pointer;
+  display: inline-grid;
+  place-content: center;
+}
+
+.browse-panel .toggle-label input[type='checkbox']:checked {
+  background: #d8d8d8;
+  border-color: #d8d8d8;
+}
+
+.browse-panel .toggle-label input[type='checkbox']:checked::after {
+  content: '';
+  width: 3px;
+  height: 7px;
+  margin-top: -1px;
+  border: solid #1d1d1d;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.browse-panel .grid-scroll {
+  padding: 4px 8px 8px;
+  background: var(--bg-base);
+}
+
+.browse-panel .asset-grid,
+.browse-panel.browse-narrow .asset-grid,
+.browse-panel.browse-compact .asset-grid {
+  grid-template-columns: repeat(auto-fill, minmax(var(--asset-min, 150px), 1fr));
+  gap: 6px;
+  padding: 0;
+}
+
+.browse-panel .asset-card {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 4px;
+}
+
+.browse-panel .asset-card:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.browse-panel .asset-card.selected {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.browse-panel .card-thumb {
+  background: #000;
+  border-radius: 0;
+}
+
+.browse-panel .kind-badge {
+  display: none;
+}
+
+.browse-panel .card-body {
+  position: relative;
+  gap: 0;
+  padding: 6px 0 2px;
+}
+
+.browse-panel .card-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.browse-panel .card-kind-icon {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.browse-panel .card-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.browse-panel .fav-btn {
+  position: static;
+  flex-shrink: 0;
+  padding: 1px;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.browse-panel .fav-btn:hover {
+  color: var(--text-primary);
+}
+
+.browse-panel .fav-btn.is-fav {
+  color: var(--amber);
+}
+
+/* per-card actions stay available, but only on hover/selection, over the bottom of the thumbnail */
+.browse-panel .card-actions {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  bottom: calc(100% + 4px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 80ms ease;
+}
+
+.browse-panel .asset-card:hover .card-actions,
+.browse-panel .asset-card.selected .card-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.browse-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  background: var(--bg-panel);
+  border-top: 1px solid var(--bg-base);
+  flex-shrink: 0;
+}
+
+.browse-zoom {
+  width: 110px;
+  flex: 0 1 110px;
+}
+
+.browse-footer-insert {
+  height: 28px;
+  padding: 0 22px;
+  border: none;
+  border-radius: 4px;
+  background: #1473e6;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.browse-footer-insert:hover:not(:disabled) {
+  background: #2680eb;
+}
+
+.browse-footer-insert:disabled {
+  background: #3a3a3a;
+  color: #8a8a8a;
+  cursor: default;
+}
+
+/* Edit — Animation Composer's inspector look: "Clip:" bar, section bars, label | blue value | Reset rows */
+.pm-check {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  border: 1px solid #6a6a6a;
+  border-radius: 2px;
+  background: var(--bg-input);
+  cursor: pointer;
+  display: inline-grid;
+  place-content: center;
+}
+
+.pm-check:checked {
+  background: #d8d8d8;
+  border-color: #d8d8d8;
+}
+
+.pm-check:checked::after {
+  content: '';
+  width: 3px;
+  height: 7px;
+  margin-top: -1px;
+  border: solid #1d1d1d;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.pm-scrub {
+  display: inline-block;
+  min-width: 1.5ch;
+  color: #3d8bff;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: ew-resize;
+  user-select: none;
+  touch-action: none;
+}
+
+.pm-scrub:hover,
+.pm-scrub.is-scrubbing {
+  color: #6aa8ff;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+.pm-scrub:focus-visible {
+  outline: 1px solid #3d8bff;
+  outline-offset: 2px;
+}
+
+.pm-scrub-suffix {
+  color: var(--text-secondary);
+}
+
+.pm-scrub-input {
+  width: 7ch;
+  height: 20px;
+  padding: 0 4px;
+  border: 1px solid #3d8bff;
+  border-radius: 2px;
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  outline: none;
+}
+
+.edit-container .edit-clip-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: #121212;
+  flex-shrink: 0;
+}
+
+.edit-container .edit-clip-info {
+  min-width: 0;
+}
+
+.edit-container .edit-clip-name {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.edit-container .edit-clip-prefix {
+  color: var(--text-muted);
+}
+
+.edit-container .edit-clip-name strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: #fff;
+}
+
+.edit-container .edit-clip-warn {
+  margin-top: 2px;
+  font-size: 10px;
+  color: var(--amber);
+}
+
+.edit-container .edit-clip-actions {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.edit-container .pe-section-bar,
+.edit-container .pe-group-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.edit-container .pe-section-bar {
+  background: rgba(0, 0, 0, 0.3);
+  flex-shrink: 0;
+}
+
+.edit-container .pe-section-count {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.edit-container .pe-group.is-section > .pe-group-header {
+  background: rgba(0, 0, 0, 0.3);
+}
+
+.edit-container .pe-group.is-group > .pe-group-header {
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.edit-container .pe-group-header:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.edit-container .preset-strip {
+  padding: 6px 12px;
+  border-bottom: none;
+  background: var(--bg-base);
+}
+
+.edit-container .edit-scroll {
+  padding: 0 0 24px;
+  background: var(--bg-base);
+}
+
+.edit-container .pe-row {
+  display: grid;
+  grid-template-columns: minmax(84px, 1fr) minmax(0, 1.15fr) 62px;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 0 12px;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.35);
+}
+
+.edit-container .pe-block {
+  border-bottom: 1px solid rgba(0, 0, 0, 0.35);
+}
+
+.edit-container .pe-block > .pe-row {
+  border-bottom: none;
+}
+
+.edit-container .pe-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.edit-container .pe-row-title .pe-label {
+  font-weight: 600;
+}
+
+.edit-container .pe-value {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.edit-container .pe-value-select,
+.edit-container .pe-value-color {
+  justify-content: stretch;
+}
+
+.edit-container .pe-value-select > *,
+.edit-container .pe-value-color > * {
+  flex: 1;
+  min-width: 0;
+}
+
+.edit-container .pe-point-sep {
+  color: var(--text-secondary);
+}
+
+.edit-container .pe-note {
+  grid-column: 2;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.edit-container .pe-reset {
+  justify-self: end;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #3d8bff;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.edit-container .pe-reset:hover:not(:disabled) {
+  color: #6aa8ff;
+  text-decoration: underline;
+}
+
+.edit-container .pe-reset:disabled {
+  color: var(--text-muted);
+  opacity: 0.55;
+  cursor: default;
+}
+
+.edit-container .pe-twirl {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.edit-container .pe-twirl:hover {
+  color: var(--text-primary);
+}
+
+.edit-container .pe-slider-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px 8px;
+}
+
+.edit-container .pe-slider-line .pm-slider {
+  flex: 1;
+  min-width: 40px;
+}
+
+.edit-container .pe-range-end,
+.edit-container .pe-axis-tag {
+  min-width: 2ch;
+  font-size: 12px;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.edit-container .pe-textarea {
+  display: block;
+  width: calc(100% - 24px);
+  margin: 2px 12px 0;
+  padding: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 2px;
+  background: #121212;
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.4;
+  outline: none;
+  resize: vertical;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.edit-container .pe-textarea:focus {
+  border-color: #3d8bff;
+}
+
+.edit-container .pe-text-style {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 16px;
+  padding: 8px 12px 10px;
+}
+
+.edit-container .pe-font-select {
+  flex: 0 1 220px;
+  min-width: 120px;
+}
+
+.edit-container .pe-text-tools {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+
+.edit-container .pe-size {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 96px;
+  color: var(--text-primary);
+}
+
+.edit-container .pe-style-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.edit-container .pe-style-btn {
+  min-width: 26px;
+  height: 24px;
+  padding: 0 4px;
+  border: none;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.edit-container .pe-style-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.edit-container .pe-style-btn.active {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.edit-container .pe-smallcap {
+  font-size: 0.72em;
+}
+
+.edit-container .albert-color-field {
+  gap: 4px;
+}
+
+.edit-container .albert-color-bar {
+  height: 24px;
+}
+
+.edit-container .albert-color-note {
+  margin: 2px 0 0;
+  font-size: 10.5px;
+  color: var(--amber);
+}
+
+/* Curves — Smoothify's flat look: sentence-case pane titles, flat preset tiles, solid blue Apply */
+.curves-root .curves-header {
+  padding: 8px 12px;
+  border-bottom: none;
+  background: #121212;
+}
+
+.curves-root .curves-clip-title {
+  font-size: 12px;
+}
+
+.curves-root .curves-timecode {
+  font-size: 12px;
+  color: #3d8bff;
+}
+
+.curves-root .curves-pane-drag-handle {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text-primary);
+}
+
+.curves-root .curves-pane-grip-icon {
+  opacity: 0.45;
+}
+
+.curves-root .curves-pane-header {
+  min-height: 26px;
+  border-bottom-color: rgba(0, 0, 0, 0.35);
+}
+
+.curves-root .curves-preset-card {
+  min-height: 52px;
+  border: none;
+  border-radius: 6px;
+  background: #2a2a2a;
+  font-size: 11px;
+}
+
+.curves-root .curves-preset-card:hover {
+  background: #353535;
+  color: var(--text-primary);
+}
+
+.curves-root .curves-preset-card.active {
+  background: #474747;
+  color: #fff;
+}
+
+.curves-root .curves-preset-name {
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.curves-root .curves-apply-btn {
+  height: 30px;
+  border: none;
+  border-radius: 4px;
+  background: #1473e6;
+  font-size: 12px;
+}
+
+.curves-root .curves-apply-btn:hover:not(:disabled) {
+  background: #2680eb;
+}
+
+.curves-root .curves-preview-btn {
+  height: 30px;
+  border: none;
+  border-radius: 4px;
+  background: #2f2f2f;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.curves-root .curves-preview-btn:hover {
+  background: #3a3a3a;
+}
+
+.curves-root .curves-preview-btn.active {
+  background: #474747;
+  color: #fff;
+}
+
+/* Valet / Trays bar — flat Premiere buttons: underlined sub-tabs, grey tools, solid blue primary, neutral tiles */
+.valet-panel .valet-toolbar {
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--bg-base);
+}
+
+.valet-panel .valet-subview-tabs,
+.valet-panel .trays-scope-toggle {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  gap: 14px;
+}
+
+.valet-panel .valet-subtab,
+.valet-panel .trays-pill-btn {
+  height: 26px;
+  padding: 0 2px;
+  border-radius: 0;
+  border-bottom: 1px solid transparent;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.valet-panel .valet-subtab:hover,
+.valet-panel .trays-pill-btn:hover {
+  color: var(--text-primary);
+}
+
+.valet-panel .valet-subtab.active,
+.valet-panel .trays-pill-btn.active {
+  background: transparent;
+  border-bottom-color: #fff;
+  color: #fff;
+}
+
+.valet-panel .valet-select,
+.valet-panel .valet-input {
+  height: 26px;
+  border-color: #3d3d3d;
+  border-radius: 4px;
+  background: var(--bg-input);
+  font-size: 12px;
+}
+
+.valet-panel .valet-btn-primary,
+.valet-panel .valet-btn-secondary,
+.valet-panel .valet-btn-danger-sm {
+  height: 26px;
+  border: none;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.valet-panel .valet-btn-primary {
+  background: #1473e6;
+  color: #fff;
+}
+
+.valet-panel .valet-btn-primary:hover {
+  background: #2680eb;
+}
+
+.valet-panel .valet-btn-secondary {
+  background: #2f2f2f;
+}
+
+.valet-panel .valet-btn-secondary:hover {
+  background: #3a3a3a;
+}
+
+.valet-panel .valet-btn-tile {
+  border: none;
+  border-radius: 4px;
+  background: #2a2a2a;
+}
+
+.valet-panel .valet-btn-tile:hover {
+  background: #383838;
+}
+
+.valet-panel .valet-btn-icon-wrap {
+  color: var(--text-primary);
+}
+
+/* Shared buttons — Premiere sizing: 12px text, 4px radius, solid blue primary */
+.btn-primary {
+  background: #1473e6;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: #2680eb;
+}
+
+.btn-secondary {
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+/* Native-looking checkboxes everywhere (low specificity so any component-specific rule still wins) */
+:where(input[type='checkbox']) {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  border: 1px solid #6a6a6a;
+  border-radius: 2px;
+  background: var(--bg-input);
+  cursor: pointer;
+  display: inline-grid;
+  place-content: center;
+  flex-shrink: 0;
+}
+
+:where(input[type='checkbox']:checked) {
+  background: #d8d8d8;
+  border-color: #d8d8d8;
+}
+
+:where(input[type='checkbox']:checked)::after {
+  content: '';
+  width: 3px;
+  height: 7px;
+  margin-top: -1px;
+  border: solid #1d1d1d;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+:where(input[type='checkbox']:disabled) {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* Etiquette — sentence-case card titles, flat grey option buttons, Premiere slider */
+.etq-card {
+  border: none;
+  border-radius: 4px;
+}
+
+.etq-card-head {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.etq-seg-btn,
+.etq-preset-btn,
+.etq-mini-pill {
+  border: none;
+  background: #2f2f2f;
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.etq-seg-btn:hover,
+.etq-preset-btn:hover,
+.etq-mini-pill:hover {
+  background: #3a3a3a;
+}
+
+.etq-seg-btn.active,
+.etq-preset-btn.active,
+.etq-mini-pill.active {
+  background: #474747;
+  color: #fff;
+  font-weight: 400;
+}
+
+.etq-track-item {
+  border: none;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.etq-track-item.active {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.etq-slider-row input[type='range'] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 14px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.etq-slider-row input[type='range']::-webkit-slider-runnable-track {
+  height: 2px;
+  border-radius: 1px;
+  background: #5a5a5a;
+}
+
+.etq-slider-row input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -5px;
+  border-radius: 50%;
+  border: 2px solid #d0d0d0;
+  background: var(--bg-panel);
+}
+
+/* Neutral greys: no blue-tinted backgrounds anywhere; Curves' mini Effect Controls follows the Albert Effect Controls rows */
+.workspace-host {
+  background: #0e0e0e;
+}
+
+.valet-panel .pm-dropdown,
+.valet-panel .valet-select {
+  background: var(--bg-input);
+}
+
+.curves-root .curves-timeline-grid {
+  border: none;
+  border-radius: 0;
+  background: var(--bg-base);
+}
+
+.curves-root .curves-controls-col,
+.curves-root .curves-timeline-col {
+  border-radius: 0;
+}
+
+.curves-root .curves-timeline-col,
+.curves-root .curves-lanes-viewport {
+  background: var(--bg-base);
+}
+
+.curves-root .curves-controls-footer-spacer {
+  background: transparent;
+  border-radius: 0;
+}
+
+.curves-root .curves-panzoom-bar {
+  background: var(--bg-panel);
+  border-top-color: rgba(0, 0, 0, 0.35);
+}
+
+.curves-root .curves-canvas-card {
+  background: var(--bg-input);
+  border: none;
+  border-radius: 2px;
+}
+
+.curves-root .curves-control-row {
+  height: 28px;
+  border-bottom-color: rgba(0, 0, 0, 0.35);
+}
+
+.curves-root .curves-control-row:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.curves-root .curves-control-row.is-target {
+  box-shadow: inset 2px 0 0 #d8d8d8;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.curves-root .curves-control-row.active,
+.curves-root .curves-control-row.is-target.active {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.curves-root .curves-track-lane.active {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.curves-root .curves-control-label {
+  font-size: 12px;
+}
+
+.curves-root .curves-fx-selector-btn {
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.curves-root .curves-pane-target-badge {
+  background: rgba(255, 255, 255, 0.1);
+  border: none;
+  color: var(--text-primary);
+}
+
+.curves-root .chip-btn {
+  border: none;
+  border-radius: 4px;
+  background: #2f2f2f;
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.curves-root .chip-btn.active {
+  background: #474747;
+  color: #fff;
+}
+
+.curves-root .curves-preset-card.active {
+  background: #474747;
+}
+
+.effects-status-banner {
+  font-size: 12px;
+  background: rgba(255, 255, 255, 0.06);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.35);
+}
+
+/* Curves "Apply to" pills — grey like every other selected control, with a Premiere-style check */
+.curves-root .curves-target-pills-label {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+.curves-root .curves-target-pill {
+  height: 24px;
+  border: none;
+  border-radius: 4px;
+  background: #2f2f2f;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.curves-root .curves-target-pill:hover {
+  background: #3a3a3a;
+}
+
+.curves-root .curves-target-pill.active {
+  background: #474747;
+  color: #fff;
+  font-weight: 400;
+}
+
+.curves-root .curves-target-pill.active::before {
+  color: #1d1d1d;
+  background: #d8d8d8;
+  border-color: #d8d8d8;
 }

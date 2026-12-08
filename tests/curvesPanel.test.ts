@@ -477,7 +477,7 @@ describe('CurvesPanel renderToStaticMarkup states', () => {
 
     const wideBlock = css.slice(min640Idx, max560Idx);
     expect(wideBlock).toContain('.curves-root:not(.curves-stacked):not(.curves-narrow) .curves-scroll-body');
-    expect(wideBlock).toContain('grid-template-columns: minmax(294px, var(--curves-col-a, 0.54fr)) 6px minmax(210px, var(--curves-col-b, 0.46fr))');
+    expect(wideBlock).toContain('grid-template-columns: minmax(360px, var(--curves-col-a, 0.64fr)) 6px minmax(250px, var(--curves-col-b, 0.36fr))');
     expect(wideBlock).toContain('.curves-pane-motion');
     expect(wideBlock).toContain('.curves-pane-divider');
     expect(wideBlock).toContain('display: flex');
@@ -637,7 +637,9 @@ describe('CurvesPanel renderToStaticMarkup states', () => {
       });
 
       const denseSingleHtml = renderToStaticMarkup(React.createElement(CurvesPanel));
-      expect(denseSingleHtml).not.toContain('class="curves-target-pills"');
+      // a single animated property still shows its "Apply to" pill, but not the redundant "All" pill
+      expect(denseSingleHtml).toContain('class="curves-target-pills"');
+      expect(denseSingleHtml).not.toContain('>Todas</button>');
       expect(denseSingleHtml).toContain('curves-erase-btn');
       expect(denseSingleHtml).not.toMatch(/class="icon-btn curves-seg-icon-btn curves-erase-btn"[^>]*disabled=""/);
 

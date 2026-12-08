@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { ChevronDown, ChevronRight, RotateCcw } from 'lucide-react';
+import React from 'react';
+import { ChevronDown, ChevronRight, Type } from 'lucide-react';
 import {
   MogrtControlType,
   type EnrichedPropertyNode,
@@ -7,8 +7,11 @@ import {
   type TextPropertyValue,
 } from '../../shared/types';
 import { useAlbertStore } from '../state/useAlbertStore';
+import { usePanelState } from '../state/usePanelState';
 import { useI18n } from '../useI18n';
+import { ColorPickerField } from './ColorPickerField';
 import { PmSelect } from './PremiereMenu';
+import { ScrubNumber } from './ScrubNumber';
 
 function rgb01ToHex(rgb: RgbaColor01): string {
   const hex = (n: number) => Math.max(0, Math.min(255, Math.round(n * 255))).toString(16).padStart(2, '0');
@@ -25,24 +28,48 @@ function hexToRgb01(hex: string): RgbaColor01 {
   ];
 }
 
+function sliderStep(min: number, max: number): number {
+  return max - min <= 5 ? 0.05 : max - min <= 50 ? 0.5 : 1;
+}
+
+/** Identity of the clips being edited; a screen pick is dropped if this changes while the picker is open. */
+function selectedClipsSignature(): string {
+  return (useAlbertStore.getState().selectionRaw?.editableClips ?? []).map((c) => c.clipNodeId).join('|');
+}
+
 export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ node }) => {
   const { tx } = useI18n();
-  const [expanded, setExpanded] = useState(true);
+  const [collapsed, setCollapsed] = usePanelState<Record<string, boolean>>('edit.collapsed', {});
+  const [openSliders, setOpenSliders] = usePanelState<Record<string, boolean>>('edit.openSliders', {});
   const updatePropertyValue = useAlbertStore((s) => s.updatePropertyValue);
   const resetPropertyValue = useAlbertStore((s) => s.resetPropertyValue);
+  const captureSequenceFrameDataUrl = useAlbertStore((s) => s.captureSequenceFrameDataUrl);
   const fonts = useAlbertStore((s) => s.fonts);
   const selectionRaw = useAlbertStore((s) => s.selectionRaw);
 
   if (node.kind === 'section' || node.kind === 'group') {
     if (node.children.length === 0) return null;
+    const expanded = !collapsed[node.id];
     return (
-      <div className="prop-group">
-        <div className="prop-group-header" onClick={() => setExpanded(!expanded)}>
+      <div className={`pe-group ${node.kind === 'section' ? 'is-section' : 'is-group'}`}>
+        <div
+          className="pe-group-header"
+          role="button"
+          tabIndex={0}
+          aria-expanded={expanded}
+          onClick={() => setCollapsed((prev) => ({ ...prev, [node.id]: expanded }))}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setCollapsed((prev) => ({ ...prev, [node.id]: expanded }));
+            }
+          }}
+        >
           {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
           <span>{node.name}</span>
         </div>
         {expanded && (
-          <div className="prop-group-body">
+          <div className="pe-group-body">
             {node.children.map((ch) => (
               <PropertyRenderer key={ch.id} node={ch} />
             ))}
@@ -52,30 +79,50 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
     );
   }
 
+  const atDefault =
+    node.defaultValue === undefined || JSON.stringify(node.value) === JSON.stringify(node.defaultValue);
   const resetBtn =
     node.defaultValue !== undefined ? (
       <button
         type="button"
-        className="icon-btn"
-        style={{ height: 20, padding: '0 5px' }}
+        className="pe-reset"
+        disabled={atDefault}
         title={tx('Reset to default', 'Resetar para padrão')}
         aria-label={tx(`Reset ${node.name} to default`, `Resetar ${node.name} para padrão`)}
-        onClick={() => resetPropertyValue(node)}
+        onClick={() => void resetPropertyValue(node)}
       >
-        <RotateCcw size={10} />
+        {tx('Reset', 'Redefinir')}
       </button>
-    ) : null;
+    ) : (
+      <span className="pe-reset-spacer" />
+    );
+
+  const sliderOpen = Boolean(openSliders[node.id]);
+  const sliderToggle = (
+    <button
+      type="button"
+      className="pe-twirl"
+      aria-expanded={sliderOpen}
+      aria-label={tx(`Show slider for ${node.name}`, `Mostrar slider de ${node.name}`)}
+      onClick={() => setOpenSliders((prev) => ({ ...prev, [node.id]: !sliderOpen }))}
+    >
+      {sliderOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+    </button>
+  );
 
   if (node.controlType === MogrtControlType.Text && node.value && typeof node.value === 'object') {
     const tv = node.value as TextPropertyValue;
+    const toggleVariant = (variant: TextPropertyValue['variant']) =>
+      updatePropertyValue(node, 'text', { variant: tv.variant === variant ? 'normal' : variant });
     return (
-      <div className="prop-row">
-        <div className="prop-row-head">
-          <span className="prop-label">{node.name}</span>
+      <div className="pe-block">
+        <div className="pe-row pe-row-title">
+          <span className="pe-label">{node.name}</span>
+          <span />
           {resetBtn}
         </div>
         <textarea
-          className="prop-textarea"
+          className="pe-textarea"
           rows={2}
           defaultValue={tv.text}
           key={`${node.id}-${tv.text}`}
@@ -85,11 +132,10 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
             }
           }}
         />
-        <div className="text-style-bar">
+        <div className="pe-text-style">
           {tv.canEditFont && (
             <PmSelect
-              className="prop-select"
-              style={{ flex: 2 }}
+              className="pe-font-select"
               value={tv.fontFamily}
               onChange={(e) => updatePropertyValue(node, 'text', { fontFamily: e.target.value })}
             >
@@ -103,51 +149,62 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
               ))}
             </PmSelect>
           )}
-          {tv.canEditSize && (
-            <input
-              type="number"
-              className="prop-input num-box"
-              value={Math.round(tv.fontSize)}
-              min={4}
-              max={1000}
-              onChange={(e) => {
-                const n = parseFloat(e.target.value);
-                if (Number.isFinite(n)) updatePropertyValue(node, 'text', { fontSize: n });
-              }}
-            />
-          )}
-          {tv.canEditStyle && (
-            <>
-              <button
-                type="button"
-                className={`icon-btn ${tv.bold ? 'active' : ''}`}
-                onClick={() => updatePropertyValue(node, 'text', { bold: !tv.bold })}
-              >
-                <b>B</b>
-              </button>
-              <button
-                type="button"
-                className={`icon-btn ${tv.italic ? 'active' : ''}`}
-                onClick={() => updatePropertyValue(node, 'text', { italic: !tv.italic })}
-              >
-                <i>I</i>
-              </button>
-              <PmSelect
-                className="prop-select"
-                style={{ width: 92 }}
-                value={tv.variant}
-                onChange={(e) =>
-                  updatePropertyValue(node, 'text', {
-                    variant: e.target.value as TextPropertyValue['variant'],
-                  })
-                }
-              >
-                <option value="normal">Normal</option>
-                <option value="all_caps">AA</option>
-                <option value="small_caps">Aa</option>
-              </PmSelect>
-            </>
-          )}
+          <div className="pe-text-tools">
+            {tv.canEditSize && (
+              <span className="pe-size">
+                <Type size={15} aria-hidden="true" />
+                <ScrubNumber
+                  value={Math.round(tv.fontSize)}
+                  min={4}
+                  max={1000}
+                  step={1}
+                  suffix="px"
+                  ariaLabel={tx(`${node.name} font size`, `Tamanho da fonte de ${node.name}`)}
+                  onCommit={(n) => updatePropertyValue(node, 'text', { fontSize: n })}
+                />
+              </span>
+            )}
+            {tv.canEditStyle && (
+              <span className="pe-style-btns">
+                <button
+                  type="button"
+                  className={`pe-style-btn ${tv.bold ? 'active' : ''}`}
+                  aria-pressed={tv.bold}
+                  title={tx('Bold', 'Negrito')}
+                  onClick={() => updatePropertyValue(node, 'text', { bold: !tv.bold })}
+                >
+                  <b>T</b>
+                </button>
+                <button
+                  type="button"
+                  className={`pe-style-btn ${tv.italic ? 'active' : ''}`}
+                  aria-pressed={tv.italic}
+                  title={tx('Italic', 'Itálico')}
+                  onClick={() => updatePropertyValue(node, 'text', { italic: !tv.italic })}
+                >
+                  <i>T</i>
+                </button>
+                <button
+                  type="button"
+                  className={`pe-style-btn ${tv.variant === 'all_caps' ? 'active' : ''}`}
+                  aria-pressed={tv.variant === 'all_caps'}
+                  title={tx('All caps', 'Tudo em maiúsculas')}
+                  onClick={() => toggleVariant('all_caps')}
+                >
+                  TT
+                </button>
+                <button
+                  type="button"
+                  className={`pe-style-btn ${tv.variant === 'small_caps' ? 'active' : ''}`}
+                  aria-pressed={tv.variant === 'small_caps'}
+                  title={tx('Small caps', 'Versalete')}
+                  onClick={() => toggleVariant('small_caps')}
+                >
+                  T<span className="pe-smallcap">T</span>
+                </button>
+              </span>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -155,40 +212,41 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
 
   if (node.controlType === MogrtControlType.Color) {
     const rgb = Array.isArray(node.value) ? (node.value as RgbaColor01) : ([1, 1, 1] as RgbaColor01);
-    const hex = rgb01ToHex(rgb);
     return (
-      <div className="prop-row">
-        <div className="prop-row-head">
-          <span className="prop-label">{node.name}</span>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <input
-              type="color"
-              value={hex}
-              onChange={(e) => updatePropertyValue(node, 'color', hexToRgb01(e.target.value))}
-              style={{ width: 30, height: 22, padding: 0, border: 'none', background: 'none' }}
-            />
-            <span style={{ fontSize: 10, color: '#9b9ba5', fontFamily: 'monospace' }}>{hex}</span>
-            {resetBtn}
-          </div>
+      <div className="pe-row">
+        <span className="pe-label">{node.name}</span>
+        <div className="pe-value pe-value-color">
+          <ColorPickerField
+            value={rgb01ToHex(rgb)}
+            ariaLabel={node.name}
+            onChange={(hex) => void updatePropertyValue(node, 'color', hexToRgb01(hex))}
+            onCaptureFrame={captureSequenceFrameDataUrl}
+            screenPick
+            captureGuard={() => {
+              const signature = selectedClipsSignature();
+              return () => selectedClipsSignature() === signature;
+            }}
+          />
         </div>
+        {resetBtn}
       </div>
     );
   }
 
   if (node.controlType === MogrtControlType.Checkbox) {
     return (
-      <div className="prop-row">
-        <div className="prop-row-head">
-          <label className="toggle-label">
-            <input
-              type="checkbox"
-              checked={Boolean(node.value)}
-              onChange={(e) => updatePropertyValue(node, 'plain', e.target.checked)}
-            />
-            <span>{node.name}</span>
-          </label>
-          {resetBtn}
+      <div className="pe-row">
+        <span className="pe-label">{node.name}</span>
+        <div className="pe-value">
+          <input
+            type="checkbox"
+            className="pm-check"
+            checked={Boolean(node.value)}
+            aria-label={node.name}
+            onChange={(e) => updatePropertyValue(node, 'plain', e.target.checked)}
+          />
         </div>
+        {resetBtn}
       </div>
     );
   }
@@ -199,47 +257,43 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
     if (opts.length > 0) {
       const hasCurrent = currentVal >= 1 && currentVal <= opts.length;
       return (
-        <div className="prop-row">
-          <div className="prop-row-head">
-            <span className="prop-label">{node.name}</span>
-            {resetBtn}
+        <div className="pe-row">
+          <span className="pe-label">{node.name}</span>
+          <div className="pe-value pe-value-select">
+            <PmSelect
+              className="pe-select"
+              value={currentVal}
+              onChange={(e) => updatePropertyValue(node, 'dropdown', Number(e.target.value))}
+            >
+              {!hasCurrent && (
+                <option value={currentVal}>{tx(`Option ${currentVal}`, `Opção ${currentVal}`)}</option>
+              )}
+              {opts.map((opt, idx) => (
+                <option key={idx} value={idx + 1}>
+                  {opt}
+                </option>
+              ))}
+            </PmSelect>
           </div>
-          <PmSelect
-            className="prop-select"
-            value={currentVal}
-            onChange={(e) => updatePropertyValue(node, 'dropdown', Number(e.target.value))}
-          >
-            {!hasCurrent && (
-              <option value={currentVal}>{tx(`Option ${currentVal}`, `Opção ${currentVal}`)}</option>
-            )}
-            {opts.map((opt, idx) => (
-              <option key={idx} value={idx + 1}>
-                {opt}
-              </option>
-            ))}
-          </PmSelect>
+          {resetBtn}
         </div>
       );
     }
     return (
-      <div className="prop-row">
-        <div className="prop-row-head">
-          <span className="prop-label">{node.name} ({tx('option', 'opção')})</span>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <input
-              type="number"
-              className="prop-input num-box"
-              min={1}
-              step={1}
-              value={currentVal}
-              onChange={(e) => {
-                const n = parseInt(e.target.value, 10);
-                if (Number.isFinite(n) && n >= 1) updatePropertyValue(node, 'dropdown', n);
-              }}
-            />
-            {resetBtn}
-          </div>
+      <div className="pe-row">
+        <span className="pe-label">
+          {node.name} ({tx('option', 'opção')})
+        </span>
+        <div className="pe-value">
+          <ScrubNumber
+            value={currentVal}
+            min={1}
+            step={1}
+            ariaLabel={node.name}
+            onCommit={(n) => updatePropertyValue(node, 'dropdown', Math.max(1, Math.round(n)))}
+          />
         </div>
+        {resetBtn}
       </div>
     );
   }
@@ -256,86 +310,98 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
     const yMax = py > refH * 1.5 ? Math.ceil(py + 200) : Math.round(refH * 1.5);
 
     return (
-      <div className="prop-row">
-        <div className="prop-row-head">
-          <span className="prop-label">{node.name} (px)</span>
+      <div className="pe-block">
+        <div className="pe-row">
+          <span className="pe-label">
+            {sliderToggle}
+            {node.name} (px)
+          </span>
+          <div className="pe-value pe-value-point">
+            <ScrubNumber
+              value={px}
+              step={1}
+              ariaLabel={`${node.name} X`}
+              onCommit={(x) => updatePropertyValue(node, 'point2d', [x, py])}
+            />
+            <span className="pe-point-sep">,</span>
+            <ScrubNumber
+              value={py}
+              step={1}
+              ariaLabel={`${node.name} Y`}
+              onCommit={(y) => updatePropertyValue(node, 'point2d', [px, y])}
+            />
+          </div>
           {resetBtn}
         </div>
-        <div className="ec-point-wrap" style={{ paddingLeft: 0 }}>
-          <div className="ec-point-axis-row">
-            <span className="ec-axis-tag">X</span>
-            <input
-              type="range"
-              min={xMin}
-              max={xMax}
-              step={1}
-              value={px}
-              onChange={(e) => updatePropertyValue(node, 'point2d', [Number(e.target.value), py])}
-            />
-            <input
-              type="number"
-              className="prop-input ec-num-input"
-              value={Math.round(px)}
-              onChange={(e) => {
-                const x = parseFloat(e.target.value);
-                if (Number.isFinite(x)) updatePropertyValue(node, 'point2d', [x, py]);
-              }}
-            />
-          </div>
-          <div className="ec-point-axis-row">
-            <span className="ec-axis-tag">Y</span>
-            <input
-              type="range"
-              min={yMin}
-              max={yMax}
-              step={1}
-              value={py}
-              onChange={(e) => updatePropertyValue(node, 'point2d', [px, Number(e.target.value)])}
-            />
-            <input
-              type="number"
-              className="prop-input ec-num-input"
-              value={Math.round(py)}
-              onChange={(e) => {
-                const y = parseFloat(e.target.value);
-                if (Number.isFinite(y)) updatePropertyValue(node, 'point2d', [px, y]);
-              }}
-            />
-          </div>
-        </div>
+        {sliderOpen && (
+          <>
+            <div className="pe-slider-line">
+              <span className="pe-axis-tag">X</span>
+              <input
+                type="range"
+                className="pm-slider"
+                min={xMin}
+                max={xMax}
+                step={1}
+                value={px}
+                onChange={(e) => updatePropertyValue(node, 'point2d', [Number(e.target.value), py])}
+              />
+            </div>
+            <div className="pe-slider-line">
+              <span className="pe-axis-tag">Y</span>
+              <input
+                type="range"
+                className="pm-slider"
+                min={yMin}
+                max={yMax}
+                step={1}
+                value={py}
+                onChange={(e) => updatePropertyValue(node, 'point2d', [px, Number(e.target.value)])}
+              />
+            </div>
+          </>
+        )}
       </div>
     );
   }
 
   if (node.isDuration) {
     const dur = Number(node.value ?? 3);
+    const min = node.sliderMin ?? 0.2;
+    const max = node.sliderMax ?? 30;
     return (
-      <div className="prop-row">
-        <div className="prop-row-head">
-          <span className="prop-label">{node.name} ({tx('sec', 'seg')})</span>
+      <div className="pe-block">
+        <div className="pe-row">
+          <span className="pe-label">
+            {sliderToggle}
+            {node.name} ({tx('sec', 'seg')})
+          </span>
+          <div className="pe-value">
+            <ScrubNumber
+              value={dur}
+              min={0.1}
+              step={0.1}
+              ariaLabel={node.name}
+              onCommit={(d) => updatePropertyValue(node, 'duration', d)}
+            />
+          </div>
           {resetBtn}
         </div>
-        <div className="slider-line">
-          <input
-            type="range"
-            min={node.sliderMin ?? 0.2}
-            max={node.sliderMax ?? 30}
-            step={0.1}
-            value={dur}
-            onChange={(e) => updatePropertyValue(node, 'duration', Number(e.target.value))}
-          />
-          <input
-            type="number"
-            className="prop-input num-box"
-            step={0.1}
-            min={0.1}
-            value={Number(dur.toFixed(2))}
-            onChange={(e) => {
-              const d = parseFloat(e.target.value);
-              if (Number.isFinite(d) && d > 0) updatePropertyValue(node, 'duration', d);
-            }}
-          />
-        </div>
+        {sliderOpen && (
+          <div className="pe-slider-line">
+            <span className="pe-range-end">{min}</span>
+            <input
+              type="range"
+              className="pm-slider"
+              min={min}
+              max={max}
+              step={0.1}
+              value={dur}
+              onChange={(e) => updatePropertyValue(node, 'duration', Number(e.target.value))}
+            />
+            <span className="pe-range-end">{max}</span>
+          </div>
+        )}
       </div>
     );
   }
@@ -345,56 +411,62 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
     const min = node.sliderMin ?? (node.controlType === MogrtControlType.Angle ? -360 : 0);
     const max = node.sliderMax ?? (node.controlType === MogrtControlType.Angle ? 360 : 100);
     return (
-      <div className="prop-row">
-        <div className="prop-row-head">
-          <span className="prop-label">
+      <div className="pe-block">
+        <div className="pe-row">
+          <span className="pe-label">
+            {sliderToggle}
             {node.name}
             {node.controlType === MogrtControlType.Angle ? ' (°)' : ''}
           </span>
+          <div className="pe-value">
+            <ScrubNumber
+              value={val}
+              step={sliderStep(min, max)}
+              ariaLabel={node.name}
+              onCommit={(v) => updatePropertyValue(node, 'plain', v)}
+            />
+          </div>
           {resetBtn}
         </div>
-        <div className="slider-line">
-          <input
-            type="range"
-            min={min}
-            max={max}
-            step={max - min <= 5 ? 0.05 : max - min <= 50 ? 0.5 : 1}
-            value={val}
-            onChange={(e) => updatePropertyValue(node, 'plain', Number(e.target.value))}
-          />
-          <input
-            type="number"
-            className="prop-input num-box"
-            step={0.1}
-            value={Number(val.toFixed(2))}
-            onChange={(e) => {
-              const v = parseFloat(e.target.value);
-              if (Number.isFinite(v)) updatePropertyValue(node, 'plain', v);
-            }}
-          />
-        </div>
+        {sliderOpen && (
+          <div className="pe-slider-line">
+            <span className="pe-range-end">{min}</span>
+            <input
+              type="range"
+              className="pm-slider"
+              min={min}
+              max={max}
+              step={sliderStep(min, max)}
+              value={val}
+              onChange={(e) => updatePropertyValue(node, 'plain', Number(e.target.value))}
+            />
+            <span className="pe-range-end">{max}</span>
+          </div>
+        )}
       </div>
     );
   }
 
   if (node.controlType === MogrtControlType.Media) {
     return (
-      <div className="prop-row">
-        <span className="prop-label">{node.name}</span>
-        <span style={{ fontSize: 10, color: '#9b9ba5' }}>
+      <div className="pe-row">
+        <span className="pe-label">{node.name}</span>
+        <span className="pe-note">
           {tx(
             'Replace media by dragging into Premiere’s Window / Properties panel.',
             'Substitua a mídia arrastando para o painel Window / Properties do Premiere.',
           )}
         </span>
+        <span />
       </div>
     );
   }
 
   return (
-    <div className="prop-row">
-      <span className="prop-label">{node.name}</span>
-      <span style={{ fontSize: 10, color: '#9b9ba5' }}>{node.comment ?? String(node.value ?? '')}</span>
+    <div className="pe-row">
+      <span className="pe-label">{node.name}</span>
+      <span className="pe-note">{node.comment ?? String(node.value ?? '')}</span>
+      <span />
     </div>
   );
 };

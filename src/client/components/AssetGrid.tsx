@@ -1,11 +1,24 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Camera, Film, Image as ImageIcon, Layers, Music, Pin, Plus, Replace, Search, Star, X } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import type { AssetItem, MediaKind } from '../../shared/types';
 import { filePathToUrl } from '../cepBridge';
 import { useAlbertStore } from '../state/useAlbertStore';
+import { usePanelState } from '../state/usePanelState';
 import { useI18n } from '../useI18n';
 
 const PAGE_SIZE = 80;
+/** Thumbnail size range (px, minimum column width) controlled by the footer zoom slider. */
+const ZOOM_MIN = 96;
+const ZOOM_MAX = 280;
+const ZOOM_DEFAULT = 150;
+
+const KIND_ICON: Record<MediaKind, LucideIcon> = {
+  mogrt: Layers,
+  video: Film,
+  audio: Music,
+  image: ImageIcon,
+};
 
 const KIND_FILTERS: Array<{ id: MediaKind | 'all'; labelEn: string; labelPt: string }> = [
   { id: 'all', labelEn: 'All', labelPt: 'Todos' },
@@ -15,8 +28,10 @@ const KIND_FILTERS: Array<{ id: MediaKind | 'all'; labelEn: string; labelPt: str
   { id: 'image', labelEn: 'Images', labelPt: 'Imagens' },
 ];
 
-const AssetCard: React.FC<{ item: AssetItem }> = React.memo(({ item }) => {
+const AssetCard: React.FC<{ item: AssetItem; selected: boolean; onSelect: (id: string) => void }> = React.memo(
+  ({ item, selected, onSelect }) => {
   const { tx } = useI18n();
+  const KindIcon = KIND_ICON[item.kind] ?? Layers;
   const preview = useAlbertStore((s) => s.previews[item.id]);
   const isFav = useAlbertStore((s) => s.favorites.has(item.id));
   const toggleFavorite = useAlbertStore((s) => s.toggleFavorite);
@@ -97,8 +112,9 @@ const AssetCard: React.FC<{ item: AssetItem }> = React.memo(({ item }) => {
   return (
     <div
       ref={cardRef}
-      className="asset-card"
+      className={`asset-card${selected ? ' selected' : ''}`}
       draggable={canDrag}
+      onClick={() => onSelect(item.id)}
       onDragStart={handleDragStart}
       onDragEnd={handleDragEnd}
       onMouseEnter={handleMouseEnter}
@@ -107,18 +123,6 @@ const AssetCard: React.FC<{ item: AssetItem }> = React.memo(({ item }) => {
     >
       <div className="card-thumb">
         <span className="kind-badge">{item.kind}</span>
-        <button
-          type="button"
-          className={`fav-btn ${isFav ? 'is-fav' : ''}`}
-          title={tx('Favorite', 'Favoritar')}
-          aria-label={tx('Favorite', 'Favoritar')}
-          onClick={(e) => {
-            e.stopPropagation();
-            toggleFavorite(item.id);
-          }}
-        >
-          <Star size={12} fill={isFav ? 'currentColor' : 'none'} />
-        </button>
 
         {item.kind === 'audio' ? (
           <>
@@ -173,8 +177,23 @@ const AssetCard: React.FC<{ item: AssetItem }> = React.memo(({ item }) => {
       </div>
 
       <div className="card-body">
-        <div className="card-title" title={item.name}>
-          {item.capsuleName || item.name}
+        <div className="card-title-row">
+          <KindIcon size={13} className="card-kind-icon" aria-label={item.kind} />
+          <div className="card-title" title={item.name}>
+            {item.capsuleName || item.name}
+          </div>
+          <button
+            type="button"
+            className={`fav-btn ${isFav ? 'is-fav' : ''}`}
+            title={tx('Favorite', 'Favoritar')}
+            aria-label={tx('Favorite', 'Favoritar')}
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleFavorite(item.id);
+            }}
+          >
+            <Star size={13} fill={isFav ? 'currentColor' : 'none'} />
+          </button>
         </div>
         <div className="card-actions">
           <button
@@ -237,7 +256,8 @@ const AssetCard: React.FC<{ item: AssetItem }> = React.memo(({ item }) => {
       </div>
     </div>
   );
-});
+  },
+);
 
 export interface AssetGridProps {
   filteredItemsOverride?: AssetItem[];
@@ -285,9 +305,32 @@ export const AssetGrid: React.FC<AssetGridProps> = ({
 
   const visible = filteredItems.slice(0, limit);
 
+  const insertAsset = useAlbertStore((s) => s.insertAsset);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [zoom, setZoom] = usePanelState<number>('browse.zoom', ZOOM_DEFAULT);
+  const zoomPx = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Number.isFinite(zoom) ? zoom : ZOOM_DEFAULT));
+  const selectedItem = selectedId ? (filteredItems.find((i) => i.id === selectedId) ?? null) : null;
+
   return (
     <div className="content-pane">
       <div className="filter-bar">
+        <button
+          type="button"
+          className={`icon-btn browse-inline-fav ${activeFavOnly ? 'active' : ''}`}
+          title={
+            onToggleInlineFavorites
+              ? tx('Favorites in this pane', 'Favoritos neste painel')
+              : tx('Show favorites only', 'Mostrar apenas favoritos')
+          }
+          aria-label={
+            onToggleInlineFavorites
+              ? tx('Favorites in this pane', 'Favoritos neste painel')
+              : tx('Show favorites only', 'Mostrar apenas favoritos')
+          }
+          onClick={handleToggleFavs}
+        >
+          <Star size={15} fill={activeFavOnly ? 'currentColor' : 'none'} />
+        </button>
         <div className="browse-inline-search">
           <Search size={12} color="#9b9ba5" />
           <input
@@ -314,23 +357,6 @@ export const AssetGrid: React.FC<AssetGridProps> = ({
               <X size={11} />
             </button>
           )}
-          <button
-            type="button"
-            className={`icon-btn browse-inline-fav ${activeFavOnly ? 'active' : ''}`}
-            title={
-              onToggleInlineFavorites
-                ? tx('Favorites in this pane', 'Favoritos neste painel')
-                : tx('Show favorites only', 'Mostrar apenas favoritos')
-            }
-            aria-label={
-              onToggleInlineFavorites
-                ? tx('Favorites in this pane', 'Favoritos neste painel')
-                : tx('Show favorites only', 'Mostrar apenas favoritos')
-            }
-            onClick={handleToggleFavs}
-          >
-            <Star size={11} fill={activeFavOnly ? 'currentColor' : 'none'} />
-          </button>
         </div>
         <div className="chip-group">
           {KIND_FILTERS.map((f) => (
@@ -384,9 +410,15 @@ export const AssetGrid: React.FC<AssetGridProps> = ({
           </div>
         ) : (
           <>
-            <div className="asset-grid">
+            <div
+              className="asset-grid"
+              style={{ '--asset-min': `${zoomPx}px` } as React.CSSProperties}
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setSelectedId(null);
+              }}
+            >
               {visible.map((item) => (
-                <AssetCard key={item.id} item={item} />
+                <AssetCard key={item.id} item={item} selected={item.id === selectedId} onSelect={setSelectedId} />
               ))}
             </div>
             {filteredItems.length > limit && (
@@ -405,6 +437,35 @@ export const AssetGrid: React.FC<AssetGridProps> = ({
             )}
           </>
         )}
+      </div>
+
+      <div className="browse-footer">
+        <input
+          type="range"
+          className="pm-slider browse-zoom"
+          min={ZOOM_MIN}
+          max={ZOOM_MAX}
+          step={2}
+          value={zoomPx}
+          title={tx('Thumbnail size', 'Tamanho das miniaturas')}
+          aria-label={tx('Thumbnail size', 'Tamanho das miniaturas')}
+          onChange={(e) => setZoom(Number(e.target.value))}
+        />
+        <button
+          type="button"
+          className="browse-footer-insert"
+          disabled={!selectedItem}
+          title={
+            selectedItem
+              ? tx(`Insert "${selectedItem.capsuleName || selectedItem.name}"`, `Inserir "${selectedItem.capsuleName || selectedItem.name}"`)
+              : tx('Select an item to insert', 'Selecione um item para inserir')
+          }
+          onClick={() => {
+            if (selectedItem) insertAsset(selectedItem, false);
+          }}
+        >
+          {tx('Insert', 'Inserir')}
+        </button>
       </div>
     </div>
   );
