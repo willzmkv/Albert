@@ -15,6 +15,7 @@ import {
 } from '../../shared/shortcuts';
 import { useAlbertStore } from '../state/useAlbertStore';
 import { useI18n } from '../useI18n';
+import { PmSelect } from './PremiereMenu';
 
 export const SettingsModal: React.FC = () => {
   const { lang, tx } = useI18n();
@@ -158,7 +159,7 @@ export const SettingsModal: React.FC = () => {
                 <Globe size={12} />
                 <span>{tx('Language / Idioma', 'Idioma / Language')}</span>
               </span>
-              <select
+              <PmSelect
                 className="valet-select"
                 aria-label={tx('Language / Idioma', 'Idioma / Language')}
                 value={lang}
@@ -168,7 +169,7 @@ export const SettingsModal: React.FC = () => {
               >
                 <option value="en">English (US)</option>
                 <option value="pt-BR">Português (Brasil)</option>
-              </select>
+              </PmSelect>
             </label>
           </div>
 
@@ -471,7 +472,7 @@ export const SettingsModal: React.FC = () => {
                     'Posicionamento padrão de inserção na trilha',
                   )}
                 </span>
-                <select
+                <PmSelect
                   className="valet-select"
                   value={config.valetInsertPlacement ?? 'above-selection'}
                   onChange={(e) =>
@@ -485,7 +486,7 @@ export const SettingsModal: React.FC = () => {
                   <option value="first-free">
                     {tx('First free space (from V1)', 'Primeiro espaço livre (desde V1)')}
                   </option>
-                </select>
+                </PmSelect>
               </label>
 
               <label className="tray-opt-field">

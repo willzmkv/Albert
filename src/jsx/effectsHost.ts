@@ -2704,7 +2704,7 @@ export function applyMultipleInstalledEffectsAction(opts: {
   return res;
 }
 
-function findExistingKeyNearTicks(
+export function findExistingKeyNearTicks(
   prop: any,
   targetTicks: number,
   toleranceTicks: number,
@@ -2732,7 +2732,7 @@ function findExistingKeyNearTicks(
   return null;
 }
 
-function writePropKeyValueSafe(
+export function writePropKeyValueSafe(
   prop: any,
   keyTime: any,
   kind: string,
@@ -3953,7 +3953,7 @@ function clampColorChannel(val: number): number {
   return r;
 }
 
-function clearPropKeysSafe(prop: any): void {
+export function clearPropKeysSafe(prop: any): void {
   if (!prop || !prop.getKeys || !prop.removeKey) return;
   try {
     var existingKeys = prop.getKeys() || [];

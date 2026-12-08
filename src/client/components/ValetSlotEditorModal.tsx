@@ -17,6 +17,7 @@ import {
   renderValetSlotVisual,
 } from './valetIcons';
 import { pickLocale, useI18n } from '../useI18n';
+import { PmSelect } from './PremiereMenu';
 import {
   ColorPickerBar,
   ColorPickerPanel,
@@ -484,7 +485,7 @@ export const ValetSlotEditorModal: React.FC = () => {
                     <div className="valet-row-2">
                       <label className="valet-field">
                         <span>{tx('Visual', 'Visual')}</span>
-                        <select
+                        <PmSelect
                           className="valet-select"
                           value={activeSlot.iconType}
                           onChange={(e) =>
@@ -502,7 +503,7 @@ export const ValetSlotEditorModal: React.FC = () => {
                           <option value="badge">
                             {tx('Badge (up to 5 chars)', 'Sigla (até 5 caracteres)')}
                           </option>
-                        </select>
+                        </PmSelect>
                       </label>
 
                       {activeSlot.iconType === 'badge' && (
@@ -571,7 +572,7 @@ export const ValetSlotEditorModal: React.FC = () => {
 
                 <label className="valet-field">
                   <span>{tx('Action Type', 'Tipo de Ação')}</span>
-                  <select
+                  <PmSelect
                     className="valet-select"
                     value={activeSlot.action.kind}
                     onChange={(e) =>
@@ -586,14 +587,14 @@ export const ValetSlotEditorModal: React.FC = () => {
                     <option value="plate">{tx('Saved Albert Plate', 'Plate salvo no Albert')}</option>
                     <option value="mogrt">{tx('Library MOGRT', 'MOGRT da biblioteca')}</option>
                     <option value="tray">{tx('Saved Tray', 'Tray salvo')}</option>
-                  </select>
+                  </PmSelect>
                 </label>
 
                 {activeSlot.action.kind === 'tool' && (
                   <div className="valet-action-config">
                     <label className="valet-field">
                       <span>{tx('Tool', 'Ferramenta')}</span>
-                      <select
+                      <PmSelect
                         className="valet-select"
                         value={activeSlot.action.toolId}
                         onChange={(e) => {
@@ -624,7 +625,7 @@ export const ValetSlotEditorModal: React.FC = () => {
                             {tool.label}
                           </option>
                         ))}
-                      </select>
+                      </PmSelect>
                     </label>
                     <div className="valet-action-hint">
                       {
@@ -637,7 +638,7 @@ export const ValetSlotEditorModal: React.FC = () => {
                     <div className="valet-row-2">
                       <label className="valet-field">
                         <span>{tx('Variant', 'Variante')}</span>
-                        <select
+                        <PmSelect
                           className="valet-select"
                           value={activeSlot.action.variant ?? 'default'}
                           onChange={(e) =>
@@ -657,7 +658,7 @@ export const ValetSlotEditorModal: React.FC = () => {
                           <option value="default">{tx('Default', 'Padrão')}</option>
                           <option value="alt">{tx('Alternative (Alt)', 'Alternativa (Alt)')}</option>
                           <option value="shift">{tx('Secondary (Shift)', 'Secundária (Shift)')}</option>
-                        </select>
+                        </PmSelect>
                       </label>
 
                       {activeSlot.action.toolId === 'solid' && (
@@ -738,7 +739,7 @@ export const ValetSlotEditorModal: React.FC = () => {
                       <div className="valet-row-2" style={{ marginTop: 6 }}>
                         <label className="valet-field">
                           <span>{tx('Curve Mode (.prfpset)', 'Modo de Curva (.prfpset)')}</span>
-                          <select
+                          <PmSelect
                             className="valet-select"
                             value={activeSlot.action.curveMode ?? 'baked'}
                             onChange={(e) =>
@@ -761,7 +762,7 @@ export const ValetSlotEditorModal: React.FC = () => {
                             <option value="exact">
                               {tx('Original Preset Keyframes', 'Keyframes Originais do Preset')}
                             </option>
-                          </select>
+                          </PmSelect>
                         </label>
                       </div>
                     )}
@@ -770,7 +771,7 @@ export const ValetSlotEditorModal: React.FC = () => {
                       <div className="valet-row-2" style={{ marginTop: 6 }}>
                         <label className="valet-field">
                           <span>{tx('Tray Mode', 'Modo do Tray')}</span>
-                          <select
+                          <PmSelect
                             className="valet-select"
                             value={activeSlot.action.mode ?? 'insert'}
                             onChange={(e) =>
@@ -793,7 +794,7 @@ export const ValetSlotEditorModal: React.FC = () => {
                             <option value="apply">
                               {tx('Apply Effects Only to Selection', 'Aplicar só Efeitos na Seleção')}
                             </option>
-                          </select>
+                          </PmSelect>
                         </label>
                       </div>
                     )}

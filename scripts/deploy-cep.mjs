@@ -82,6 +82,29 @@ function populateTarget(targetDir) {
   }
 }
 
+const DEFAULT_DEBUG_PORT = 8099;
+
+/**
+ * Dev-only: lets Chrome DevTools / CDP attach to the panel at http://localhost:<port>
+ * (screenshots, DOM inspection, console). Written to the live extension folder only,
+ * never to the staged or packaged bundle. Set ALBERT_NO_DEBUG_PORT=1 to skip it.
+ */
+function writeDebugPortFile(targetDir) {
+  if (process.env.ALBERT_NO_DEBUG_PORT === '1') return null;
+  const port = Number.parseInt(process.env.ALBERT_DEBUG_PORT ?? '', 10) || DEFAULT_DEBUG_PORT;
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<ExtensionList>
+  <Extension Id="com.albert.premiere.panel">
+    <HostList>
+      <Host Name="PPRO" Port="${port}"/>
+    </HostList>
+  </Extension>
+</ExtensionList>
+`;
+  fs.writeFileSync(path.join(targetDir, '.debug'), xml, 'utf8');
+  return port;
+}
+
 const UXP_REQUIRED_FILES = ['manifest.json', 'index.html', 'index.js'];
 
 function populateUxpTarget(srcDir, targetDir) {
@@ -256,6 +279,7 @@ function main() {
   const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
   const cepTarget = path.join(appData, 'Adobe', 'CEP', 'extensions', 'com.albert.premiere');
   populateTarget(cepTarget);
+  const debugPort = writeDebugPortFile(cepTarget);
 
   const uxpStageDir = path.join(ROOT, 'dist', 'uxp-stage');
   populateUxpTarget(uxpSrcDir, uxpStageDir);
@@ -266,6 +290,9 @@ function main() {
 
   console.log(`Staged unsigned CEP bundle: ${stageDir}`);
   console.log(`Deployed CEP extension to:  ${cepTarget}`);
+  if (debugPort) {
+    console.log(`CEP debug port:             http://localhost:${debugPort} (restart the panel to apply)`);
+  }
   console.log(`Staged UXP bridge bundle:   ${uxpStageDir}`);
   console.log(`Deployed UXP bridge to:     ${uxpTarget}`);
   console.log(`Updated UXP PluginsInfo:    ${pluginsInfoPath}`);

@@ -1,17 +1,19 @@
 :root {
-  --bg-base: #19191b;
-  --bg-panel: #212124;
-  --bg-elevated: #2a2a2f;
-  --bg-hover: #323238;
-  --bg-input: #141416;
+  /* Premiere Pro "Dark" workspace palette; hostTheme.ts overrides the bg tokens from appSkinInfo. */
+  --font-ui: 'Adobe Clean', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --bg-base: #1d1d1d;
+  --bg-panel: #232323;
+  --bg-elevated: #313131;
+  --bg-hover: #3d3d3d;
+  --bg-input: #181818;
   --border-subtle: rgba(255, 255, 255, 0.08);
   --border-strong: rgba(255, 255, 255, 0.16);
-  --text-primary: #ebebef;
-  --text-secondary: #9b9ba5;
-  --text-muted: #6e6e78;
-  --accent: #3d8bff;
-  --accent-hover: #5aa0ff;
-  --accent-soft: rgba(61, 139, 255, 0.16);
+  --text-primary: #e6e6e6;
+  --text-secondary: #b3b3b3;
+  --text-muted: #8a8a8a;
+  --accent: #2d8ceb;
+  --accent-hover: #4b9cf5;
+  --accent-soft: rgba(45, 140, 235, 0.18);
   --amber: #f5b942;
   --danger: #e25555;
   --radius-sm: 2px;
@@ -32,7 +34,7 @@ body,
   overflow: hidden;
   background: var(--bg-base);
   color: var(--text-primary);
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-ui);
   font-size: 12px;
   user-select: none;
   -webkit-font-smoothing: antialiased;
@@ -73,40 +75,25 @@ textarea {
   container-name: albert-shell;
 }
 
-/* Top bar */
-.topbar {
-  position: relative;
+/* Standalone-only strip: inside Premiere the global menu is the panel flyout (≡). */
+.app-strip {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: nowrap;
   gap: 6px;
-  padding: 5px 8px;
+  height: 28px;
+  padding: 0 8px;
   background: var(--bg-panel);
-  border-bottom: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--bg-base);
   flex-shrink: 0;
   min-width: 0;
-  overflow: visible;
 }
 
-.topbar-lead {
-  display: flex;
-  align-items: center;
-  flex-wrap: nowrap;
-  gap: 6px;
-  flex: 1 1 auto;
-  min-width: 0;
-  max-width: 100%;
-  overflow: visible;
-}
-
-.topbar-tools {
+.app-strip-tools {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin-left: auto;
   flex-shrink: 0;
-  white-space: nowrap;
 }
 
 .brand-pill {
@@ -129,171 +116,6 @@ textarea {
   flex-shrink: 0;
 }
 
-.tabs {
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  flex: 0 1 auto;
-  background: var(--bg-input);
-  border-radius: var(--radius-sm);
-  padding: 2px;
-  border: 1px solid var(--border-subtle);
-  min-width: 0;
-  max-width: 100%;
-  overflow: visible;
-}
-
-.tab-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  border: none;
-  background: transparent;
-  color: var(--text-secondary);
-  padding: 4px 8px;
-  border-radius: 3px;
-  cursor: pointer;
-  font-weight: 500;
-  white-space: nowrap;
-  flex-shrink: 1;
-  min-width: 0;
-  overflow: hidden;
-}
-
-.tab-btn svg {
-  flex-shrink: 0;
-}
-
-.tab-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.tab-btn.active {
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-}
-
-.tab-btn.in-pane {
-  color: #b9d5ff;
-  box-shadow: inset 0 -2px 0 rgba(61, 139, 255, 0.72);
-}
-
-.tab-badge {
-  background: var(--accent);
-  color: #fff;
-  font-size: 10px;
-  font-weight: 700;
-  border-radius: 2px;
-  padding: 0 4px;
-  line-height: 14px;
-  flex-shrink: 0;
-}
-
-.topbar.is-hide-brand .brand-name {
-  display: none;
-}
-
-.topbar.is-hide-brand .brand-pill {
-  padding-right: 0;
-}
-
-.topbar.is-icon-tabs .tab-label {
-  display: none;
-}
-
-.topbar.is-icon-tabs .tab-btn {
-  padding: 4px 6px;
-  gap: 3px;
-}
-
-.topbar.is-icon-tabs .tab-badge {
-  font-size: 9px;
-  padding: 0 3px;
-  line-height: 13px;
-}
-
-.topbar.is-compact-layouts .ws-layouts-btn-label {
-  display: none;
-}
-
-.topbar.is-compact-layouts .ws-layouts-btn {
-  padding: 0 5px !important;
-  gap: 2px;
-}
-
-.topbar-overflow-wrap {
-  position: relative;
-  display: inline-flex;
-  flex-shrink: 0;
-}
-
-.topbar-overflow-btn {
-  position: relative;
-  padding: 4px 6px;
-  color: var(--text-secondary);
-}
-
-.topbar-overflow-dot {
-  position: absolute;
-  top: 3px;
-  right: 3px;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-
-.topbar-overflow-popover {
-  position: absolute;
-  top: calc(100% + 5px);
-  left: 0;
-  z-index: 60;
-  width: min(215px, calc(100vw - 14px));
-  padding: 6px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.topbar.is-ultra-narrow .topbar-overflow-wrap {
-  position: static;
-}
-
-.topbar.is-ultra-narrow .topbar-overflow-popover {
-  left: 6px;
-  right: 6px;
-  width: auto;
-  max-width: 240px;
-}
-
-.topbar-overflow-item.active {
-  background: var(--bg-input);
-  color: var(--text-primary);
-}
-
-.topbar-overflow-item.in-pane {
-  color: #b9d5ff;
-}
-
-.topbar-overflow-item-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.topbar-floating-layouts-wrap {
-  position: absolute;
-  right: 8px;
-  top: 100%;
-  z-index: 62;
-}
 
 .search-box {
   flex: 1;
@@ -1732,7 +1554,8 @@ textarea {
 .curves-panzoom-bar {
   flex-shrink: 0;
   height: 18px;
-  padding: 0 5px;
+  padding: 0 4px;
+  gap: 5px;
   background: #14151a;
   border-top: 1px solid rgba(255, 255, 255, 0.05);
   display: flex;
@@ -1741,9 +1564,36 @@ textarea {
   -webkit-user-drag: none;
 }
 
+.curves-panzoom-btn {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.04);
+  color: #a9b1c2;
+  cursor: pointer;
+}
+
+.curves-panzoom-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.11);
+  color: #eef2fa;
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.curves-panzoom-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
 .curves-panzoom-track {
   position: relative;
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 32px;
   height: 12px;
   cursor: pointer;
   touch-action: none;
@@ -3231,182 +3081,225 @@ textarea {
   border-color: #3d8bff;
 }
 
+/* Panel tab bar — mirrors Premiere Pro: text-only tabs, white underline on the active one, panel menu. */
 .ws-pane-bar {
   display: flex;
-  align-items: center;
+  align-items: stretch;
   justify-content: space-between;
   gap: 4px;
-  height: 26px;
-  padding: 0 5px;
-  background: #14161c;
-  border-bottom: 1px solid var(--border-subtle);
+  height: 30px;
+  padding: 0 6px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--bg-base);
   flex-shrink: 0;
   -webkit-user-drag: none;
 }
 
 .ws-pane-tabs {
   display: flex;
-  align-items: center;
-  gap: 2px;
+  align-items: stretch;
+  gap: 10px;
   min-width: 0;
   flex: 1 1 auto;
   overflow-x: auto;
   overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.ws-pane-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .ws-tab {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 3px;
+  gap: 6px;
+  padding: 0 2px;
   background: transparent;
-  color: var(--text-muted);
-  font-size: 10.5px;
-  font-weight: 500;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 400;
   cursor: grab;
   user-select: none;
   touch-action: none;
   -webkit-user-drag: none;
   flex-shrink: 0;
-  border: 1px solid transparent;
-  transition: background 0.1s ease, color 0.1s ease, border-color 0.1s ease;
+  transition: color 0.1s ease;
 }
 
 .ws-tab:hover {
-  background: rgba(255, 255, 255, 0.05);
   color: var(--text-primary);
 }
 
 .ws-tab.active {
-  background: var(--bg-elevated);
-  border-color: rgba(255, 255, 255, 0.08);
-  color: var(--text-primary);
-  font-weight: 600;
+  color: #fff;
 }
 
-.ws-group.is-focused .ws-tab.active {
-  border-color: rgba(61, 139, 255, 0.45);
-  color: #cfe2ff;
+.ws-tab.active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 3px;
+  height: 1px;
+  background: #fff;
+}
+
+.ws-group.is-focused .ws-tab.active::after {
+  background: var(--accent-hover);
 }
 
 .ws-tab-title {
   white-space: nowrap;
 }
 
-.ws-tab-close {
+.ws-tab-menu {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.ws-tab-menu:hover,
+.ws-tab-menu.is-open {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+
+/* Premiere-style menu & dropdown (PremiereMenu.tsx) */
+.pm-layer {
+  position: fixed;
+  z-index: 10000;
+  display: flex;
+  flex-direction: column;
+  min-width: 168px;
+  max-width: calc(100vw - 8px);
+  padding: 4px 0;
+  background: #2b2b2b;
+  border: 1px solid #4a4a4a;
+  border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.pm-scroll {
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.pm-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 26px;
+  padding: 0 14px 0 8px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pm-item:hover:not(:disabled),
+.pm-item:focus-visible,
+.pm-item.is-open {
+  background: var(--accent);
+  color: #fff;
+  outline: none;
+}
+
+.pm-item:disabled {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.pm-check {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 14px;
-  height: 14px;
-  padding: 0;
-  margin-left: 1px;
-  border: none;
-  border-radius: 2px;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-}
-
-.ws-tab-close:hover {
-  background: rgba(248, 113, 113, 0.18);
-  color: #fca5a5;
-}
-
-.ws-pane-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
   flex-shrink: 0;
 }
 
-.ws-pane-btn {
-  width: 19px;
-  height: 19px;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: 3px;
-  background: transparent;
+.pm-label {
+  flex: 1 1 auto;
+}
+
+.pm-shortcut {
+  margin-left: 18px;
   color: var(--text-muted);
+  font-size: 11px;
+}
+
+.pm-item:hover:not(:disabled) .pm-shortcut,
+.pm-item:focus-visible .pm-shortcut,
+.pm-item.is-open .pm-shortcut {
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.pm-chevron {
+  flex-shrink: 0;
+  margin-right: -6px;
+}
+
+.pm-separator {
+  height: 1px;
+  margin: 4px 10px;
+  background: #4a4a4a;
+}
+
+.pm-dropdown {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-
-.ws-pane-btn:hover {
-  background: rgba(255, 255, 255, 0.07);
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid #4a4a4a;
+  border-radius: 4px;
+  background: var(--bg-input);
   color: var(--text-primary);
-}
-
-.ws-pane-btn.active {
-  background: var(--accent-soft);
-  border-color: rgba(61, 139, 255, 0.45);
-  color: var(--accent-hover);
-}
-
-.ws-add-menu-wrap {
-  position: relative;
-}
-
-.ws-add-popover {
-  position: absolute;
-  top: calc(100% + 4px);
-  right: 0;
-  z-index: 45;
-  width: min(230px, calc(100vw - 14px));
-  padding: 7px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.65);
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.ws-group.ws-pane-compact .ws-add-popover {
-  width: min(192px, calc(100vw - 14px));
-  padding: 5px;
-}
-
-.ws-group.ws-pane-compact .ws-add-chip {
-  font-size: 9.5px;
-}
-
-.ws-add-section-label {
-  font-size: 9.5px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--text-muted);
-}
-
-.ws-add-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.ws-add-chip {
-  flex: 1 1 auto;
-  height: 22px;
-  padding: 0 7px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 3px;
-  background: var(--bg-panel);
-  color: var(--text-secondary);
-  font-size: 10px;
-  font-weight: 500;
   cursor: pointer;
+  text-align: left;
 }
 
-.ws-add-chip:hover {
-  background: var(--accent-soft);
-  border-color: rgba(61, 139, 255, 0.55);
-  color: #cfe2ff;
+.pm-dropdown:hover:not(:disabled),
+.pm-dropdown.is-open {
+  border-color: #6a6a6a;
+}
+
+.pm-dropdown:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.pm-dropdown:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.pm-dropdown-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pm-dropdown-caret {
+  flex-shrink: 0;
 }
 
 .ws-pane-body {
@@ -3548,119 +3441,6 @@ textarea {
   font-size: 11px;
   font-weight: 600;
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.55);
-}
-
-/* TopBar Layouts Switcher */
-.ws-layout-menu-wrap {
-  position: relative;
-}
-
-.ws-layouts-btn {
-  width: auto !important;
-  gap: 4px;
-  padding: 0 6px !important;
-  font-size: 10.5px;
-}
-
-.ws-layouts-btn-label {
-  white-space: nowrap;
-}
-
-.ws-layout-popover {
-  position: absolute;
-  top: calc(100% + 5px);
-  right: 0;
-  z-index: 55;
-  width: min(248px, calc(100vw - 14px));
-  padding: 7px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65);
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.ws-layout-pop-head {
-  font-size: 9.5px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--text-muted);
-  padding: 2px 4px;
-}
-
-.ws-layout-item {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 5px 7px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 11px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.ws-layout-item:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.ws-layout-hint {
-  font-size: 9.5px;
-  color: var(--text-muted);
-}
-
-.ws-layout-custom-row {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-}
-
-.ws-layout-del-btn {
-  width: 20px;
-  height: 20px;
-  border: none;
-  border-radius: 3px;
-  background: transparent;
-  color: var(--text-muted);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-
-.ws-layout-del-btn:hover {
-  background: rgba(248, 113, 113, 0.2);
-  color: #fca5a5;
-}
-
-.ws-layout-save-form {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin-top: 4px;
-  padding-top: 5px;
-  border-top: 1px solid var(--border-subtle);
-}
-
-.ws-layout-save-input {
-  flex: 1;
-  min-width: 0;
-  height: 24px;
-  font-size: 11px;
-}
-
-.ws-layout-save-btn {
-  height: 24px;
-  padding: 0 8px;
-  font-size: 10.5px;
 }
 
 /* Linux-Terminal Workspace Command Bar (Ctrl+K) */
@@ -7869,4 +7649,412 @@ textarea {
   flex: 1 1 0%;
   min-height: 0;
   height: auto;
+}
+
+/* Effect Controls — dense rows mirroring Premiere Pro's native panel (scoped to .ec-root) */
+.ec-root {
+  --ec-row-h: 22px;
+}
+
+.ec-root .effects-scroll {
+  padding: 0 0 12px;
+}
+
+.ec-root .effects-stack-box {
+  margin: 6px;
+  padding: 6px 8px;
+}
+
+.ec-root .prop-group {
+  margin: 0;
+  border: none;
+  border-bottom: 1px solid var(--bg-base);
+  border-radius: 0;
+  background: var(--bg-panel);
+  overflow: visible;
+}
+
+.ec-root .prop-group.ec-card-selected {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.ec-root .prop-group-header {
+  min-height: var(--ec-row-h);
+  padding: 0 6px;
+  background: transparent;
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.ec-root .prop-group-header:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.ec-root .ec-fx-badge {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.ec-root .ec-intrinsic-pill {
+  display: none;
+}
+
+.ec-root .prop-group-header .ec-reorder-group,
+.ec-root .prop-group-header .icon-btn:not(.ec-comp-reset-btn) {
+  opacity: 0;
+  transition: opacity 0.1s ease;
+}
+
+.ec-root .prop-group-header:hover .ec-reorder-group,
+.ec-root .prop-group-header:hover .icon-btn,
+.ec-root .prop-group-header:focus-within .ec-reorder-group,
+.ec-root .prop-group-header:focus-within .icon-btn {
+  opacity: 1;
+}
+
+.ec-root .effects-stack-pill {
+  padding: 0 5px;
+  height: 18px;
+}
+
+.ec-root .prop-group-body {
+  padding: 0;
+  gap: 0;
+}
+
+.ec-root .ec-param-wrap {
+  padding: 0;
+  border-bottom: none;
+}
+
+.ec-root .ec-param-row {
+  grid-template-columns: minmax(0, 1fr) minmax(70px, 34%);
+  gap: 0;
+  align-items: start;
+}
+
+.ec-root .ec-param-left {
+  gap: 0;
+}
+
+.ec-root .ec-param-head {
+  min-height: var(--ec-row-h);
+  padding-left: 14px;
+  gap: 5px;
+}
+
+.ec-root .ec-chevron-btn,
+.ec-root .ec-stopwatch-btn,
+.ec-root .ec-reset-btn {
+  color: var(--text-secondary);
+}
+
+.ec-root .ec-stopwatch-btn.active {
+  color: var(--accent-hover);
+}
+
+.ec-root .ec-param-name {
+  flex: 0 1 42%;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.ec-inline-value {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ec-val-input {
+  width: 64px;
+  height: 18px;
+  padding: 0 2px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--accent-hover);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-user-drag: none;
+}
+
+.ec-val-input:hover {
+  border-color: #4a4a4a;
+}
+
+.ec-val-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--bg-input);
+}
+
+.ec-val-check {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.ec-color-swatch {
+  width: 38px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid #4a4a4a;
+  background: none;
+  cursor: pointer;
+}
+
+.ec-color-hex,
+.ec-opaque-note {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ec-detail {
+  padding: 2px 8px 6px 32px;
+}
+
+.ec-detail-slider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 20px;
+}
+
+.ec-detail-min,
+.ec-detail-max {
+  min-width: 26px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ec-detail-max {
+  text-align: right;
+}
+
+.ec-root input[type='range'] {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 1 1 auto;
+  min-width: 40px;
+  height: 14px;
+  margin: 0;
+  background: transparent;
+}
+
+.ec-root input[type='range']::-webkit-slider-runnable-track {
+  height: 2px;
+  border-radius: 1px;
+  background: #5a5a5a;
+}
+
+.ec-root input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 11px;
+  height: 11px;
+  margin-top: -4.5px;
+  border-radius: 50%;
+  border: 2px solid #d0d0d0;
+  background: var(--bg-panel);
+}
+
+.ec-root .ec-param-timeline {
+  height: var(--ec-row-h);
+  border: none;
+  border-left: 1px solid var(--bg-base);
+  border-radius: 0;
+  background: transparent;
+}
+
+.ec-root .ec-track-line {
+  display: none;
+}
+
+.ec-root .ec-kf-add-btn:not(.active) {
+  opacity: 0.45;
+}
+
+.ec-root .ec-param-row:hover .ec-kf-add-btn,
+.ec-root .ec-kf-add-btn:hover {
+  opacity: 1;
+}
+
+/* Effect Controls — paired timeline pane (params left, keyframe lanes right), like Premiere */
+.ec-root {
+  --ec-tl-w: clamp(120px, 40%, 520px);
+  --ec-line: rgba(255, 255, 255, 0.07);
+  --ec-pane-line: #151515;
+  --ec-pane-bg: rgba(0, 0, 0, 0.18);
+}
+
+.ec-root .effects-scroll {
+  display: flex;
+  flex-direction: column;
+}
+
+.ec-root .effects-stack-box {
+  order: 99;
+}
+
+.ec-root .ec-timeline-header {
+  grid-template-columns: minmax(0, 1fr) var(--ec-tl-w);
+  gap: 0;
+  align-items: stretch;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-bottom: 1px solid var(--ec-line);
+  border-radius: 0;
+  background: transparent;
+}
+
+.ec-root .ec-timeline-clip-meta {
+  justify-content: center;
+  padding: 4px 8px;
+}
+
+.ec-timeline-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-left: 1px solid var(--ec-pane-line);
+  background: var(--ec-pane-bg);
+}
+
+.ec-root .ec-timeline-ruler {
+  padding: 3px 6px 0;
+}
+
+.ec-clip-bar {
+  position: relative;
+  height: 18px;
+  margin-top: 3px;
+  padding: 0 6px;
+  overflow: hidden;
+  background: var(--accent);
+  color: #fff;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.ec-clip-bar .ec-playhead-marker {
+  background: #cfe4ff;
+}
+
+.ec-root .prop-group-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--ec-tl-w);
+  gap: 0 !important;
+  align-items: stretch;
+  padding: 0;
+  border-bottom: 1px solid var(--ec-line);
+}
+
+.ec-gh-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: var(--ec-row-h);
+  padding: 0 6px;
+}
+
+.ec-tl-fill {
+  position: relative;
+  border-left: 1px solid var(--ec-pane-line);
+  background: var(--ec-pane-bg);
+}
+
+.ec-root .prop-group-body {
+  padding: 0 !important;
+}
+
+.ec-root .ec-param-wrap {
+  border-bottom: 1px solid var(--ec-line);
+}
+
+.ec-root .ec-param-row {
+  grid-template-columns: minmax(0, 1fr) var(--ec-tl-w);
+  align-items: stretch;
+}
+
+.ec-root .ec-param-timeline {
+  height: auto;
+  min-height: var(--ec-row-h);
+  border-left: 1px solid var(--ec-pane-line);
+  background: var(--ec-pane-bg);
+}
+
+.ec-root .ec-kf-diamond {
+  top: calc(var(--ec-row-h) / 2);
+}
+
+.ec-footer {
+  position: sticky;
+  bottom: 0;
+  margin-top: auto;
+  padding: 4px 10px;
+  border-top: 1px solid var(--ec-line);
+  background: var(--bg-panel);
+  order: 100;
+}
+
+.ec-footer-timecode {
+  color: var(--accent-hover);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* EC ruler: labels live inside the bar so ruler, clip bar and lanes share one width and origin */
+.ec-root .ec-timeline-ruler {
+  gap: 0;
+  padding: 0;
+}
+
+.ec-root .ec-ruler-bar {
+  height: 20px;
+}
+
+.ec-ruler-label {
+  position: absolute;
+  top: 4px;
+  font-size: 10px;
+  line-height: 1;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.ec-ruler-label-start {
+  left: 6px;
+}
+
+.ec-ruler-label-end {
+  right: 6px;
+}
+
+.ec-clip-bar {
+  margin-top: 0;
+}
+
+/* Blend Mode row: no stopwatch/chevron like Premiere; dropdown in the value column */
+.ec-root .ec-stopwatch-spacer {
+  display: inline-block;
+  width: 13px;
+  flex-shrink: 0;
+}
+
+.ec-root .ec-blend-dropdown {
+  min-width: 132px;
 }

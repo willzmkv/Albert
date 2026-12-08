@@ -28,7 +28,9 @@ import type {
 } from '../../shared/types';
 import { isNodeAvailable } from '../../node/fsBridge';
 import { useAlbertStore } from '../state/useAlbertStore';
+import { usePanelState } from '../state/usePanelState';
 import { pickLocale, useI18n } from '../useI18n';
+import { PmSelect } from './PremiereMenu';
 
 const blockHtml5DragProps = {
   draggable: false as const,
@@ -89,15 +91,18 @@ export const TraysSubView: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
   const finishTrayBricksDrop = useAlbertStore((s) => s.finishTrayBricksDrop);
   const openValetSlotEditor = useAlbertStore((s) => s.openValetSlotEditor);
 
-  const [searchText, setSearchText] = useState('');
-  const [selectedFolder, setSelectedFolder] = useState<string>('ALL');
+  const [searchText, setSearchText] = usePanelState('trays.searchText', '');
+  const [selectedFolder, setSelectedFolder] = usePanelState<string>('trays.selectedFolder', 'ALL');
   const [captureName, setCaptureName] = useState('');
   const [captureFolder, setCaptureFolder] = useState(() =>
     pickLocale(useAlbertStore.getState().config.language, 'General', 'Geral'),
   );
   const [creatingProfile, setCreatingProfile] = useState(false);
   const [newProfileName, setNewProfileName] = useState('');
-  const [expandedOptionsIds, setExpandedOptionsIds] = useState<Record<string, boolean>>({});
+  const [expandedOptionsIds, setExpandedOptionsIds] = usePanelState<Record<string, boolean>>(
+    'trays.expandedOptionsIds',
+    {},
+  );
   const [editingTrayId, setEditingTrayId] = useState<string | null>(null);
   const [editTrayName, setEditTrayName] = useState('');
   const [editTrayFolder, setEditTrayFolder] = useState('');
@@ -365,7 +370,7 @@ export const TraysSubView: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
         </div>
 
         <div className="trays-profile-row">
-          <select
+          <PmSelect
             className="valet-select"
             aria-label={tx('Trays profile', 'Perfil de Trays')}
             value={activeProfileId}
@@ -378,7 +383,7 @@ export const TraysSubView: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
                 {p.name} ({p.items.length})
               </option>
             ))}
-          </select>
+          </PmSelect>
           <button
             type="button"
             className="icon-btn"
@@ -775,7 +780,7 @@ export const TraysSubView: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
                   <div className="tray-options-grid" {...blockHtml5DragProps}>
                     <label className="tray-opt-field">
                       <span>{tx('Align at', 'Alinhar em')}</span>
-                      <select
+                      <PmSelect
                         className="valet-select"
                         value={tray.defaultInsertOptions.alignAt}
                         onChange={(e) =>
@@ -798,12 +803,12 @@ export const TraysSubView: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
                         <option value="saved-time">
                           {tx('Saved original time', 'Tempo Original Salvo')}
                         </option>
-                      </select>
+                      </PmSelect>
                     </label>
 
                     <label className="tray-opt-field">
                       <span>{tx('Duration', 'Duração')}</span>
-                      <select
+                      <PmSelect
                         className="valet-select"
                         value={tray.defaultInsertOptions.durationMode}
                         onChange={(e) =>
@@ -817,12 +822,12 @@ export const TraysSubView: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
                         <option value="trim-to-selection">
                           {tx('Trim to selection', 'Cortar pela Seleção')}
                         </option>
-                      </select>
+                      </PmSelect>
                     </label>
 
                     <label className="tray-opt-field">
                       <span>{tx('Track', 'Trilha')}</span>
-                      <select
+                      <PmSelect
                         className="valet-select"
                         value={tray.defaultInsertOptions.trackPlacement}
                         onChange={(e) =>
@@ -839,12 +844,12 @@ export const TraysSubView: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
                         <option value="first-free">
                           {tx('First free space', 'Primeiro Espaço Livre')}
                         </option>
-                      </select>
+                      </PmSelect>
                     </label>
 
                     <label className="tray-opt-field">
                       <span>{tx('Collision', 'Colisão')}</span>
-                      <select
+                      <PmSelect
                         className="valet-select"
                         value={tray.defaultInsertOptions.collisionMode}
                         onChange={(e) =>
@@ -860,7 +865,7 @@ export const TraysSubView: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
                         <option value="overwrite">
                           {tx('Overwrite on target', 'Sobrescrever no Alvo')}
                         </option>
-                      </select>
+                      </PmSelect>
                     </label>
                   </div>
                 )}

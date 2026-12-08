@@ -19,7 +19,7 @@ import { App } from '../src/client/App';
 import { AssetGrid } from '../src/client/components/AssetGrid';
 import { CurvesPanel } from '../src/client/components/CurvesPanel';
 import { SettingsModal } from '../src/client/components/SettingsModal';
-import { TopBar } from '../src/client/components/TopBar';
+import { AppMenu } from '../src/client/components/AppMenu';
 import { TraysSubView } from '../src/client/components/TraysSubView';
 import { useAlbertStore } from '../src/client/state/useAlbertStore';
 import { normalizeAlbertLanguage, pickLocale } from '../src/client/useI18n';
@@ -57,7 +57,7 @@ describe('i18n Localization (English default & Português (Brasil))', () => {
     expect(pickLocale('unknown' as unknown as AlbertLanguage, 'Ready', 'Pronto')).toBe('Ready');
   });
 
-  it('renders App, TopBar, SettingsModal, TraysSubView, and CurvesPanel in English under default en config', () => {
+  it('renders App, AppMenu, SettingsModal, TraysSubView, and CurvesPanel in English under default en config', () => {
     useAlbertStore.setState({
       config: { ...initialState.config, language: 'en' },
       settingsOpen: true,
@@ -72,9 +72,9 @@ describe('i18n Localization (English default & Português (Brasil))', () => {
     expect(appHtml).toContain('Ready');
     expect(appHtml).toContain('Standalone Preview');
 
-    const topBarHtml = renderToStaticMarkup(React.createElement(TopBar));
+    const topBarHtml = renderToStaticMarkup(React.createElement(AppMenu));
     expect(topBarHtml).toContain('aria-label="Open Concierge"');
-    expect(topBarHtml).toContain('title="Settings"');
+    expect(topBarHtml).toContain('aria-label="Albert menu"');
     expect(topBarHtml).not.toContain('placeholder="Search MOGRTs, transitions, SFX, videos..."');
 
     const assetGridHtml = renderToStaticMarkup(React.createElement(AssetGrid));
@@ -83,8 +83,9 @@ describe('i18n Localization (English default & Português (Brasil))', () => {
     const settingsHtml = renderToStaticMarkup(React.createElement(SettingsModal));
     expect(settingsHtml).toContain('Settings — Albert');
     expect(settingsHtml).toContain('Language / Idioma');
+    // The language control is a Premiere-style dropdown: only the selected option is in the DOM until it opens.
     expect(settingsHtml).toContain('English (US)');
-    expect(settingsHtml).toContain('Português (Brasil)');
+    expect(settingsHtml).toContain('aria-haspopup="listbox"');
     expect(settingsHtml).toContain('Asset &amp; MOGRT Folders');
     expect(settingsHtml).toContain('Valet &amp; Trays');
     expect(settingsHtml).toContain('Updates (Albert v');
@@ -101,7 +102,7 @@ describe('i18n Localization (English default & Português (Brasil))', () => {
     expect(curvesHtml).toContain('No clip selected on Timeline');
   });
 
-  it('switches App, TopBar, SettingsModal, TraysSubView, and CurvesPanel to Portuguese when config.language is pt-BR', () => {
+  it('switches App, AppMenu, SettingsModal, TraysSubView, and CurvesPanel to Portuguese when config.language is pt-BR', () => {
     useAlbertStore.setState({
       config: { ...initialState.config, language: 'pt-BR' },
       settingsOpen: true,
@@ -116,9 +117,9 @@ describe('i18n Localization (English default & Português (Brasil))', () => {
     expect(appHtml).toContain('Pronto');
     expect(appHtml).toContain('Preview Standalone');
 
-    const topBarHtml = renderToStaticMarkup(React.createElement(TopBar));
+    const topBarHtml = renderToStaticMarkup(React.createElement(AppMenu));
     expect(topBarHtml).toContain('aria-label="Abrir Concierge"');
-    expect(topBarHtml).toContain('title="Configurações"');
+    expect(topBarHtml).toContain('aria-label="Menu do Albert"');
     expect(topBarHtml).not.toContain('placeholder="Buscar MOGRTs, transições, SFX, vídeos..."');
 
     const assetGridHtml = renderToStaticMarkup(React.createElement(AssetGrid));

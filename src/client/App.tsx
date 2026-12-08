@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { useAlbertStore } from './state/useAlbertStore';
-import { TopBar } from './components/TopBar';
+import { AppMenu } from './components/AppMenu';
 import { WorkspaceRenderer } from './components/WorkspaceRenderer';
 import { WorkspaceCommandBar } from './components/WorkspaceCommandBar';
 import { SettingsModal } from './components/SettingsModal';
@@ -110,7 +110,7 @@ export const App: React.FC = () => {
 
   return (
     <div className="app-shell">
-      <TopBar />
+      <AppMenu />
 
       {errorMessage && (
         <div className="error-banner">

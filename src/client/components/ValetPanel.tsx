@@ -16,6 +16,7 @@ import { useAlbertStore } from '../state/useAlbertStore';
 import { TraysSubView } from './TraysSubView';
 import { getValetSlotTitle, renderValetSlotVisual } from './valetIcons';
 import { useI18n } from '../useI18n';
+import { Dropdown } from './PremiereMenu';
 
 const blockHtml5DragProps = {
   draggable: false as const,
@@ -345,38 +346,28 @@ export const ValetPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
               </span>
             )}
 
-            <select
+            <Dropdown
               className="valet-select valet-profile-select"
-              aria-label={tx('Valet profile', 'Perfil do Valet')}
+              ariaLabel={tx('Valet profile', 'Perfil do Valet')}
               value={activeProfile?.id ?? ''}
-              onChange={(e) => setActiveValetProfile(e.target.value)}
-              {...blockHtml5DragProps}
-            >
-              {valetProfiles.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
+              options={valetProfiles.map((p) => ({ value: p.id, label: p.name }))}
+              onChange={(id) => setActiveValetProfile(id)}
+            />
 
-            <select
+            <Dropdown
               className="valet-select valet-cols-select"
               title={tx('Grid columns', 'Colunas da grade')}
-              aria-label={tx('Grid columns', 'Colunas da grade')}
-              value={activeProfile?.columns ?? 0}
-              onChange={(e) => {
+              ariaLabel={tx('Grid columns', 'Colunas da grade')}
+              value={String(activeProfile?.columns ?? 0)}
+              options={[
+                { value: '0', label: 'Auto' },
+                ...[2, 3, 4, 5, 6, 8].map((n) => ({ value: String(n), label: `${n} col` })),
+              ]}
+              onChange={(v) => {
                 if (!activeProfile) return;
-                setValetProfileColumns(activeProfile.id, Number(e.target.value) || 0);
+                setValetProfileColumns(activeProfile.id, Number(v) || 0);
               }}
-              {...blockHtml5DragProps}
-            >
-              <option value={0}>Auto</option>
-              {[2, 3, 4, 5, 6, 8].map((n) => (
-                <option key={n} value={n}>
-                  {n} col
-                </option>
-              ))}
-            </select>
+            />
 
             <button
               type="button"

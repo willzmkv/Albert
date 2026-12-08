@@ -1,7 +1,10 @@
 import {
+  clearPropKeysSafe,
+  findExistingKeyNearTicks,
   formatTicksToTimecode,
   resolveClipTimeFrame,
   resolveSequenceTicksPerFrame,
+  writePropKeyValueSafe,
 } from './effectsHost';
 
 declare var app: any;
@@ -372,4 +375,132 @@ export function resetCurveSegmentAction(opts: {
 
   var afterKeys = prop.getKeys() || [];
   return { ok: true, totalKeys: afterKeys.length };
+}
+
+function writePropStaticValueSafe(
+  prop: any,
+  kind: string,
+  val: unknown,
+  colorVal: number[] | null,
+): void {
+  if (kind === 'color' && colorVal && colorVal.length >= 4 && prop.setColorValue) {
+    prop.setColorValue(
+      Number(colorVal[0]),
+      Number(colorVal[1]),
+      Number(colorVal[2]),
+      Number(colorVal[3]),
+      true,
+    );
+    return;
+  }
+  if (prop.setValue && val !== null && val !== undefined) {
+    prop.setValue(val, true);
+  }
+}
+
+function sortSnapshotKeyframesAsc(rawKfs: any): any[] {
+  var list: any[] = [];
+  if (!rawKfs || typeof rawKfs.length !== 'number') return list;
+  for (var i = 0; i < rawKfs.length; i++) {
+    if (rawKfs[i] && rawKfs[i].ticks != null) {
+      list.push(rawKfs[i]);
+    }
+  }
+  list.sort(function (a, b) {
+    return Number(a.ticks) - Number(b.ticks);
+  });
+  return list;
+}
+
+/**
+ * Atomically restores a Transform component's parameter values, time-varying state,
+ * keyframes, and keyframe interpolation modes for Curves Undo/Redo.
+ */
+export function restoreCurvesTransformSnapshotAction(opts: {
+  clipNodeId?: string;
+  componentIndex: number;
+  params: Array<{
+    paramIndex: number;
+    kind: string;
+    value: unknown;
+    colorValue?: number[];
+    isTimeVarying: boolean;
+    keyframes?: Array<{
+      ticks: string;
+      value: unknown;
+      colorValue?: number[];
+      interp?: number;
+    }>;
+  }>;
+}): { ok: boolean; restoredCount: number } {
+  var safeOpts = opts || ({} as any);
+  var seq = app.project ? app.project.activeSequence : null;
+  if (!seq) throw new Error('Nenhuma sequ\u00eancia aberta');
+
+  var clip = findClipByIdOrFirst(seq, safeOpts.clipNodeId);
+  if (!clip || !clip.components) throw new Error('Clipe n\u00e3o encontrado na sequ\u00eancia');
+
+  var comp = clip.components[safeOpts.componentIndex];
+  if (!comp || !comp.properties) throw new Error('Componente n\u00e3o encontrado no clipe');
+
+  var paramList =
+    safeOpts.params && typeof safeOpts.params.length === 'number' ? safeOpts.params : [];
+  var restoredCount = 0;
+
+  for (var pIdx = 0; pIdx < paramList.length; pIdx++) {
+    var spec = paramList[pIdx];
+    if (!spec || typeof spec.paramIndex !== 'number') continue;
+    var prop = comp.properties[spec.paramIndex];
+    if (!prop) continue;
+
+    var paramKind = String(spec.kind || 'number');
+    var staticColor =
+      spec.colorValue && typeof spec.colorValue.length === 'number' ? spec.colorValue : null;
+    var sortedKfs = sortSnapshotKeyframesAsc(spec.keyframes);
+
+    clearPropKeysSafe(prop);
+
+    if (spec.isTimeVarying) {
+      if (typeof prop.setTimeVarying === 'function') {
+        prop.setTimeVarying(true);
+      }
+      // Premiere inserts an implicit playhead keyframe when enabling time-varying; remove it first.
+      clearPropKeysSafe(prop);
+
+      if (sortedKfs.length > 0) {
+        for (var kIdx = 0; kIdx < sortedKfs.length; kIdx++) {
+          var kf = sortedKfs[kIdx];
+          var isLast = kIdx === sortedKfs.length - 1;
+          var tObj = new Time();
+          tObj.ticks = String(kf.ticks);
+          if (typeof prop.addKey === 'function') {
+            prop.addKey(tObj);
+          }
+          var kfColor =
+            kf.colorValue && typeof kf.colorValue.length === 'number' ? kf.colorValue : null;
+          writePropKeyValueSafe(prop, tObj, paramKind, kf.value, kfColor);
+          var keyHandle =
+            findExistingKeyNearTicks(prop, Number(kf.ticks), 100, String(kf.ticks)) || tObj;
+          setInterpSafe(
+            prop,
+            keyHandle,
+            typeof kf.interp === 'number' ? kf.interp : KF_INTERP_LINEAR,
+            isLast,
+          );
+        }
+      } else {
+        writePropStaticValueSafe(prop, paramKind, spec.value, staticColor);
+      }
+    } else {
+      if (typeof prop.setTimeVarying === 'function') {
+        prop.setTimeVarying(false);
+      }
+      clearPropKeysSafe(prop);
+      writePropStaticValueSafe(prop, paramKind, spec.value, staticColor);
+    }
+
+    restoredCount++;
+  }
+
+  return { ok: true, restoredCount: restoredCount };
 }

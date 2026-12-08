@@ -591,4 +591,199 @@ describe('curvesHost ExtendScript API', () => {
       { ticks: 2 * TPF, mode: 4, updateUI: true },
     ]);
   });
+
+  it('restoreCurvesTransformSnapshot atomically restores multi-param values, keyframes, interp, and static modes', () => {
+    const TPF = Math.round(254016000000 / 30);
+
+    const makeMockProp = (opts: {
+      name: string;
+      initialValue: unknown;
+      initialTV: boolean;
+      initialKeys?: Array<{ ticks: number; value: unknown; interp: number }>;
+    }) => {
+      let value = opts.initialValue;
+      let isTV = opts.initialTV;
+      let keys = (opts.initialKeys ?? []).map((k) => ({ ...k }));
+      const makeTime = (ticksNum: number) => ({
+        ticks: String(ticksNum),
+        seconds: ticksNum / 254016000000,
+      });
+
+      return {
+        displayName: opts.name,
+        isTimeVarying: () => isTV,
+        setTimeVarying: (next: boolean) => {
+          isTV = Boolean(next);
+          if (isTV && keys.length === 0) {
+            // Simulate Premiere adding an implicit playhead keyframe when enabling stopwatch
+            keys.push({ ticks: 5 * TPF, value, interp: 0 });
+          }
+        },
+        getValue: () => value,
+        setValue: (v: unknown) => {
+          value = v;
+        },
+        getKeys: () =>
+          keys
+            .slice()
+            .sort((a, b) => a.ticks - b.ticks)
+            .map((k) => makeTime(k.ticks)),
+        addKey: (t: { ticks: string }) => {
+          const num = Number(t.ticks);
+          if (!keys.some((k) => k.ticks === num)) {
+            keys.push({ ticks: num, value: 0, interp: 0 });
+          }
+        },
+        setValueAtKey: (t: { ticks: string }, v: unknown) => {
+          const num = Number(t.ticks);
+          const found = keys.find((k) => k.ticks === num);
+          if (!found) throw new Error('missing key ' + num);
+          found.value = v;
+        },
+        removeKey: (t: { ticks: string }) => {
+          const num = Number(t.ticks);
+          keys = keys.filter((k) => k.ticks !== num);
+        },
+        getInterpolationTypeAtKey: (t: { ticks: string }) => {
+          const k = keys.find((x) => x.ticks === Number(t.ticks));
+          return k ? k.interp : 0;
+        },
+        setInterpolationTypeAtKey: (t: { ticks: string }, mode: number) => {
+          const k = keys.find((x) => x.ticks === Number(t.ticks));
+          if (k) k.interp = mode;
+        },
+        inspect: () => ({ value, isTV, keys: keys.slice().sort((a, b) => a.ticks - b.ticks) }),
+      };
+    };
+
+    const posProp = makeMockProp({
+      name: 'Position',
+      initialValue: [0.5, 0.5],
+      initialTV: false,
+    });
+    const uniformProp = makeMockProp({
+      name: 'Uniform Scale',
+      initialValue: true,
+      initialTV: false,
+    });
+    const scaleProp = makeMockProp({
+      name: 'Scale Height',
+      initialValue: 165,
+      initialTV: true,
+      initialKeys: [
+        { ticks: 0, value: 100, interp: 0 },
+        { ticks: 10 * TPF, value: 165, interp: 0 },
+        { ticks: 20 * TPF, value: 200, interp: 0 },
+      ],
+    });
+
+    const sandbox: Record<string, unknown> = {
+      $: {},
+      Time: function (this: { ticks: string; seconds: number }) {
+        this.ticks = '0';
+        this.seconds = 0;
+      },
+      app: {
+        enableQE: () => {},
+        addEventListener: () => {},
+        project: {
+          activeSequence: {
+            sequenceID: 'seq-snap',
+            name: 'Seq Snap',
+            timebase: String(TPF),
+            videoDisplayFormat: 104,
+            getSettings: () => ({ videoFrameRate: { ticks: String(TPF), seconds: TPF / 254016000000 } }),
+            getSelection: () => [],
+            videoTracks: {
+              numTracks: 1,
+              0: {
+                clips: {
+                  numItems: 1,
+                  0: {
+                    nodeId: 'clip-snap-1',
+                    name: 'Clip',
+                    inPoint: { ticks: '0' },
+                    outPoint: { ticks: String(60 * TPF) },
+                    start: { ticks: '0' },
+                    end: { ticks: String(60 * TPF) },
+                    isSelected: () => true,
+                    components: {
+                      numItems: 2,
+                      0: { displayName: 'Motion', matchName: 'AE.ADBE Motion', properties: { numItems: 0 } },
+                      1: {
+                        displayName: 'Transform',
+                        matchName: 'AE.ADBE Geometry2',
+                        properties: {
+                          numItems: 4,
+                          1: posProp,
+                          2: uniformProp,
+                          3: scaleProp,
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            audioTracks: { numTracks: 0 },
+          },
+        },
+      },
+      qe: { project: { undo: () => {}, redo: () => {} } },
+    };
+
+    const jsxCode = fs.readFileSync(path.resolve('dist/jsx/albert-ppro.jsx'), 'utf8');
+    vm.runInNewContext(jsxCode, sandbox);
+    const albert = (sandbox.$ as { albert: Record<string, (arg?: string) => string> }).albert;
+
+    const rawRes = JSON.parse(
+      albert.restoreCurvesTransformSnapshot(
+        JSON.stringify({
+          clipNodeId: 'clip-snap-1',
+          componentIndex: 1,
+          params: [
+            {
+              paramIndex: 1,
+              kind: 'point2d',
+              value: [0.25, 0.25],
+              isTimeVarying: true,
+              keyframes: [
+                { ticks: String(15 * TPF), value: [0.8, 0.4], interp: 0 },
+                { ticks: '0', value: [0.25, 0.25], interp: 5 },
+              ],
+            },
+            {
+              paramIndex: 2,
+              kind: 'boolean',
+              value: true,
+              isTimeVarying: false,
+              keyframes: [],
+            },
+            {
+              paramIndex: 3,
+              kind: 'number',
+              value: 135,
+              isTimeVarying: false,
+              keyframes: [],
+            },
+          ],
+        }),
+      ),
+    );
+    expect(rawRes.error).toBeUndefined();
+    expect(rawRes.result.ok).toBe(true);
+    expect(rawRes.result.restoredCount).toBe(3);
+
+    const posState = posProp.inspect();
+    expect(posState.isTV).toBe(true);
+    expect(posState.keys).toEqual([
+      { ticks: 0, value: [0.25, 0.25], interp: 5 },
+      { ticks: 15 * TPF, value: [0.8, 0.4], interp: 0 },
+    ]);
+
+    const scaleState = scaleProp.inspect();
+    expect(scaleState.isTV).toBe(false);
+    expect(scaleState.keys).toEqual([]);
+    expect(scaleState.value).toBe(135);
+  });
 });

@@ -181,6 +181,71 @@ function resolveTransformKnownResetSpec(param: ClipEffectParamInfo): EffectParam
   }
 }
 
+/**
+ * True for the point2d params Premiere stores as 0..1 of the sequence frame (0.5 = centre):
+ * Motion Position/Anchor and Transform Anchor/Position. Matched by index so it works in every UI
+ * language. Every other point2d (e.g. Graphic Parameters Position, Rounded Crop Offset) is raw.
+ */
+export function isNormalizedFramePoint(
+  matchName: string,
+  paramIndex: number,
+  kind: ClipEffectParamInfo['kind'],
+): boolean {
+  if (kind !== 'point2d') return false;
+  if (matchName === 'AE.ADBE Motion') return paramIndex === 0 || paramIndex === 5;
+  if (matchName === 'AE.ADBE Geometry2') return paramIndex === 0 || paramIndex === 1;
+  return false;
+}
+
+/**
+ * Opacity > Blend Mode, calibrated live in Premiere (native Effect Controls label read after setting each
+ * value on a test clip). The stored value is the row index of Premiere's menu with its separators
+ * counted, so 2, 8, 14, 22 and 27 are separators and 32+ falls back to Normal.
+ */
+export const BLEND_MODE_OPTIONS: ReadonlyArray<{ value: number; label: string; groupStart?: boolean }> = [
+  { value: 0, label: 'Normal' },
+  { value: 1, label: 'Dissolve' },
+  { value: 3, label: 'Darken', groupStart: true },
+  { value: 4, label: 'Multiply' },
+  { value: 5, label: 'Color Burn' },
+  { value: 6, label: 'Linear Burn' },
+  { value: 7, label: 'Darker Color' },
+  { value: 9, label: 'Lighten', groupStart: true },
+  { value: 10, label: 'Screen' },
+  { value: 11, label: 'Color Dodge' },
+  { value: 12, label: 'Linear Dodge (Add)' },
+  { value: 13, label: 'Lighter Color' },
+  { value: 15, label: 'Overlay', groupStart: true },
+  { value: 16, label: 'Soft Light' },
+  { value: 17, label: 'Hard Light' },
+  { value: 18, label: 'Vivid Light' },
+  { value: 19, label: 'Linear Light' },
+  { value: 20, label: 'Pin Light' },
+  { value: 21, label: 'Hard Mix' },
+  { value: 23, label: 'Difference', groupStart: true },
+  { value: 24, label: 'Exclusion' },
+  { value: 25, label: 'Subtract' },
+  { value: 26, label: 'Divide' },
+  { value: 28, label: 'Hue', groupStart: true },
+  { value: 29, label: 'Saturation' },
+  { value: 30, label: 'Color' },
+  { value: 31, label: 'Luminosity' },
+];
+
+/** The real blend mode is Opacity's param 2; param 1 is a second param with the same display name. */
+export function isOpacityBlendModeParam(
+  matchName: string,
+  paramIndex: number,
+  kind: ClipEffectParamInfo['kind'],
+): boolean {
+  return matchName === 'AE.ADBE Opacity' && paramIndex === 2 && kind === 'number';
+}
+
+/** The duplicate "Blend Mode" (param 1, value 18 on a Normal clip) that Premiere's own panel never shows. */
+export function isHiddenDuplicateBlendParam(matchName: string, paramIndex: number): boolean {
+  return matchName === 'AE.ADBE Opacity' && paramIndex === 1;
+}
+
 function isBlendModeParamName(displayName: string): boolean {
   const n = displayName.trim().toLowerCase();
   return n === 'blend mode' || n === 'modo de mesclagem' || n === 'modo de fusao' || n === 'modo de fusão';

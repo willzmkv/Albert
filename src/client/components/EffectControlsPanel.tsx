@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowDown,
@@ -40,13 +40,23 @@ import {
   markInternalEffectDragDropped,
 } from '../workspace/effectDragBridge';
 import {
+  BLEND_MODE_OPTIONS,
   inferEffectParamBounds,
+  isHiddenDuplicateBlendParam,
   isKeyboardEditableTarget,
+  isNormalizedFramePoint,
+  isOpacityBlendModeParam,
   makeEffectKeyframeId,
   parseEffectKeyframeId,
   pruneValidEffectKeyframeIds,
   toggleEffectKeyframeSelection,
 } from './effectControlsHelpers';
+import { resolveHeaderTimecode } from './curvesTimelineHelpers';
+import { usePanelState } from '../state/usePanelState';
+import { Dropdown } from './PremiereMenu';
+
+// Survives tab switches (the panel unmounts when its tab is not active).
+let lastEcScrollTop = 0;
 import { useI18n } from '../useI18n';
 
 export interface EffectControlsPanelProps {
@@ -131,9 +141,9 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
   const setActiveTab = useAlbertStore((s) => s.setActiveTab);
   const registerClipEffectsSync = useAlbertStore((s) => s.registerClipEffectsSync);
 
-  const [expandedCompIndices, setExpandedCompIndices] = useState<Record<number, boolean>>(() =>
-    collectNonIntrinsicFlags(clipEffectsState?.components),
-  );
+  const [expandedByKey, setExpandedByKey] = usePanelState<Record<string, boolean>>('ec.expanded', {});
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const hasClipForScroll = Boolean(clipEffectsState?.clipNodeId);
   const [selectedForStack, setSelectedForStack] = useState<Record<number, boolean>>(() =>
     collectNonIntrinsicFlags(clipEffectsState?.components),
   );
@@ -328,7 +338,6 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
       lastClipIdRef.current = currentClipId;
       lastCompIndicesRef.current = nonIntrinsicIndices;
       setSelectedForStack({ ...nextDefaults });
-      setExpandedCompIndices({ ...nextDefaults });
       return;
     }
     const prevKnown = lastCompIndicesRef.current;
@@ -344,22 +353,13 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
       return merged;
     };
     setSelectedForStack(mergeFlags);
-    const validCompIndices = new Set(comps.map((c) => c.componentIndex));
-    setExpandedCompIndices((prev) => {
-      const merged: Record<number, boolean> = {};
-      for (const idx of validCompIndices) {
-        if (nonIntrinsicIndices.has(idx)) {
-          merged[idx] =
-            prevKnown.has(idx) && Object.prototype.hasOwnProperty.call(prev, idx)
-              ? Boolean(prev[idx])
-              : true;
-        } else if (Object.prototype.hasOwnProperty.call(prev, idx)) {
-          merged[idx] = Boolean(prev[idx]);
-        }
-      }
-      return merged;
-    });
   }, [clipEffectsState?.clipNodeId, compSignature]);
+
+  // Restore the list scroll position after returning to this tab.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = lastEcScrollTop;
+  }, [hasClipForScroll]);
 
   const selectedStackIndices = useMemo(
     () =>
@@ -377,10 +377,6 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
     if (ok) {
       setStackPresetName('');
     }
-  };
-
-  const toggleExpanded = (idx: number) => {
-    setExpandedCompIndices((prev) => ({ ...prev, [idx]: !prev[idx] }));
   };
 
   const toggleCheckedForStack = (idx: number) => {
@@ -513,13 +509,8 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
       )}
 
       <div className="edit-toolbar">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-          <SlidersHorizontal size={14} color="#3d8bff" />
-          <strong style={{ fontSize: 12, whiteSpace: 'nowrap' }}>Effect Controls</strong>
-          {clipEffectsState?.clipName && (
-            <span className="curves-pill">{clipEffectsState.clipName}</span>
-          )}
-        </div>
+        {/* The clip name lives in the timeline header below; keep this slot for layout balance. */}
+        <div style={{ minWidth: 0 }} />
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
           {selectedKfIds.length > 0 && (
             <button
@@ -584,7 +575,7 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
       )}
       {effectsStatusNote && <div className="effects-status-banner">{effectsStatusNote}</div>}
 
-      <div className="effects-body">
+      <div className="effects-body ec-root">
         {!clipEffectsState?.clipNodeId ? (
           <div className="empty-state" style={{ flex: 1 }}>
             <SlidersHorizontal size={28} color="#6e6e78" />
@@ -599,7 +590,13 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
             </div>
           </div>
         ) : (
-          <div className="effects-scroll">
+          <div
+            className="effects-scroll"
+            ref={scrollRef}
+            onScroll={(e) => {
+              lastEcScrollTop = e.currentTarget.scrollTop;
+            }}
+          >
             <form className="effects-stack-box" onSubmit={handleSaveStack}>
               <div className="curves-section-head">
                 <span style={{ fontWeight: 600, fontSize: 11 }}>
@@ -676,8 +673,8 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
                   {Math.round(clipEffectsState.fps)}fps
                 </span>
               </div>
+              <div className="ec-timeline-pane">
               <div className="ec-timeline-ruler">
-                <span>0.0s</span>
                 <div
                   className="ec-ruler-bar"
                   title={tx(
@@ -687,6 +684,10 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
                   onPointerDown={startPlayheadScrub}
                   {...blockHtml5DragProps}
                 >
+                  <span className="ec-ruler-label ec-ruler-label-start">0.0s</span>
+                  <span className="ec-ruler-label ec-ruler-label-end">
+                    {clipEffectsState.durationSeconds.toFixed(1)}s
+                  </span>
                   <div
                     className="ec-playhead-marker"
                     style={{ left: `${clamp01(clipEffectsState.playheadRatio ?? 0) * 100}%` }}
@@ -694,7 +695,19 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
                     <span className="ec-playhead-cap" />
                   </div>
                 </div>
-                <span>{clipEffectsState.durationSeconds.toFixed(1)}s</span>
+              </div>
+              <div
+                className="ec-clip-bar"
+                title={clipEffectsState.clipName ?? ''}
+                onPointerDown={startPlayheadScrub}
+                {...blockHtml5DragProps}
+              >
+                {clipEffectsState.clipName}
+                <div
+                  className="ec-playhead-marker"
+                  style={{ left: `${clamp01(clipEffectsState.playheadRatio ?? 0) * 100}%` }}
+                />
+              </div>
               </div>
             </div>
 
@@ -740,6 +753,8 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
                 const nth = (seenByKey.get(k) ?? 0) + 1;
                 seenByKey.set(k, nth);
                 const total = totalByKey.get(k) ?? 1;
+                const stateKey = `${k}${total > 1 ? `#${nth}` : ''}`;
+                const isExpanded = expandedByKey[stateKey] ?? !comp.isIntrinsic;
                 const movablePos = comp.isIntrinsic ? -1 : movableIndices.indexOf(comp.componentIndex);
                 const canMoveUp = movablePos > 0;
                 const canMoveDown = movablePos >= 0 && movablePos < movableIndices.length - 1;
@@ -754,7 +769,7 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
                     fps={clipEffectsState.fps}
                     seqWidth={clipEffectsState.sequenceWidth ?? 1920}
                     seqHeight={clipEffectsState.sequenceHeight ?? 1080}
-                    expanded={Boolean(expandedCompIndices[comp.componentIndex])}
+                    expanded={isExpanded}
                     checkedForStack={Boolean(selectedForStack[comp.componentIndex])}
                     canMoveUp={canMoveUp}
                     canMoveDown={canMoveDown}
@@ -779,7 +794,7 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
                         componentIndex: comp.componentIndex,
                       })
                     }
-                    onToggleExpanded={() => toggleExpanded(comp.componentIndex)}
+                    onToggleExpanded={() => setExpandedByKey((prev) => ({ ...prev, [stateKey]: !(prev[stateKey] ?? !comp.isIntrinsic) }))}
                     onToggleChecked={() => toggleCheckedForStack(comp.componentIndex)}
                     onMoveUp={() => moveByDelta(comp.componentIndex, -1)}
                     onMoveDown={() => moveByDelta(comp.componentIndex, 1)}
@@ -826,6 +841,14 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
                 );
               });
             })()}
+            <div className="ec-footer">
+              <span
+                className="ec-footer-timecode"
+                title={tx('Current sequence timecode', 'Timecode atual na sequência')}
+              >
+                {resolveHeaderTimecode(clipEffectsState)}
+              </span>
+            </div>
           </div>
         )}
       </div>
@@ -1306,6 +1329,7 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
   onOpenCurves,
 }) => {
   const { tx } = useI18n();
+  const stateKey = `${component.matchName || component.displayName}${instanceLabel ?? ''}`;
   const canReorder = !component.isIntrinsic && (canMoveUp || canMoveDown);
   return (
     <div
@@ -1326,6 +1350,7 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
       onDragEnd={onDragEndCard}
     >
       <div className="prop-group-header" style={{ justifyContent: 'space-between', gap: 6 }}>
+        <div className="ec-gh-left">
         <div
           style={{ display: 'flex', alignItems: 'center', gap: 5, flex: 1, minWidth: 0, cursor: 'pointer' }}
           onClick={() => {
@@ -1363,7 +1388,9 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
             {component.displayName}
           </span>
           {instanceLabel && <span className="curves-pill">{instanceLabel}</span>}
-          {component.isIntrinsic && <span className="curves-pill">{tx('Intrinsic', 'Nativo')}</span>}
+          {component.isIntrinsic && (
+            <span className="curves-pill ec-intrinsic-pill">{tx('Intrinsic', 'Nativo')}</span>
+          )}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
           {canReorder && (
@@ -1454,6 +1481,10 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
             </>
           )}
         </div>
+        </div>
+        <div className="ec-tl-fill" aria-hidden="true">
+          <div className="ec-playhead-marker" style={{ left: `${clamp01(playheadRatio) * 100}%` }} />
+        </div>
       </div>
 
       {expanded && (
@@ -1466,9 +1497,13 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
               )}
             </div>
           ) : (
-            component.properties.map((param) => (
+            component.properties
+              .filter((param) => !isHiddenDuplicateBlendParam(component.matchName, param.paramIndex))
+              .map((param) => (
               <EffectParamControl
                 key={param.paramIndex}
+                stateKey={stateKey}
+                componentMatchName={component.matchName}
                 clipNodeId={clipNodeId}
                 componentIndex={component.componentIndex}
                 param={param}
@@ -1499,6 +1534,8 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
 };
 
 interface EffectParamControlProps {
+  stateKey: string;
+  componentMatchName: string;
   clipNodeId: string;
   componentIndex: number;
   param: ClipEffectParamInfo;
@@ -1522,6 +1559,8 @@ interface EffectParamControlProps {
 }
 
 const EffectParamControl: React.FC<EffectParamControlProps> = ({
+  stateKey,
+  componentMatchName,
   clipNodeId,
   componentIndex,
   param,
@@ -1544,7 +1583,11 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
   onOpenCurves,
 }) => {
   const { tx } = useI18n();
-  const [curveCollapsed, setCurveCollapsed] = useState<boolean>(false);
+  const [openParams, setOpenParams] = usePanelState<Record<string, boolean>>('ec.openParams', {});
+  const paramStateKey = `${stateKey}|${param.paramIndex}`;
+  const detailOpen = Boolean(openParams[paramStateKey]);
+  const setDetailOpen = (update: (open: boolean) => boolean) =>
+    setOpenParams((prev) => ({ ...prev, [paramStateKey]: update(Boolean(prev[paramStateKey])) }));
   const [dragPreview, setDragPreview] = useState<CurveKeyframeDragPreview | null>(null);
   const laneRef = useRef<HTMLDivElement | null>(null);
   const cleanupSliderInteractionRef = useRef<(() => void) | null>(null);
@@ -1578,7 +1621,7 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
   }, [rawKfs, dragPreview, durationSeconds]);
 
   const hasCurveData = kfs.length >= 2 && param.kind !== 'opaque' && param.kind !== 'color';
-  const showCurveDrawer = hasCurveData && !curveCollapsed;
+  const showCurveDrawer = hasCurveData && detailOpen;
   const frameTolRatio =
     durationSeconds > 0 && fps > 0 ? Math.min(0.03, 0.75 / (durationSeconds * fps)) : 0.015;
   const hasKeyAtPlayhead = kfs.some(
@@ -1720,6 +1763,20 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
     .map((kf) => (kf.ticks ? makeEffectKeyframeId(componentIndex, param.paramIndex, String(kf.ticks)) : ''))
     .filter((id) => Boolean(id && selectedKfSet.has(id)));
 
+  const isBlendMode = isOpacityBlendModeParam(componentMatchName, param.paramIndex, param.kind);
+  const canExpand = !isBlendMode && (hasCurveData || param.kind === 'number' || param.kind === 'point2d');
+  const isNormalizedPoint = isNormalizedFramePoint(componentMatchName, param.paramIndex, param.kind);
+  const safeSeqW = isNormalizedPoint && seqWidth > 0 ? seqWidth : 1;
+  const safeSeqH = isNormalizedPoint && seqHeight > 0 ? seqHeight : 1;
+  const pt: [number, number] | null =
+    param.kind === 'point2d' && Array.isArray(param.value)
+      ? [
+          Number.isFinite(Number(param.value[0])) ? Number(param.value[0]) : 0.5,
+          Number.isFinite(Number(param.value[1])) ? Number(param.value[1]) : 0.5,
+        ]
+      : null;
+  const fmt = (n: number, digits: number) => Number(n.toFixed(digits));
+
   return (
     <div className="ec-param-wrap">
       <div className="ec-param-row">
@@ -1728,31 +1785,133 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
             <button
               type="button"
               className="ec-chevron-btn"
-              disabled={!hasCurveData}
-              style={{ opacity: hasCurveData ? 1 : 0.25 }}
+              disabled={!canExpand}
+              style={{ opacity: canExpand ? 1 : 0 }}
               title={
-                hasCurveData
-                  ? showCurveDrawer
-                    ? tx('Collapse curve graph', 'Recolher gráfico da curva')
-                    : tx('Expand curve graph', 'Expandir gráfico da curva')
-                  : tx(
-                      'No curve (0–1 keyframes or non-numeric type)',
-                      'Sem curva (0-1 keyframes ou tipo não numérico)',
-                    )
+                detailOpen
+                  ? tx('Collapse slider and curve graph', 'Recolher slider e gráfico da curva')
+                  : tx('Expand slider and curve graph', 'Expandir slider e gráfico da curva')
               }
-              onClick={() => setCurveCollapsed((v) => !v)}
+              aria-expanded={detailOpen}
+              onClick={() => setDetailOpen((v) => !v)}
             >
-              {showCurveDrawer ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+              {detailOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
             </button>
-            <button
-              type="button"
-              className={`ec-stopwatch-btn ${param.isTimeVarying ? 'active' : ''}`}
-              title={tx('Toggle Keyframes (Stopwatch)', 'Alternar Keyframes (Stopwatch)')}
-              onClick={() => send({ setTimeVarying: !param.isTimeVarying })}
-            >
-              <Clock size={11} />
-            </button>
-            {param.kind !== 'opaque' && (
+            {isBlendMode ? (
+              <span className="ec-stopwatch-spacer" aria-hidden="true" />
+            ) : (
+              <button
+                type="button"
+                className={`ec-stopwatch-btn ${param.isTimeVarying ? 'active' : ''}`}
+                title={tx('Toggle Keyframes (Stopwatch)', 'Alternar Keyframes (Stopwatch)')}
+                onClick={() => send({ setTimeVarying: !param.isTimeVarying })}
+              >
+                <Clock size={11} />
+              </button>
+            )}
+            <span className="ec-param-name" title={param.displayName}>
+              {param.displayName}
+            </span>
+
+            <div className="ec-inline-value">
+              {isBlendMode && (
+                <Dropdown
+                  className="ec-blend-dropdown"
+                  ariaLabel={tx('Blend Mode', 'Modo de mesclagem')}
+                  value={String(Math.round(numVal))}
+                  placeholder="Normal"
+                  options={BLEND_MODE_OPTIONS.map((o) => ({
+                    value: String(o.value),
+                    label: o.label,
+                    groupStart: o.groupStart,
+                  }))}
+                  onChange={(v) => send({ value: Number(v) })}
+                />
+              )}
+
+              {param.kind === 'number' && !isBlendMode && (
+                <input
+                  type="number"
+                  step={bounds.step}
+                  className="ec-val-input"
+                  value={fmt(numVal, 2)}
+                  onFocus={handleNumberFocus}
+                  onBlur={handleNumberBlur}
+                  onChange={(e) => {
+                    const v = parseFloat(e.target.value);
+                    if (Number.isFinite(v)) send({ value: v });
+                  }}
+                  {...blockHtml5DragProps}
+                />
+              )}
+
+              {param.kind === 'boolean' && (
+                <input
+                  type="checkbox"
+                  className="ec-val-check"
+                  checked={Boolean(param.value)}
+                  title={param.value ? tx('Enabled', 'Ativado') : tx('Disabled', 'Desativado')}
+                  onChange={(e) => send({ value: e.target.checked })}
+                  {...blockHtml5DragProps}
+                />
+              )}
+
+              {param.kind === 'color' && (
+                <>
+                  <input
+                    type="color"
+                    className="ec-color-swatch"
+                    value={rgba255ToHex(param.colorValue)}
+                    onChange={(e) =>
+                      send({ colorValue: hexToRgba255(e.target.value, param.colorValue?.[0] ?? 255) })
+                    }
+                    {...blockHtml5DragProps}
+                  />
+                  <span className="ec-color-hex">{rgba255ToHex(param.colorValue).toUpperCase()}</span>
+                </>
+              )}
+
+              {pt && (
+                <>
+                  <input
+                    type="number"
+                    step={1}
+                    className="ec-val-input"
+                    aria-label={`${param.displayName} X (px)`}
+                    value={fmt(pt[0] * safeSeqW, 1)}
+                    onFocus={handleNumberFocus}
+                    onBlur={handleNumberBlur}
+                    onChange={(e) => {
+                      const x = parseFloat(e.target.value);
+                      if (Number.isFinite(x)) send({ value: [x / safeSeqW, pt[1]] });
+                    }}
+                    {...blockHtml5DragProps}
+                  />
+                  <input
+                    type="number"
+                    step={1}
+                    className="ec-val-input"
+                    aria-label={`${param.displayName} Y (px)`}
+                    value={fmt(pt[1] * safeSeqH, 1)}
+                    onFocus={handleNumberFocus}
+                    onBlur={handleNumberBlur}
+                    onChange={(e) => {
+                      const y = parseFloat(e.target.value);
+                      if (Number.isFinite(y)) send({ value: [pt[0], y / safeSeqH] });
+                    }}
+                    {...blockHtml5DragProps}
+                  />
+                </>
+              )}
+
+              {param.kind === 'opaque' && (
+                <span className="ec-opaque-note">
+                  {tx('Custom plug-in parameter', 'Parâmetro customizado do plugin')}
+                </span>
+              )}
+            </div>
+
+            {param.kind !== 'opaque' && !isBlendMode && (
               <button
                 type="button"
                 className={`ec-kf-add-btn ${hasKeyAtPlayhead ? 'active' : ''}`}
@@ -1766,9 +1925,6 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
                 <span className="ec-kf-btn-diamond" />
               </button>
             )}
-            <span className="ec-param-name" title={param.displayName}>
-              {param.displayName}
-            </span>
             {selectedIdsInParam.length > 0 && (
               <button
                 type="button"
@@ -1801,14 +1957,15 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
                 aria-label={tx(`Reset ${param.displayName}`, `Resetar ${param.displayName}`)}
                 onClick={onResetParam}
               >
-                <RotateCcw size={10} />
+                <RotateCcw size={11} />
               </button>
             )}
           </div>
 
-          <div className="ec-param-value-area">
-            {param.kind === 'number' && (
-              <div className="ec-slider-row">
+          {detailOpen && param.kind === 'number' && (
+            <div className="ec-detail">
+              <div className="ec-detail-slider">
+                <span className="ec-detail-min">{fmt(sliderMin, 2)}</span>
                 <input
                   type="range"
                   min={sliderMin}
@@ -1819,130 +1976,59 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
                   onChange={(e) => send({ value: Number(e.target.value) })}
                   {...blockHtml5DragProps}
                 />
-                <input
-                  type="number"
-                  step={bounds.step}
-                  className="prop-input ec-num-input"
-                  value={Number(numVal.toFixed(2))}
-                  onFocus={handleNumberFocus}
-                  onBlur={handleNumberBlur}
-                  onChange={(e) => {
-                    const v = parseFloat(e.target.value);
-                    if (Number.isFinite(v)) send({ value: v });
-                  }}
-                  {...blockHtml5DragProps}
-                />
+                <span className="ec-detail-max">{fmt(sliderMax, 2)}</span>
               </div>
-            )}
+            </div>
+          )}
 
-            {param.kind === 'boolean' && (
-              <label className="toggle-label" style={{ paddingLeft: 18 }}>
-                <input
-                  type="checkbox"
-                  checked={Boolean(param.value)}
-                  onChange={(e) => send({ value: e.target.checked })}
-                  {...blockHtml5DragProps}
-                />
-                <span style={{ fontSize: 11 }}>
-                  {param.value ? tx('Enabled', 'Ativado') : tx('Disabled', 'Desativado')}
-                </span>
-              </label>
-            )}
-
-            {param.kind === 'color' && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 18 }}>
-                <input
-                  type="color"
-                  value={rgba255ToHex(param.colorValue)}
-                  onChange={(e) =>
-                    send({ colorValue: hexToRgba255(e.target.value, param.colorValue?.[0] ?? 255) })
-                  }
-                  {...blockHtml5DragProps}
-                />
-                <span style={{ fontSize: 10, color: '#9b9ba5', fontVariantNumeric: 'tabular-nums' }}>
-                  {rgba255ToHex(param.colorValue).toUpperCase()}
-                </span>
-              </div>
-            )}
-
-            {param.kind === 'point2d' && Array.isArray(param.value) && (() => {
-              const px = Number.isFinite(Number(param.value[0])) ? Number(param.value[0]) : 0.5;
-              const py = Number.isFinite(Number(param.value[1])) ? Number(param.value[1]) : 0.5;
-              const xMin = px < -0.5 ? Math.floor(px * 10) / 10 - 0.5 : -0.5;
-              const xMax = px > 1.5 ? Math.ceil(px * 10) / 10 + 0.5 : 1.5;
-              const yMin = py < -0.5 ? Math.floor(py * 10) / 10 - 0.5 : -0.5;
-              const yMax = py > 1.5 ? Math.ceil(py * 10) / 10 + 0.5 : 1.5;
-
+          {detailOpen &&
+            pt &&
+            (() => {
+              const rawSpan = Math.max(seqWidth > 0 ? seqWidth : 1920, seqHeight > 0 ? seqHeight : 1080) / 2;
+              const xMin = isNormalizedPoint
+                ? pt[0] < -0.5 ? Math.floor(pt[0] * 10) / 10 - 0.5 : -0.5
+                : Math.min(-rawSpan, Math.floor(pt[0] - 200));
+              const xMax = isNormalizedPoint
+                ? pt[0] > 1.5 ? Math.ceil(pt[0] * 10) / 10 + 0.5 : 1.5
+                : Math.max(rawSpan, Math.ceil(pt[0] + 200));
+              const yMin = isNormalizedPoint
+                ? pt[1] < -0.5 ? Math.floor(pt[1] * 10) / 10 - 0.5 : -0.5
+                : Math.min(-rawSpan, Math.floor(pt[1] - 200));
+              const yMax = isNormalizedPoint
+                ? pt[1] > 1.5 ? Math.ceil(pt[1] * 10) / 10 + 0.5 : 1.5
+                : Math.max(rawSpan, Math.ceil(pt[1] + 200));
+              const sliderStep = isNormalizedPoint ? 0.002 : 1;
               return (
-                <div className="ec-point-wrap">
-                  <div className="ec-point-axis-row">
+                <div className="ec-detail">
+                  <div className="ec-detail-slider">
                     <span className="ec-axis-tag">X</span>
                     <input
                       type="range"
                       min={xMin}
                       max={xMax}
-                      step={0.002}
-                      value={px}
+                      step={sliderStep}
+                      value={pt[0]}
                       onPointerDown={startSliderInteraction}
-                      onChange={(e) => send({ value: [Number(e.target.value), py] })}
+                      onChange={(e) => send({ value: [Number(e.target.value), pt[1]] })}
                       {...blockHtml5DragProps}
                     />
-                    <input
-                      type="number"
-                      step={0.005}
-                      className="prop-input ec-num-input"
-                      value={Number(px.toFixed(3))}
-                      onFocus={handleNumberFocus}
-                      onBlur={handleNumberBlur}
-                      onChange={(e) => {
-                        const x = parseFloat(e.target.value);
-                        if (Number.isFinite(x)) send({ value: [x, py] });
-                      }}
-                      {...blockHtml5DragProps}
-                    />
-                    <span className="ec-point-px" title={tx('X position in sequence pixels', 'Posição X em pixels na sequência')}>
-                      {Math.round(px * seqWidth)}px
-                    </span>
                   </div>
-                  <div className="ec-point-axis-row">
+                  <div className="ec-detail-slider">
                     <span className="ec-axis-tag">Y</span>
                     <input
                       type="range"
                       min={yMin}
                       max={yMax}
-                      step={0.002}
-                      value={py}
+                      step={sliderStep}
+                      value={pt[1]}
                       onPointerDown={startSliderInteraction}
-                      onChange={(e) => send({ value: [px, Number(e.target.value)] })}
+                      onChange={(e) => send({ value: [pt[0], Number(e.target.value)] })}
                       {...blockHtml5DragProps}
                     />
-                    <input
-                      type="number"
-                      step={0.005}
-                      className="prop-input ec-num-input"
-                      value={Number(py.toFixed(3))}
-                      onFocus={handleNumberFocus}
-                      onBlur={handleNumberBlur}
-                      onChange={(e) => {
-                        const y = parseFloat(e.target.value);
-                        if (Number.isFinite(y)) send({ value: [px, y] });
-                      }}
-                      {...blockHtml5DragProps}
-                    />
-                    <span className="ec-point-px" title={tx('Y position in sequence pixels', 'Posição Y em pixels na sequência')}>
-                      {Math.round(py * seqHeight)}px
-                    </span>
                   </div>
                 </div>
               );
             })()}
-
-            {param.kind === 'opaque' && (
-              <div style={{ fontSize: 10, color: '#6e6e78', paddingLeft: 18 }}>
-                {tx('Custom plug-in parameter', 'Parâmetro customizado do plugin')}
-              </div>
-            )}
-          </div>
         </div>
 
         <div

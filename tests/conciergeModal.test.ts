@@ -34,7 +34,7 @@ import {
   getActiveInternalEffectDrag,
 } from '../src/client/workspace/effectDragBridge';
 import { SettingsModal } from '../src/client/components/SettingsModal';
-import { TopBar } from '../src/client/components/TopBar';
+import { AppMenu } from '../src/client/components/AppMenu';
 import { WorkspaceCommandBar } from '../src/client/components/WorkspaceCommandBar';
 import { useAlbertStore } from '../src/client/state/useAlbertStore';
 
@@ -157,7 +157,7 @@ describe('Concierge Modal & Store Integration', () => {
     }
   });
 
-  it('renders custom Concierge shortcut dynamically in TopBar and SettingsModal recorder', () => {
+  it('renders custom Concierge shortcut dynamically in AppMenu and SettingsModal recorder', () => {
     const prevCfg = useAlbertStore.getState().config;
     const prevSettings = useAlbertStore.getState().settingsOpen;
     try {
@@ -177,7 +177,7 @@ describe('Concierge Modal & Store Integration', () => {
       expect(settingsHtml).toContain('Atualizações');
       expect(settingsHtml).toContain('albert-update.json');
 
-      const topBarHtml = renderToStaticMarkup(React.createElement(TopBar));
+      const topBarHtml = renderToStaticMarkup(React.createElement(AppMenu));
       expect(topBarHtml).toContain('(Alt+Space)');
       expect(topBarHtml).not.toContain('(Ctrl+K)');
     } finally {

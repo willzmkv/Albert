@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Columns2,
   GripVertical,
+  Minus,
   Plus,
   Redo2,
   RefreshCw,
@@ -60,8 +61,7 @@ import {
   parsePositionAxisInput,
   parseRotationInput,
   parseScaleInput,
-  resizeTimelineWindowEnd,
-  resizeTimelineWindowStart,
+  resizeTimelineWindowEdgeAnchored,
   resolveDefaultControlId,
   resolveDefaultSegmentIndex,
   resolveHeaderTimecode,
@@ -70,6 +70,7 @@ import {
   resolveRowKeyframeNavigation,
   resolveSelectedTargetControls,
   revealRatioInTimelineWindow,
+  zoomTimelineWindowAtAnchor,
   type CurvesLayoutPrefs,
   type CurvesPaneId,
   type MarqueeLaneGeometry,
@@ -1891,10 +1892,8 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
       const deltaRatio = (clientX - startX) / trackWidth;
       if (mode === 'pan') {
         setViewWindow(panTimelineWindow(initial, deltaRatio));
-      } else if (mode === 'start') {
-        setViewWindow(resizeTimelineWindowStart(initial, deltaRatio));
       } else {
-        setViewWindow(resizeTimelineWindowEnd(initial, deltaRatio));
+        setViewWindow(resizeTimelineWindowEdgeAnchored(initial, mode, deltaRatio, playheadRatio));
       }
     };
 
@@ -1936,6 +1935,37 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
     const jumped = panTimelineWindowToCenter(viewWindow, clickRatio);
     setViewWindow(jumped);
     startPanZoomDrag(e, 'pan', jumped);
+  };
+
+  const handleTimelineWheel = (e: React.WheelEvent<HTMLElement>) => {
+    if (!hasVideoClip) return;
+    const absX = Math.abs(e.deltaX);
+    const absY = Math.abs(e.deltaY);
+    if (zoom > 1.01 && absX > absY && absX > 0) {
+      const width = Math.max(120, e.currentTarget.clientWidth);
+      const span = viewWindow.end - viewWindow.start;
+      const deltaRatio = (e.deltaX / width) * span;
+      setViewWindow((prev) => panTimelineWindow(prev, deltaRatio));
+      return;
+    }
+    if (e.shiftKey && zoom > 1.01 && absY > 0) {
+      const width = Math.max(120, e.currentTarget.clientWidth);
+      const span = viewWindow.end - viewWindow.start;
+      const deltaRatio = (e.deltaY / width) * span;
+      setViewWindow((prev) => panTimelineWindow(prev, deltaRatio));
+      return;
+    }
+    if (absY > 0) {
+      if (e.cancelable) e.preventDefault();
+      const clampedDelta = Math.max(-240, Math.min(240, e.deltaY));
+      const factor = Math.exp(-clampedDelta * 0.0025);
+      setViewWindow((prev) => zoomTimelineWindowAtAnchor(prev, factor, playheadRatio));
+    }
+  };
+
+  const zoomTimelineByStep = (factor: number) => {
+    if (!hasVideoClip) return;
+    setViewWindow((prev) => zoomTimelineWindowAtAnchor(prev, factor, playheadRatio));
   };
 
   const canResetAllTransform = Boolean(
@@ -2035,7 +2065,21 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
   };
 
   const handleCurvesRootKeyDown = (e: KeyboardEvent | React.KeyboardEvent) => {
-    if (isKeyboardEditableTarget(e.target)) return;
+    if (e.defaultPrevented || isKeyboardEditableTarget(e.target)) return;
+    const hasAccel = (e.ctrlKey || e.metaKey) && !e.altKey;
+    const lowerKey = typeof e.key === 'string' ? e.key.toLowerCase() : '';
+    if (hasAccel && lowerKey === 'z' && !e.shiftKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      void undo({ scope: 'curves' });
+      return;
+    }
+    if (hasAccel && ((lowerKey === 'z' && e.shiftKey) || (lowerKey === 'y' && !e.shiftKey))) {
+      e.preventDefault();
+      e.stopPropagation();
+      void redo({ scope: 'curves' });
+      return;
+    }
     if (e.key === 'Delete' || e.key === 'Backspace') {
       if (canDeleteSelectedKeyframes && selectedKeyframeDeleteTargets.length > 0) {
         e.preventDefault();
@@ -2056,17 +2100,31 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
   handleCurvesRootKeyDownRef.current = handleCurvesRootKeyDown;
 
   useEffect(() => {
+    if (!curvesSyncActive) return;
     const onWindowKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Delete' && e.key !== 'Backspace' && e.key !== 'Escape') return;
+      if (e.defaultPrevented) return;
+      const lowerKey = typeof e.key === 'string' ? e.key.toLowerCase() : '';
+      const isUndoRedoKey =
+        (e.ctrlKey || e.metaKey) && !e.altKey && (lowerKey === 'z' || lowerKey === 'y');
+      const isNavOrDelete =
+        e.key === 'Delete' || e.key === 'Backspace' || e.key === 'Escape';
+      if (!isUndoRedoKey && !isNavOrDelete) return;
       const rootEl = rootRef.current;
       if (!rootEl) return;
       const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
-      if (!activeEl || !rootEl.contains(activeEl)) return;
+      const isBodyFocus =
+        !activeEl ||
+        activeEl === document.body ||
+        activeEl === document.documentElement;
+      const focusAllowed = isUndoRedoKey
+        ? isBodyFocus || rootEl.contains(activeEl)
+        : Boolean(activeEl && rootEl.contains(activeEl));
+      if (!focusAllowed) return;
       handleCurvesRootKeyDownRef.current(e);
     };
     window.addEventListener('keydown', onWindowKeyDown);
     return () => window.removeEventListener('keydown', onWindowKeyDown);
-  }, []);
+  }, [curvesSyncActive]);
 
   const eraseTargetRows = useMemo(
     () =>
@@ -2817,8 +2875,8 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                             title={
                               row.isTimeVarying || row.anchors.length > 0
                                 ? tx(
-                                    `Reset ${row.spec.label} to default and clear keyframes`,
-                                    `Resetar ${row.spec.label} para padrão e remover keyframes`,
+                                    `Reset ${row.spec.label} to default at playhead (keeps keyframes)`,
+                                    `Resetar ${row.spec.label} para padrão no playhead (mantém keyframes)`,
                                   )
                                 : tx(
                                     `Reset ${row.spec.label} to default`,
@@ -2840,19 +2898,24 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                                 ...prev,
                                 [row.spec.id]: (prev[row.spec.id] ?? 0) + 1,
                               }));
+                              const hasAnims = row.isTimeVarying || row.anchors.length > 0;
                               if (
                                 !activeTransform &&
-                                !row.isTimeVarying &&
-                                row.anchors.length === 0 &&
+                                !hasAnims &&
                                 valuesMatch(row.value, row.spec.defaultValue)
                               ) {
                                 return;
                               }
-                              const hadAnims = row.isTimeVarying || row.anchors.length > 0;
+                              if (
+                                hasAnims &&
+                                row.keyAtPlayhead &&
+                                valuesMatch(row.keyAtPlayhead.value, row.spec.defaultValue)
+                              ) {
+                                return;
+                              }
                               void setCurvesTransformParam({
                                 clipNodeId: clipNodeId ?? undefined,
                                 controlId: row.spec.id,
-                                ...(hadAnims ? { setTimeVarying: false } : {}),
                                 value: row.spec.defaultValue,
                               });
                             }}
@@ -2891,18 +2954,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                   <div
                     ref={timelineScrollRef}
                     className="curves-lanes-viewport"
-                    onWheel={(e) => {
-                      if (
-                        zoom > 1.01 &&
-                        Math.abs(e.deltaX) > Math.abs(e.deltaY) &&
-                        Math.abs(e.deltaX) > 0
-                      ) {
-                        const width = Math.max(120, e.currentTarget.clientWidth);
-                        const span = viewWindow.end - viewWindow.start;
-                        const deltaRatio = (e.deltaX / width) * span;
-                        setViewWindow((prev) => panTimelineWindow(prev, deltaRatio));
-                      }
-                    }}
+                    onWheel={handleTimelineWheel}
                   >
                     <div
                       ref={timelineCanvasRef}
@@ -3065,16 +3117,34 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                     <div
                       className={`curves-panzoom-bar ${zoom > 1.01 ? 'is-zoomed' : ''}`}
                       title={tx(
-                        `Timeline viewport (${zoom.toFixed(1)}x) — drag center to pan, edge handles to zoom, or double-click for 1x`,
-                        `Janela da timeline (${zoom.toFixed(1)}x) — arraste o centro para mover, as alças circulares para zoom ou clique duplo para 1x`,
+                        `Timeline viewport (${zoom.toFixed(1)}x) — wheel or +/- zooms at playhead, drag handles to adjust, or double-click track for 1x`,
+                        `Janela da timeline (${zoom.toFixed(1)}x) — roda do mouse ou +/- amplia na agulha, alças ajustam ou clique duplo na barra para 1x`,
                       )}
-                      onDoubleClick={() => setViewWindow({ start: 0, end: 1 })}
+                      onWheel={handleTimelineWheel}
                       {...blockHtml5DragProps}
                     >
+                      <button
+                        type="button"
+                        className="curves-panzoom-btn"
+                        disabled={!hasVideoClip || zoom <= 1.005}
+                        title={tx(
+                          'Zoom out timeline at playhead',
+                          'Reduzir zoom da timeline na posição da agulha',
+                        )}
+                        aria-label={tx('Zoom out timeline', 'Reduzir zoom da timeline')}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          zoomTimelineByStep(1 / 1.35);
+                        }}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                      >
+                        <Minus size={10} />
+                      </button>
                       <div
                         ref={panZoomTrackRef}
                         className="curves-panzoom-track"
                         onPointerDown={handlePanZoomTrackPointerDown}
+                        onDoubleClick={() => setViewWindow({ start: 0, end: 1 })}
                         {...blockHtml5DragProps}
                       >
                         <div
@@ -3099,8 +3169,8 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                           className="curves-panzoom-handle curves-panzoom-handle-left"
                           style={{ left: `${viewWindow.start * 100}%` }}
                           title={tx(
-                            'Drag to adjust timeline start and zoom',
-                            'Arraste para ajustar início e zoom da timeline',
+                            'Drag to zoom timeline at playhead / adjust start',
+                            'Arraste para ampliar na agulha / ajustar início',
                           )}
                           aria-label={tx(
                             'Left timeline zoom handle',
@@ -3114,8 +3184,8 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                           className="curves-panzoom-handle curves-panzoom-handle-right"
                           style={{ left: `${viewWindow.end * 100}%` }}
                           title={tx(
-                            'Drag to adjust timeline end and zoom',
-                            'Arraste para ajustar fim e zoom da timeline',
+                            'Drag to zoom timeline at playhead / adjust end',
+                            'Arraste para ampliar na agulha / ajustar fim',
                           )}
                           aria-label={tx(
                             'Right timeline zoom handle',
@@ -3125,6 +3195,23 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                           {...blockHtml5DragProps}
                         />
                       </div>
+                      <button
+                        type="button"
+                        className="curves-panzoom-btn"
+                        disabled={!hasVideoClip || zoom >= 7.99}
+                        title={tx(
+                          'Zoom in timeline at playhead',
+                          'Ampliar timeline na posição da agulha',
+                        )}
+                        aria-label={tx('Zoom in timeline', 'Ampliar zoom da timeline')}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          zoomTimelineByStep(1.35);
+                        }}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                      >
+                        <Plus size={10} />
+                      </button>
                     </div>
                   )}
                 </div>
@@ -3211,18 +3298,18 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                 <button
                   type="button"
                   className="icon-btn curves-seg-icon-btn"
-                  title={tx('Undo in Premiere (Ctrl/Cmd+Z)', 'Desfazer no Premiere (Ctrl/Cmd+Z)')}
+                  title={tx('Undo (Ctrl/Cmd+Z)', 'Desfazer (Ctrl/Cmd+Z)')}
                   aria-label={tx('Undo', 'Desfazer')}
-                  onClick={() => void undo()}
+                  onClick={() => void undo({ scope: 'curves' })}
                 >
                   <Undo2 size={12} />
                 </button>
                 <button
                   type="button"
                   className="icon-btn curves-seg-icon-btn"
-                  title={tx('Redo in Premiere (Ctrl/Cmd+Shift+Z)', 'Refazer no Premiere (Ctrl/Cmd+Shift+Z)')}
+                  title={tx('Redo (Ctrl/Cmd+Shift+Z)', 'Refazer (Ctrl/Cmd+Shift+Z)')}
                   aria-label={tx('Redo', 'Refazer')}
-                  onClick={() => void redo()}
+                  onClick={() => void redo({ scope: 'curves' })}
                 >
                   <Redo2 size={12} />
                 </button>

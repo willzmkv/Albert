@@ -946,6 +946,118 @@ export function resizeTimelineWindowEnd(
   };
 }
 
+/**
+ * Zooms the visible timeline window by `zoomFactor` (> 1 zooms in, < 1 zooms out),
+ * keeping `anchorRatio` (the playhead needle) pinned at its horizontal screen position
+ * when visible, or centering on `anchorRatio` when zooming in while offscreen.
+ */
+export function zoomTimelineWindowAtAnchor(
+  win: TimelineViewportWindow,
+  zoomFactor: number,
+  anchorRatio: number,
+): TimelineViewportWindow {
+  const norm = normalizeTimelineWindow(win);
+  const span = norm.end - norm.start;
+  const factor = Number.isFinite(zoomFactor) && zoomFactor > 0 ? zoomFactor : 1;
+  if (Math.abs(factor - 1) <= 1e-6) return norm;
+
+  const nextSpan = Math.max(MIN_TIMELINE_WINDOW_SPAN, Math.min(1, span / factor));
+  if (nextSpan >= 0.9999) {
+    return { start: 0, end: 1 };
+  }
+
+  const target = clamp01(anchorRatio);
+  const isAnchorVisible = target >= norm.start - 1e-6 && target <= norm.end + 1e-6;
+  if (isAnchorVisible) {
+    const localFrac = clamp01((target - norm.start) / Math.max(MIN_TIMELINE_WINDOW_SPAN, span));
+    const nextStart = Math.max(0, Math.min(1 - nextSpan, target - localFrac * nextSpan));
+    return normalizeTimelineWindow({
+      start: nextStart,
+      end: nextStart + nextSpan,
+    });
+  }
+
+  // When playhead is outside the current zoomed slice: zooming in focuses back onto the needle,
+  // whereas zooming out expands from the current viewport center.
+  const pivot = nextSpan < span ? target : (norm.start + norm.end) * 0.5;
+  const nextStart = Math.max(0, Math.min(1 - nextSpan, pivot - nextSpan * 0.5));
+  return normalizeTimelineWindow({
+    start: nextStart,
+    end: nextStart + nextSpan,
+  });
+}
+
+/**
+ * Resizes either edge handle (`'start'` or `'end'`) of the timeline pan/zoom bar while
+ * keeping `anchorRatio` (the playhead needle) anchored proportionally when it sits strictly
+ * inside the current viewport window, falling back to single-edge resize otherwise.
+ */
+export function resizeTimelineWindowEdgeAnchored(
+  initial: TimelineViewportWindow,
+  edge: 'start' | 'end',
+  deltaRatio: number,
+  anchorRatio?: number,
+): TimelineViewportWindow {
+  const norm = normalizeTimelineWindow(initial);
+  const span = norm.end - norm.start;
+  const delta = Number.isFinite(deltaRatio) ? deltaRatio : 0;
+  const fallback =
+    edge === 'start'
+      ? resizeTimelineWindowStart(norm, delta)
+      : resizeTimelineWindowEnd(norm, delta);
+
+  if (typeof anchorRatio !== 'number' || !Number.isFinite(anchorRatio)) {
+    return fallback;
+  }
+
+  const target = clamp01(anchorRatio);
+  const interiorPad = Math.max(1e-4, span * 0.02);
+  if (target <= norm.start + interiorPad || target >= norm.end - interiorPad) {
+    return fallback;
+  }
+
+  const anchorFrac = (target - norm.start) / span;
+  const remFrac = 1 - anchorFrac;
+
+  if (edge === 'start') {
+    const rawNextStart = norm.start + delta;
+    if (rawNextStart >= target - 1e-6) {
+      const nextStart = Math.max(
+        0,
+        Math.min(1 - MIN_TIMELINE_WINDOW_SPAN, target - anchorFrac * MIN_TIMELINE_WINDOW_SPAN),
+      );
+      return normalizeTimelineWindow({
+        start: nextStart,
+        end: nextStart + MIN_TIMELINE_WINDOW_SPAN,
+      });
+    }
+    const rawSpan = (target - rawNextStart) / anchorFrac;
+    const clampedSpan = Math.max(MIN_TIMELINE_WINDOW_SPAN, Math.min(1, rawSpan));
+    const nextStart = Math.max(0, Math.min(target - anchorFrac * MIN_TIMELINE_WINDOW_SPAN, rawNextStart));
+    const rawEnd = Math.max(rawNextStart + clampedSpan, rawNextStart + rawSpan);
+    const nextEnd = Math.min(1, Math.max(nextStart + MIN_TIMELINE_WINDOW_SPAN, rawEnd));
+    return normalizeTimelineWindow({ start: nextStart, end: nextEnd });
+  }
+
+  const rawNextEnd = norm.end + delta;
+  if (rawNextEnd <= target + 1e-6) {
+    const nextStart = Math.max(
+      0,
+      Math.min(1 - MIN_TIMELINE_WINDOW_SPAN, target - anchorFrac * MIN_TIMELINE_WINDOW_SPAN),
+    );
+    return normalizeTimelineWindow({
+      start: nextStart,
+      end: nextStart + MIN_TIMELINE_WINDOW_SPAN,
+    });
+  }
+  const rawSpan = (rawNextEnd - target) / remFrac;
+  const clampedSpan = Math.max(MIN_TIMELINE_WINDOW_SPAN, Math.min(1, rawSpan));
+  const nextEnd = Math.min(1, Math.max(target + remFrac * MIN_TIMELINE_WINDOW_SPAN, rawNextEnd));
+  const rawStart = Math.min(rawNextEnd - clampedSpan, rawNextEnd - rawSpan);
+  const nextStart = Math.max(0, Math.min(nextEnd - MIN_TIMELINE_WINDOW_SPAN, rawStart));
+  return normalizeTimelineWindow({ start: nextStart, end: nextEnd });
+}
+
 /** Centers the current zoomed window around `centerRatio` while clamping to `[0, 1]`. */
 export function panTimelineWindowToCenter(
   initial: TimelineViewportWindow,

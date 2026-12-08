@@ -17,6 +17,7 @@ import {
   applyBakedCurveAction,
   getAnimatedPropertiesAction,
   resetCurveSegmentAction,
+  restoreCurvesTransformSnapshotAction,
 } from './curvesHost';
 import {
   applyEffectPayloadFileAction,
@@ -199,6 +200,9 @@ $.albert = {
   }),
   resetCurveSegment: wrapCall(function (opts) {
     return resetCurveSegmentAction(opts);
+  }),
+  restoreCurvesTransformSnapshot: wrapCall(function (opts) {
+    return restoreCurvesTransformSnapshotAction(opts);
   }),
   pickFolderDialog: wrapCall(function (opts) {
     var start = opts && opts.initialPath ? new Folder(String(opts.initialPath)) : null;

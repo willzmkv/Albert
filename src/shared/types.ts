@@ -847,3 +847,43 @@ export interface SequenceFramePreviewResult {
   errorCode?: string;
   message?: string;
 }
+
+export interface CurveBackupRecord {
+  rangeStartTicks: string;
+  rangeEndTicks: string;
+  originalKeys: AnimatedKeyframeSnapshot[];
+}
+
+export interface CurvesKeyframeSnapshot {
+  ticks: string;
+  value: unknown;
+  colorValue?: [number, number, number, number];
+  interp: number;
+}
+
+export interface CurvesParamSnapshot {
+  paramIndex: number;
+  kind: string;
+  value: unknown;
+  colorValue?: [number, number, number, number];
+  isTimeVarying: boolean;
+  keyframes: CurvesKeyframeSnapshot[];
+}
+
+export interface CurvesHistoryState {
+  clipNodeId: string;
+  componentIndex: number;
+  transformExisted: boolean;
+  params: CurvesParamSnapshot[];
+  curveMetaEntries: Record<string, CurveSegmentMetaRecord | null>;
+  curveBackupEntries: Record<string, CurveBackupRecord | null>;
+  curveStatusReadout: string | null;
+}
+
+export interface CurvesUndoEntry {
+  clipNodeId: string;
+  componentIndex: number;
+  label: string;
+  before: CurvesHistoryState;
+  after: CurvesHistoryState;
+}

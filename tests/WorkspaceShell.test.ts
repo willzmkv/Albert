@@ -20,8 +20,8 @@ vi.mock('../src/client/state/useAlbertStore', async (importOriginal) => {
 
 import { App } from '../src/client/App';
 import { EffectsPanel } from '../src/client/components/EffectsPanel';
-import { TopBar } from '../src/client/components/TopBar';
-import { computeTopBarLayout } from '../src/client/components/topBarLayout';
+import { AppMenu } from '../src/client/components/AppMenu';
+import { buildGlobalMenuEntries } from '../src/client/globalMenu';
 import { ValetSlotEditorModal } from '../src/client/components/ValetSlotEditorModal';
 import { useAlbertStore } from '../src/client/state/useAlbertStore';
 import {
@@ -201,11 +201,9 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
       expect(populatedCtrlHtml).toContain('ec-kf-diamond');
       expect(populatedCtrlHtml).toContain('aria-label="Restaurar efeito Motion"');
       expect(populatedCtrlHtml).toContain('aria-label="Apagar keyframes selecionados"');
-      // TopBar tracks both focused active tab and open companion tab in workspace
-      expect(ctrlCurvesHtml).toContain('tab-btn active');
-      expect(ctrlCurvesHtml).toContain('tab-btn in-pane');
-      expect(ctrlCurvesHtml).toContain('2×');
+      // Standalone strip keeps Concierge reachable; both panes render their own tab bar
       expect(ctrlCurvesHtml).toContain('aria-label="Abrir Concierge"');
+      expect(ctrlCurvesHtml.match(/class="ws-pane-bar"/g)?.length).toBeGreaterThanOrEqual(2);
       // Pure PointerEvents: no HTML5 draggable anywhere on empty Effect Controls + Curves shell
       expect(ctrlCurvesHtml).not.toContain('draggable="true"');
     } finally {
@@ -268,7 +266,9 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
       expect(cmdHtml).toContain('albert ❯');
       expect(cmdHtml).toContain('split r curves');
       expect(cmdHtml).toContain('auto curves');
-      expect(cmdHtml).toContain('aria-label="Rotacionar orientação do split"');
+      // Pane actions now live in the Premiere-style panel menu (≡) instead of icon buttons.
+      expect(cmdHtml).toContain('aria-label="Menu do painel"');
+      expect(cmdHtml).toContain('class="ws-tab-menu"');
 
       // 5. Etiquette + Folio preset & Concierge TopBar integration
       const etqFolio = createWorkspacePreset('etiquette-folio');
@@ -319,9 +319,9 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
     expect(css).toContain('background: var(--bg-base);');
     expect(css).toContain('.curves-root:not(.curves-stacked):not(.curves-narrow) .curves-scroll-body');
     expect(css).toContain('.curves-root.curves-compact-360 .curves-timeline-grid');
-    expect(css).toContain('.ws-group.ws-pane-compact .ws-add-popover');
+    expect(css).toContain('.ws-tab-menu');
+    expect(css).toContain('.pm-layer');
     expect(css).toContain('.ws-group.ws-pane-compact .ec-timeline-header');
-    expect(css).toContain('.tab-label {');
     expect(css).toContain('@media (max-width: 470px)');
     expect(css).toContain('.ec-external-drop-overlay');
     expect(css).toContain('.concierge-modal');
@@ -519,7 +519,7 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
     }
   });
 
-  it('renders the official tuxedo SVG mark in TopBar and keeps favicon offline', () => {
+  it('renders the official tuxedo SVG mark in the standalone strip and keeps favicon offline', () => {
     const html = renderToStaticMarkup(React.createElement(App));
     expect(html).toContain('class="brand-logo-svg"');
     expect(html).not.toContain('class="brand-dot"');
@@ -954,79 +954,58 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
     }
   });
 
-  it('keeps brand-pill and module tabs locked in non-wrapping .topbar-lead even when selection badges are visible', () => {
-    const prevState = useAlbertStore.getState();
-    try {
-      useAlbertStore.setState({
-        selectionRaw: {
-          hasSequence: true,
-          sequenceID: 'seq-1',
-          sequenceName: 'Main',
-          editableClips: [{ nodeId: 'm1', name: 'MOGRT', controls: [] }, { nodeId: 'm2', name: 'MOGRT 2', controls: [] }],
-        } as unknown as ReturnType<typeof useAlbertStore.getState>['selectionRaw'],
-        clipEffectsState: {
-          hasClip: true,
-          clipName: 'C0563.MP4',
-          components: [{}, {}],
-        } as unknown as ReturnType<typeof useAlbertStore.getState>['clipEffectsState'],
-        animatedPropsState: {
-          hasClip: true,
-          properties: [{}, {}],
-        } as unknown as ReturnType<typeof useAlbertStore.getState>['animatedPropsState'],
-      });
-      const html = renderToStaticMarkup(React.createElement(TopBar));
-      expect(html).toContain('<div class="topbar-lead"><div class="brand-pill"');
-      expect(html).toContain('<span class="tab-badge">2</span>');
-
-      const css = fs.readFileSync(
-        path.resolve(__dirname, '../src/client/styles/theme.css'),
-        'utf8',
-      );
-      expect(css).toMatch(/\.topbar\s*\{[^}]*flex-wrap:\s*nowrap/s);
-      expect(css).toMatch(/\.topbar-lead\s*\{[^}]*flex-wrap:\s*nowrap/s);
-      expect(css).toMatch(/\.brand-pill\s*\{[^}]*flex-shrink:\s*0/s);
-      expect(css).toMatch(/\.tab-badge\s*\{[^}]*flex-shrink:\s*0/s);
-    } finally {
-      useAlbertStore.setState({
-        selectionRaw: prevState.selectionRaw,
-        clipEffectsState: prevState.clipEffectsState,
-        animatedPropsState: prevState.animatedPropsState,
-      });
-    }
+  it('lists every module with live badge counts and marks the open ones in the global menu', () => {
+    const noop = () => undefined;
+    const entries = buildGlobalMenuEntries({
+      tx: (en) => en,
+      openModules: new Set(['browse', 'controls'] as const),
+      badgeCounts: { edit: 2, controls: 3, curves: 0 },
+      paneCount: 2,
+      savedLayouts: [{ id: 'p1', name: 'Mine' }],
+      favoritesOnly: true,
+      scanning: false,
+      conciergeShortcut: 'Ctrl+K',
+      actions: {
+        focusModule: noop,
+        applyBuiltinLayout: noop,
+        saveLayout: () => true,
+        applySavedLayout: noop,
+        deleteSavedLayout: noop,
+        openConcierge: noop,
+        setFavoritesOnly: noop,
+        addFolder: noop,
+        refreshLibraries: noop,
+        openSettings: noop,
+      },
+    });
+    const byId = new Map(
+      entries.flatMap((e) => (e.type === 'separator' ? [] : [[e.id, e] as const])),
+    );
+    expect(byId.get('module-edit')).toMatchObject({ label: 'Edit (2)', checked: false });
+    expect(byId.get('module-controls')).toMatchObject({ label: 'Effect Controls (3)', checked: true });
+    expect(byId.get('module-curves')).toMatchObject({ label: 'Curves', checked: false });
+    expect(byId.get('module-valet')).toBeDefined();
+    expect(byId.get('favorites-only')).toMatchObject({ checked: true });
+    expect(byId.get('concierge')).toMatchObject({ shortcut: 'Ctrl+K' });
+    const layouts = byId.get('layouts');
+    expect(layouts?.label).toBe('Layouts (2 panes)');
+    const ids = (layouts?.children ?? []).flatMap((e) => (e.type === 'separator' ? [] : [e.id]));
+    expect(ids).toEqual(
+      expect.arrayContaining(['layout-studio', 'layout-saved-p1', 'layout-delete', 'layout-save']),
+    );
   });
 
-  it('switches TopBar seamlessly from full labels -> icon-only -> + overflow menu across all widths without wrapping', () => {
-    const badges = { edit: 1, controls: 3, curves: 2 };
-
-    // 1. Wide desktop panel: full labeled mode
-    const wide = computeTopBarLayout(1240, 'controls', badges, 2);
-    expect(wide.mode).toBe('full');
-    expect(wide.showTabLabels).toBe(true);
-    expect(wide.showBrandText).toBe(true);
-    expect(wide.overflowModules).toEqual([]);
-    expect(wide.overflowOptions).toEqual([]);
-
-    // 2. Medium Premiere width (~900px where screenshot previously wrapped onto 2 lines):
-    //    all 8 tool icons + all options stay on ONE line
-    const medium = computeTopBarLayout(900, 'browse', badges, 1);
-    expect(medium.mode).toBe('icons');
-    expect(medium.showTabLabels).toBe(false);
-    expect(medium.visibleModules).toHaveLength(8);
-    expect(medium.overflowModules).toEqual([]);
-    expect(medium.overflowOptions).toEqual([]);
-
-    // 3. Narrow portrait panel (~420px): shows subset of tool icons + '+' overflow button, keeping activeTab directly visible
-    const portrait = computeTopBarLayout(420, 'valet', badges, 1);
-    expect(portrait.mode).toBe('overflow');
-    expect(portrait.visibleModules).toContain('valet');
-    expect(portrait.overflowModules.length).toBeGreaterThan(0);
-    expect(portrait.overflowOptions).toEqual([]);
-
-    // 4. Ultra-narrow sidebar (~280px): keeps Concierge/Settings on row and folds secondary options into '+' menu
-    const tiny = computeTopBarLayout(280, 'curves', badges, 1);
-    expect(tiny.mode).toBe('overflow');
-    expect(tiny.visibleModules).toContain('curves');
-    expect(tiny.overflowModules.length).toBeGreaterThan(0);
-    expect(tiny.overflowOptions).toEqual(['layouts', 'favorites', 'addFolder', 'refresh']);
+  it('renders only the slim standalone strip (no module tabs) outside Premiere', () => {
+    useAlbertStore.setState({ inPremiere: false });
+    const html = renderToStaticMarkup(React.createElement(AppMenu));
+    expect(html).toContain('class="app-strip"');
+    expect(html).toContain('<div class="brand-pill"');
+    expect(html).not.toContain('tab-btn');
+    const css = fs.readFileSync(
+      path.resolve(__dirname, '../src/client/styles/theme.css'),
+      'utf8',
+    );
+    expect(css).toContain('.app-strip {');
+    expect(css).not.toContain('.topbar {');
   });
 });

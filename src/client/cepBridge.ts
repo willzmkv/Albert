@@ -3,6 +3,7 @@ import type {
   AnimatedKeyframeSnapshot,
   AnimatedPropertiesState,
   ClipEffectsSelectionState,
+  CurvesParamSnapshot,
   EffectPresetComponentSnapshot,
   EffectStackPreset,
   EtiquetteHostState,
@@ -27,6 +28,7 @@ import type {
 } from '../shared/types';
 import { getNodeModule, isNodeAvailable } from '../node/fsBridge';
 import { normalizeAlbertLanguage, pickLocale } from '../shared/i18n';
+import { cepPathToFs } from '../shared/cepPaths';
 
 let activeCepBridgeLanguage: AlbertLanguage = 'en';
 
@@ -296,13 +298,7 @@ function evalRawScript(cep: CepRuntime, script: string): Promise<string> {
 function resolveExtensionJsxFile(cep: CepRuntime): string {
   const fs = getNodeModule('fs');
   const path = getNodeModule('path');
-  let extDir = cep.getSystemPath?.('extension') ?? '';
-  if (/^file:\/\//i.test(extDir)) {
-    try {
-      extDir = decodeURI(extDir);
-    } catch {}
-    extDir = extDir.replace(/^file:\/\/(?:localhost)?/i, '').replace(/^\/([A-Za-z]:)/, '$1');
-  }
+  const extDir = cepPathToFs(cep.getSystemPath?.('extension') ?? '');
   const primary = extDir ? path.join(extDir, 'jsx', 'albert-ppro.jsx').replace(/\\/g, '/') : '';
   if (primary && fs.existsSync(primary)) {
     return primary;
@@ -1042,6 +1038,11 @@ export const hostApi = {
     rangeEndTicks: string;
     originalKeys: AnimatedKeyframeSnapshot[];
   }) => callJsx<{ ok: boolean; totalKeys: number }>('resetCurveSegment', payload),
+  restoreCurvesTransformSnapshot: (payload: {
+    clipNodeId?: string;
+    componentIndex: number;
+    params: CurvesParamSnapshot[];
+  }) => callJsx<{ ok: boolean; restoredCount: number }>('restoreCurvesTransformSnapshot', payload),
   getInstalledEffects: () => callJsx<InstalledEffectsCatalog>('getInstalledEffects'),
   getClipEffectsState: () => callJsx<ClipEffectsSelectionState>('getClipEffectsState'),
   applyInstalledEffect: (payload: {

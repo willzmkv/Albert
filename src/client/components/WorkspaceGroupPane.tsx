@@ -1,22 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import {
-  Activity,
-  ArrowUpRight,
-  AudioLines,
-  Columns2,
-  LayoutGrid,
-  Maximize2,
-  Minimize2,
-  NotebookPen,
-  Plus,
-  RotateCw,
-  Rows2,
-  Sliders,
-  SlidersHorizontal,
-  Wand2,
-  Wrench,
-  X,
-} from 'lucide-react';
+import { Menu as MenuIcon } from 'lucide-react';
 import { useAlbertStore } from '../state/useAlbertStore';
 import {
   addTabToGroup,
@@ -41,6 +24,7 @@ import { EffectsPanel } from './EffectsPanel';
 import { EtiquettePanel } from './EtiquettePanel';
 import { FolioPanel } from './FolioPanel';
 import { ValetPanel } from './ValetPanel';
+import { MenuButton, type MenuEntry } from './PremiereMenu';
 import { useI18n } from '../useI18n';
 
 const blockHtml5DragProps = {
@@ -50,17 +34,6 @@ const blockHtml5DragProps = {
     e.stopPropagation();
   },
 };
-
-function ModuleIcon({ module }: { module: WorkspaceModuleId }) {
-  if (module === 'browse') return <LayoutGrid size={11} />;
-  if (module === 'edit') return <Sliders size={11} />;
-  if (module === 'controls') return <SlidersHorizontal size={11} />;
-  if (module === 'curves') return <Activity size={11} />;
-  if (module === 'etiquette') return <AudioLines size={11} />;
-  if (module === 'folio') return <NotebookPen size={11} />;
-  if (module === 'valet') return <Wrench size={11} />;
-  return <Wand2 size={11} />;
-}
 
 export interface WorkspaceGroupPaneProps {
   group: WorkspaceGroupNode;
@@ -121,10 +94,8 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
 }) => {
   const { lang, tx } = useI18n();
   const setWorkspace = useAlbertStore((s) => s.setWorkspace);
-  const [menuOpen, setMenuOpen] = useState(false);
   const [paneWidthTier, setPaneWidthTier] = useState<'wide' | 'narrow' | 'compact'>('wide');
   const groupRef = useRef<HTMLDivElement | null>(null);
-  const menuWrapRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     registerGroupElement(group.id, groupRef.current);
@@ -146,24 +117,6 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
     return () => obs?.disconnect();
   }, []);
 
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onPointerDown = (ev: PointerEvent) => {
-      if (menuWrapRef.current && !menuWrapRef.current.contains(ev.target as Node)) {
-        setMenuOpen(false);
-      }
-    };
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') setMenuOpen(false);
-    };
-    window.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [menuOpen]);
-
   const activeSpec =
     workspace.tabsById[group.activeTabId] ??
     workspace.tabsById[group.tabIds[0]];
@@ -178,7 +131,6 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
   };
 
   const handleQuickSplit = (direction: SplitDirection, mod?: WorkspaceModuleId) => {
-    setMenuOpen(false);
     const targetMod = mod ?? resolveCompanionModule();
     setWorkspace((prev) =>
       splitGroup(
@@ -192,7 +144,6 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
   };
 
   const handleAutoBspSplit = (mod: WorkspaceModuleId) => {
-    setMenuOpen(false);
     const hostEl = groupRef.current?.closest('.workspace-host') as HTMLElement | null;
     const viewport = {
       width: hostEl?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 960),
@@ -212,7 +163,6 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
   };
 
   const handleAddTab = (mod: WorkspaceModuleId) => {
-    setMenuOpen(false);
     setWorkspace((prev) => addTabToGroup(prev, group.id, createWorkspaceTabForState(prev, mod)));
   };
 
@@ -248,6 +198,90 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
       ),
     );
   };
+
+  const moduleEntries = (
+    prefix: string,
+    onPick: (mod: WorkspaceModuleId) => void,
+  ): MenuEntry[] =>
+    MODULE_CHOICES.map((m) => ({
+      id: `${prefix}-${m.id}`,
+      label: m.label,
+      onSelect: () => onPick(m.id),
+    }));
+
+  const canCloseActive = totalTabsCount > 1 && Boolean(activeSpec);
+  const panelMenuEntries: MenuEntry[] = [
+    {
+      id: 'split-right',
+      label: tx('Split Right', 'Split Direito'),
+      shortcut: 'Alt+\\',
+      onSelect: () => handleQuickSplit('horizontal'),
+    },
+    {
+      id: 'split-down',
+      label: tx('Split Down', 'Split Abaixo'),
+      shortcut: 'Alt+-',
+      onSelect: () => handleQuickSplit('vertical'),
+    },
+    ...(hasMultipleGroups
+      ? [
+          {
+            id: 'rotate-split',
+            label: tx('Rotate Split', 'Rotacionar Split'),
+            shortcut: 'Alt+O',
+            onSelect: handleRotateParent,
+          },
+        ]
+      : []),
+    ...(group.tabIds.length >= 2
+      ? [
+          {
+            id: 'unstack-tab',
+            label: tx('Unstack Tab', 'Desacoplar Aba'),
+            onSelect: handleUnstackActive,
+          },
+        ]
+      : []),
+    {
+      id: 'toggle-zoom',
+      label: isMaximized ? tx('Restore Panel', 'Restaurar Painel') : tx('Maximize Panel', 'Maximizar Painel'),
+      shortcut: 'Alt+Z',
+      onSelect: () => onToggleZoom(group.id),
+    },
+    { type: 'separator' },
+    {
+      id: 'open-tab',
+      label: tx('Open as Tab', 'Abrir como Aba'),
+      children: moduleEntries('tab', handleAddTab),
+    },
+    {
+      id: 'split-right-with',
+      label: tx('Split Right With', 'Split Direito Com'),
+      children: moduleEntries('sr', (m) => handleQuickSplit('horizontal', m)),
+    },
+    {
+      id: 'split-down-with',
+      label: tx('Split Down With', 'Split Abaixo Com'),
+      children: moduleEntries('sd', (m) => handleQuickSplit('vertical', m)),
+    },
+    {
+      id: 'auto-tile',
+      label: tx('Auto-Tile', 'Auto-Tile'),
+      shortcut: 'Alt+T',
+      children: moduleEntries('auto', handleAutoBspSplit),
+    },
+    ...(canCloseActive && activeSpec
+      ? ([
+          { type: 'separator' },
+          {
+            id: 'close-tab',
+            label: tx('Close Tab', 'Fechar Aba'),
+            shortcut: 'Alt+W',
+            onSelect: () => onCloseTab(group.id, activeSpec.id),
+          },
+        ] as MenuEntry[])
+      : []),
+  ];
 
   const paneClasses = [
     'ws-group',
@@ -306,21 +340,15 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
                 }}
                 {...blockHtml5DragProps}
               >
-                <ModuleIcon module={spec.module} />
                 <span className="ws-tab-title">{title}</span>
-                {canClose && (
-                  <button
-                    type="button"
-                    className="ws-tab-close"
-                    title={tx(`Close ${title} (Alt+W)`, `Fechar ${title} (Alt+W)`)}
-                    aria-label={tx(`Close ${title}`, `Fechar ${title}`)}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onCloseTab(group.id, tabId);
-                    }}
+                {active && (
+                  <MenuButton
+                    className="ws-tab-menu"
+                    label={tx('Panel menu', 'Menu do painel')}
+                    entries={panelMenuEntries}
                   >
-                    <X size={10} />
-                  </button>
+                    <MenuIcon size={13} />
+                  </MenuButton>
                 )}
               </div>
             );
@@ -344,169 +372,6 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
             {...blockHtml5DragProps}
           />
         )}
-
-        <div className="ws-pane-actions">
-          <div className="ws-add-menu-wrap" ref={menuWrapRef}>
-            <button
-              type="button"
-              className={`ws-pane-btn ${menuOpen ? 'active' : ''}`}
-              title={tx(
-                'Open tab or split pane with another module',
-                'Abrir aba ou dividir painel com outro módulo',
-              )}
-              aria-label={tx('Split and new tab menu', 'Menu de split e nova aba')}
-              onClick={(e) => {
-                e.stopPropagation();
-                setMenuOpen((v) => !v);
-              }}
-            >
-              <Plus size={11} />
-            </button>
-            {menuOpen && (
-              <div className="ws-add-popover" role="menu" onClick={(e) => e.stopPropagation()}>
-                <div className="ws-add-section-label">
-                  {tx('Auto-Tile (Largest Pane · Alt+T)', 'Auto-Tile (Maior Painel · Alt+T)')}
-                </div>
-                <div className="ws-add-row">
-                  {MODULE_CHOICES.map((m) => (
-                    <button
-                      key={`auto-${m.id}`}
-                      type="button"
-                      className="ws-add-chip"
-                      onClick={() => handleAutoBspSplit(m.id)}
-                    >
-                      {m.label}
-                    </button>
-                  ))}
-                </div>
-                <div className="ws-add-section-label">{tx('Split Right →', 'Split Direito →')}</div>
-                <div className="ws-add-row">
-                  {MODULE_CHOICES.map((m) => (
-                    <button
-                      key={`sr-${m.id}`}
-                      type="button"
-                      className="ws-add-chip"
-                      onClick={() => handleQuickSplit('horizontal', m.id)}
-                    >
-                      {m.label}
-                    </button>
-                  ))}
-                </div>
-                <div className="ws-add-section-label">{tx('Split Down ↓', 'Split Abaixo ↓')}</div>
-                <div className="ws-add-row">
-                  {MODULE_CHOICES.map((m) => (
-                    <button
-                      key={`sd-${m.id}`}
-                      type="button"
-                      className="ws-add-chip"
-                      onClick={() => handleQuickSplit('vertical', m.id)}
-                    >
-                      {m.label}
-                    </button>
-                  ))}
-                </div>
-                <div className="ws-add-section-label">
-                  {tx('Stack Tab in This Frame', 'Empilhar Aba Neste Quadro')}
-                </div>
-                <div className="ws-add-row">
-                  {MODULE_CHOICES.map((m) => (
-                    <button
-                      key={`tab-${m.id}`}
-                      type="button"
-                      className="ws-add-chip"
-                      onClick={() => handleAddTab(m.id)}
-                    >
-                      {m.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <button
-            type="button"
-            className="ws-pane-btn"
-            title={tx('Split Right (Alt+\\)', 'Split Direito (Alt+\\)')}
-            aria-label={tx('Split pane horizontally', 'Dividir painel horizontalmente')}
-            onClick={(e) => {
-              e.stopPropagation();
-              handleQuickSplit('horizontal');
-            }}
-          >
-            <Columns2 size={11} />
-          </button>
-
-          <button
-            type="button"
-            className="ws-pane-btn"
-            title={tx('Split Down (Alt+-)', 'Split Abaixo (Alt+-)')}
-            aria-label={tx('Split pane vertically', 'Dividir painel verticalmente')}
-            onClick={(e) => {
-              e.stopPropagation();
-              handleQuickSplit('vertical');
-            }}
-          >
-            <Rows2 size={11} />
-          </button>
-
-          {hasMultipleGroups && (
-            <button
-              type="button"
-              className="ws-pane-btn"
-              title={tx(
-                'Rotate Split (Horizontal ↔ Vertical · Alt+O)',
-                'Rotacionar Split (Horizontal ↔ Vertical · Alt+O)',
-              )}
-              aria-label={tx('Rotate split orientation', 'Rotacionar orientação do split')}
-              onClick={(e) => {
-                e.stopPropagation();
-                handleRotateParent();
-              }}
-            >
-              <RotateCw size={11} />
-            </button>
-          )}
-
-          {group.tabIds.length >= 2 && (
-            <button
-              type="button"
-              className="ws-pane-btn"
-              title={tx(
-                'Unstack active tab into a new side pane',
-                'Desacoplar aba ativa para novo painel ao lado',
-              )}
-              aria-label={tx('Unstack active tab', 'Desacoplar aba ativa')}
-              onClick={(e) => {
-                e.stopPropagation();
-                handleUnstackActive();
-              }}
-            >
-              <ArrowUpRight size={11} />
-            </button>
-          )}
-
-          <button
-            type="button"
-            className={`ws-pane-btn ${isMaximized ? 'active' : ''}`}
-            title={
-              isMaximized
-                ? tx('Restore panes (Alt+Z)', 'Restaurar painéis (Alt+Z)')
-                : tx('Maximize pane (Alt+Z)', 'Maximizar painel (Alt+Z)')
-            }
-            aria-label={
-              isMaximized
-                ? tx('Restore pane zoom', 'Restaurar zoom do painel')
-                : tx('Maximize pane', 'Maximizar painel')
-            }
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleZoom(group.id);
-            }}
-          >
-            {isMaximized ? <Minimize2 size={11} /> : <Maximize2 size={11} />}
-          </button>
-        </div>
       </header>
 
       <div className="ws-pane-body">

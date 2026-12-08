@@ -26,6 +26,7 @@ import {
   markdownToDoc,
 } from '../../shared/folioMarkdown';
 import { useAlbertStore } from '../state/useAlbertStore';
+import { usePanelState } from '../state/usePanelState';
 import { FolioRichEditor } from './FolioRichEditor';
 import { useI18n } from '../useI18n';
 
@@ -71,11 +72,11 @@ export const FolioPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
   const getFolioPlayheadForChip = useAlbertStore((s) => s.getFolioPlayheadForChip);
   const jumpToFolioChip = useAlbertStore((s) => s.jumpToFolioChip);
 
-  const [drawerView, setDrawerView] = useState<FolioDrawerView>('notes');
-  const [drawerOpen, setDrawerOpen] = useState(true);
+  const [drawerView, setDrawerView] = usePanelState<FolioDrawerView>('folio.drawerView', 'notes');
+  const [drawerOpen, setDrawerOpen] = usePanelState('folio.drawerOpen', true);
   const [searchText, setSearchText] = useState('');
   const [draftMd, setDraftMd] = useState('');
-  const [rawMode, setRawMode] = useState(false);
+  const [rawMode, setRawMode] = usePanelState('folio.rawMode', false);
   const [seqMenuOpen, setSeqMenuOpen] = useState(false);
   const [renameValue, setRenameValue] = useState('');
   const [renaming, setRenaming] = useState(false);

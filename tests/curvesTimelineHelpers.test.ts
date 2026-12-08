@@ -30,9 +30,11 @@ import {
   parsePositionAxisInput,
   parseRotationInput,
   parseScaleInput,
+  resizeTimelineWindowEdgeAnchored,
   resizeTimelineWindowEnd,
   resizeTimelineWindowStart,
   resolveDeleteOrUnbakeAction,
+  zoomTimelineWindowAtAnchor,
   resolveHeaderTimecode,
   resolvePillDisplayState,
   resolvePillEditOutcome,
@@ -1111,5 +1113,53 @@ describe('curvesTimelineHelpers', () => {
     expect(marqueeResult.anchorTicksByControl.position).toEqual([String(TPF_30 * 31)]);
     expect(marqueeResult.anchorTicksByControl.scale).toEqual([String(TPF_30 * 31)]);
     expect(marqueeResult.primaryControlId).toBe('position');
+  });
+
+  it('zooms timeline anchored on playhead needle across wheel steps and panzoom edge handle drags', () => {
+    // 1. Zooming in from 1x keeps the playhead needle at its exact horizontal fraction
+    const step1 = zoomTimelineWindowAtAnchor({ start: 0, end: 1 }, 2, 0.72);
+    expect(step1.end - step1.start).toBeCloseTo(0.5, 6);
+    expect((0.72 - step1.start) / (step1.end - step1.start)).toBeCloseTo(0.72, 6);
+
+    const step2 = zoomTimelineWindowAtAnchor(step1, 2, 0.72);
+    expect(step2.end - step2.start).toBeCloseTo(0.25, 6);
+    expect((0.72 - step2.start) / (step2.end - step2.start)).toBeCloseTo(0.72, 6);
+
+    // Zooming out from zoomed state restores full 1x cleanly
+    const zoomedOut = zoomTimelineWindowAtAnchor(step2, 0.1, 0.72);
+    expect(zoomedOut).toEqual({ start: 0, end: 1 });
+
+    // 2. When playhead needle is offscreen, zooming IN centers straight onto the needle
+    const focused = zoomTimelineWindowAtAnchor({ start: 0.05, end: 0.35 }, 1.5, 0.8);
+    expect(focused.start).toBeLessThan(0.8);
+    expect(focused.end).toBeGreaterThan(0.8);
+    expect((focused.start + focused.end) / 2).toBeCloseTo(0.8, 5);
+
+    // Zooming OUT when offscreen widens from current center cleanly without teleporting
+    const widened = zoomTimelineWindowAtAnchor({ start: 0.1, end: 0.3 }, 0.5, 0.8);
+    expect((widened.start + widened.end) / 2).toBeCloseTo(0.2, 5);
+    expect(widened.end - widened.start).toBeCloseTo(0.4, 5);
+
+    // 3. Anchored edge handle drag keeps dragged edge under pointer AND needle pinned proportionally
+    const rightAnchored = resizeTimelineWindowEdgeAnchored({ start: 0, end: 1 }, 'end', -0.15, 0.7);
+    expect(rightAnchored.end).toBeCloseTo(0.85, 6);
+    expect(rightAnchored.start).toBeCloseTo(0.35, 6);
+    expect((0.7 - rightAnchored.start) / (rightAnchored.end - rightAnchored.start)).toBeCloseTo(0.7, 6);
+
+    const leftAnchored = resizeTimelineWindowEdgeAnchored({ start: 0, end: 1 }, 'start', 0.35, 0.7);
+    expect(leftAnchored.start).toBeCloseTo(0.35, 6);
+    expect(leftAnchored.end).toBeCloseTo(0.85, 6);
+    expect((0.7 - leftAnchored.start) / (leftAnchored.end - leftAnchored.start)).toBeCloseTo(0.7, 6);
+
+    // Pulling past the needle clamps safely around the needle at 8x max zoom instead of hiding it
+    const maxZoomed = resizeTimelineWindowEdgeAnchored({ start: 0, end: 1 }, 'end', -0.95, 0.7);
+    expect(maxZoomed.end - maxZoomed.start).toBeCloseTo(MIN_TIMELINE_WINDOW_SPAN, 6);
+    expect(maxZoomed.start).toBeLessThan(0.7);
+    expect(maxZoomed.end).toBeGreaterThan(0.7);
+
+    // Falling back when needle sits outside zoomed window uses single-edge behavior
+    const outsideFallback = resizeTimelineWindowEdgeAnchored({ start: 0.4, end: 0.9 }, 'end', -0.2, 0.1);
+    expect(outsideFallback.start).toBeCloseTo(0.4, 6);
+    expect(outsideFallback.end).toBeCloseTo(0.7, 6);
   });
 });

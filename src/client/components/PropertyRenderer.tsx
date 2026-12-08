@@ -8,6 +8,7 @@ import {
 } from '../../shared/types';
 import { useAlbertStore } from '../state/useAlbertStore';
 import { useI18n } from '../useI18n';
+import { PmSelect } from './PremiereMenu';
 
 function rgb01ToHex(rgb: RgbaColor01): string {
   const hex = (n: number) => Math.max(0, Math.min(255, Math.round(n * 255))).toString(16).padStart(2, '0');
@@ -86,7 +87,7 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
         />
         <div className="text-style-bar">
           {tv.canEditFont && (
-            <select
+            <PmSelect
               className="prop-select"
               style={{ flex: 2 }}
               value={tv.fontFamily}
@@ -100,7 +101,7 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
                   {f}
                 </option>
               ))}
-            </select>
+            </PmSelect>
           )}
           {tv.canEditSize && (
             <input
@@ -131,7 +132,7 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
               >
                 <i>I</i>
               </button>
-              <select
+              <PmSelect
                 className="prop-select"
                 style={{ width: 92 }}
                 value={tv.variant}
@@ -144,7 +145,7 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
                 <option value="normal">Normal</option>
                 <option value="all_caps">AA</option>
                 <option value="small_caps">Aa</option>
-              </select>
+              </PmSelect>
             </>
           )}
         </div>
@@ -203,7 +204,7 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
             <span className="prop-label">{node.name}</span>
             {resetBtn}
           </div>
-          <select
+          <PmSelect
             className="prop-select"
             value={currentVal}
             onChange={(e) => updatePropertyValue(node, 'dropdown', Number(e.target.value))}
@@ -216,7 +217,7 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
                 {opt}
               </option>
             ))}
-          </select>
+          </PmSelect>
         </div>
       );
     }

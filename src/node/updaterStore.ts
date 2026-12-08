@@ -14,6 +14,7 @@ import {
   validateUpdaterManifest,
 } from '../shared/updaterRules';
 import type { UpdaterConfig, UpdaterManifest } from '../shared/types';
+import { cepPathToFs } from '../shared/cepPaths';
 
 export type HttpsGetFn = typeof HttpsTypes.get;
 
@@ -53,7 +54,7 @@ function resolveDefaultExtRoot(): string {
   const cep = (globalThis as { __adobe_cep__?: { getSystemPath?: (type: string) => string } }).__adobe_cep__;
   const cepPath = cep?.getSystemPath?.('extension');
   if (typeof cepPath === 'string' && cepPath.trim()) {
-    return cepPath;
+    return cepPathToFs(cepPath);
   }
   return proc?.cwd?.() || '.';
 }

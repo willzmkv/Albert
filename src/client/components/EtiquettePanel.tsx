@@ -16,7 +16,9 @@ import {
   ETIQUETTE_TARGET_PRESETS,
 } from '../../shared/etiquetteDsp';
 import { useAlbertStore } from '../state/useAlbertStore';
+import { usePanelState } from '../state/usePanelState';
 import { useI18n } from '../useI18n';
+import { PmSelect } from './PremiereMenu';
 
 const blockHtml5DragProps = {
   draggable: false as const,
@@ -46,7 +48,7 @@ export const EtiquettePanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
 
   const [selectedTracks, setSelectedTracks] = useState<number[]>([]);
   const [lastSequenceId, setLastSequenceId] = useState<string | null>(null);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = usePanelState('etq.advancedOpen', false);
 
   useEffect(() => {
     if (!isVisibleInWorkspace || !inPremiere) return;
@@ -335,7 +337,7 @@ export const EtiquettePanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
           {prefs.mode === 'track' && (
             <div className="etq-dest-select-row">
               <label htmlFor="etq-dest-track">{tx('Target track', 'Trilha destino')}</label>
-              <select
+              <PmSelect
                 id="etq-dest-track"
                 className="prop-input"
                 value={prefs.destIndex ?? ''}
@@ -351,7 +353,7 @@ export const EtiquettePanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
                     {t.name} {t.locked ? tx('(locked)', '(bloqueada)') : ''}
                   </option>
                 ))}
-              </select>
+              </PmSelect>
             </div>
           )}
 

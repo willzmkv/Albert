@@ -811,4 +811,75 @@ describe('CurvesPanel renderToStaticMarkup states', () => {
     expect(curvesSrc).toContain('sameViewportPasses > 2');
     expect((curvesSrc.match(/new ResizeObserver\(/g) ?? []).length).toBe(1);
   });
+
+  it('preserves keyframes in per-property reset tooltip/action, adds needle-anchored zoom controls, and binds Ctrl+Z/Ctrl+Shift+Z', () => {
+    const prev = snapshotStore();
+    try {
+      const t0 = 0;
+      const t1 = TPF_30 * 45;
+      useAlbertStore.setState({
+        activeTab: 'curves',
+        clipEffectsState: {
+          hasSequence: true,
+          clipNodeId: 'clip-reset-ui',
+          clipName: 'ResetUI.mp4',
+          trackLabel: 'V1',
+          mediaType: 'video',
+          durationSeconds: 3,
+          fps: 30,
+          playheadRatio: 0.5,
+          components: [
+            {
+              componentIndex: 1,
+              displayName: 'Transform',
+              matchName: 'AE.ADBE Geometry2',
+              mediaType: 'video',
+              isIntrinsic: false,
+              properties: [
+                {
+                  paramIndex: 1,
+                  displayName: 'Position',
+                  kind: 'point2d',
+                  value: [0.75, 0.75],
+                  isTimeVarying: true,
+                  keyCount: 2,
+                  keyframes: [
+                    { ticks: String(t0), offsetRatio: 0, relSeconds: 0, value: [0.5, 0.5], interp: 0 },
+                    { ticks: String(t1), offsetRatio: 0.5, relSeconds: 1.5, value: [0.75, 0.75], interp: 0 },
+                  ],
+                },
+                { paramIndex: 3, displayName: 'Scale Height', kind: 'number', value: 120, isTimeVarying: false, keyCount: 0 },
+                { paramIndex: 7, displayName: 'Rotation', kind: 'number', value: 0, isTimeVarying: false, keyCount: 0 },
+                { paramIndex: 8, displayName: 'Opacity', kind: 'number', value: 100, isTimeVarying: false, keyCount: 0 },
+              ],
+            },
+          ],
+        },
+        selectedTransformByClip: { 'clip-reset-ui': 1 },
+      });
+
+      const html = renderToStaticMarkup(React.createElement(CurvesPanel));
+      expect(html).toContain('Resetar Position para padrão no playhead (mantém keyframes)');
+      expect(html).not.toContain('remover keyframes');
+      expect(html).toContain('aria-label="Reduzir zoom da timeline"');
+      expect(html).toContain('aria-label="Ampliar zoom da timeline"');
+
+      const curvesSrc = fs.readFileSync(
+        path.resolve(__dirname, '../src/client/components/CurvesPanel.tsx'),
+        'utf8',
+      );
+      // Row reset must never pass setTimeVarying: false (that belongs only to Effect-level reset)
+      const rowResetBlock = curvesSrc.match(/className="curves-row-reset-btn"[\s\S]*?<RotateCcw/)?.[0] ?? '';
+      expect(rowResetBlock).toContain('setCurvesTransformParam');
+      expect(rowResetBlock).not.toContain('setTimeVarying: false');
+
+      // Keyboard shortcut & wheel/edge zoom wiring
+      expect(curvesSrc).toContain("undo({ scope: 'curves' })");
+      expect(curvesSrc).toContain("redo({ scope: 'curves' })");
+      expect(curvesSrc).toContain('zoomTimelineWindowAtAnchor(prev, factor, playheadRatio)');
+      expect(curvesSrc).toContain('resizeTimelineWindowEdgeAnchored(initial, mode, deltaRatio, playheadRatio)');
+    } finally {
+      restoreStore(prev);
+    }
+  });
 });

@@ -40,6 +40,7 @@ import type {
   TrayItem,
 } from '../../shared/types';
 import { useAlbertStore } from '../state/useAlbertStore';
+import { usePanelState } from '../state/usePanelState';
 import {
   ALBERT_EFFECT_DND_MIME,
   clearInternalEffectDrag,
@@ -48,6 +49,7 @@ import {
   type EffectDragPayload,
 } from '../workspace/effectDragBridge';
 import { pickLocale, useI18n } from '../useI18n';
+import { PmSelect } from './PremiereMenu';
 import { TraysSubView } from './TraysSubView';
 
 export type EffectsSubView = 'presets' | 'catalog' | 'plates' | 'trays';
@@ -262,21 +264,27 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
     }
   }, [subView, traysItems.length, refreshTrays]);
 
-  const [filterDrawerOpen, setFilterDrawerOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
+  const [filterDrawerOpen, setFilterDrawerOpen] = usePanelState('fx.filterDrawerOpen', false);
+  const [searchQuery, setSearchQuery] = usePanelState('fx.searchQuery', '');
 
-  const [catalogViewMode, setCatalogViewMode] = useState<'tree' | 'flat'>('tree');
-  const [kindFilter, setKindFilter] = useState<KindFilter>('all');
-  const [vendorFilter, setVendorFilter] = useState<string>('all');
+  const [catalogViewMode, setCatalogViewMode] = usePanelState<'tree' | 'flat'>('fx.catalogViewMode', 'tree');
+  const [kindFilter, setKindFilter] = usePanelState<KindFilter>('fx.kindFilter', 'all');
+  const [vendorFilter, setVendorFilter] = usePanelState<string>('fx.vendorFilter', 'all');
   const [visibleLimit, setVisibleLimit] = useState<number>(120);
   const [catalogPresetName, setCatalogPresetName] = useState<string>('');
 
-  const [presetSourceFilter, setPresetSourceFilter] = useState<'all' | 'albert' | 'prfpset'>('all');
-  const [presetFolderFilter, setPresetFolderFilter] = useState<string>('all');
-  const [plateFolderFilter, setPlateFolderFilter] = useState<string>('all');
+  const [presetSourceFilter, setPresetSourceFilter] = usePanelState<'all' | 'albert' | 'prfpset'>(
+    'fx.presetSourceFilter',
+    'all',
+  );
+  const [presetFolderFilter, setPresetFolderFilter] = usePanelState<string>('fx.presetFolderFilter', 'all');
+  const [plateFolderFilter, setPlateFolderFilter] = usePanelState<string>('fx.plateFolderFilter', 'all');
   const [presetLimit, setPresetLimit] = useState<number>(120);
-  const [presetViewMode, setPresetViewMode] = useState<'flat' | 'tree'>('flat');
-  const [expandedPresetFolders, setExpandedPresetFolders] = useState<Record<string, boolean>>({});
+  const [presetViewMode, setPresetViewMode] = usePanelState<'flat' | 'tree'>('fx.presetViewMode', 'flat');
+  const [expandedPresetFolders, setExpandedPresetFolders] = usePanelState<Record<string, boolean>>(
+    'fx.expandedPresetFolders',
+    {},
+  );
   const [presetStackName, setPresetStackName] = useState<string>('');
 
   const [quickSaveOpen, setQuickSaveOpen] = useState(false);
@@ -942,7 +950,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
                 ))}
               </div>
               <div className="effects-toolbar-row">
-                <select
+                <PmSelect
                   className="prop-select"
                   style={{ flex: 1, minWidth: 0 }}
                   value={vendorFilter}
@@ -964,7 +972,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
                         {v}
                       </option>
                     ))}
-                </select>
+                </PmSelect>
                 <div className="chip-group" style={{ flexShrink: 0 }}>
                   <button
                     type="button"
@@ -1007,7 +1015,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
             </>
           ) : subView === 'plates' ? (
             <div className="effects-toolbar-row">
-              <select
+              <PmSelect
                 className="prop-select"
                 style={{ flex: 1, minWidth: 0 }}
                 value={plateFolderFilter}
@@ -1021,7 +1029,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
                       {f}
                     </option>
                   ))}
-              </select>
+              </PmSelect>
               <div className="chip-group" style={{ flexShrink: 0 }}>
                 <button
                   type="button"
@@ -1062,7 +1070,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
                 ))}
               </div>
               <div className="effects-toolbar-row">
-                <select
+                <PmSelect
                   className="prop-select"
                   style={{ flex: 1, minWidth: 0 }}
                   value={presetFolderFilter}
@@ -1076,7 +1084,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
                         {f}
                       </option>
                     ))}
-                </select>
+                </PmSelect>
                 <div className="chip-group" style={{ flexShrink: 0 }}>
                   <button
                     type="button"

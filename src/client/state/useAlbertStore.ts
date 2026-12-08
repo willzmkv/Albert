@@ -7,9 +7,12 @@ import type {
   AssetItem,
   ClipEffectComponentInfo,
   ClipEffectsSelectionState,
+  CurveBackupRecord,
   CurveSegmentAnchorSnapshot,
   CurveSegmentMetaRecord,
   CurveSegmentMetaSpec,
+  CurvesHistoryState,
+  CurvesUndoEntry,
   EffectPresetComponentSnapshot,
   EffectStackPreset,
   EnrichedPropertyNode,
@@ -62,6 +65,13 @@ import {
   DEFAULT_CONCIERGE_SHORTCUT,
 } from '../../shared/shortcuts';
 import { normalizeAlbertLanguage, pickLocale } from '../../shared/i18n';
+import { cepPathToFs } from '../../shared/cepPaths';
+import {
+  applyCurvesHistoryStateToClipEffects,
+  areCurvesHistoryStatesEqual,
+  captureCurvesHistoryState,
+  pushCurvesUndoEntry,
+} from './curvesUndoHelpers';
 import {
   bakeCurveSegment,
   bakePropertySegments,
@@ -355,11 +365,7 @@ function isAnyCurvesPaneActive(layout: WorkspaceLayoutState): boolean {
   return groups.some((g) => layout.tabsById[g.activeTabId]?.module === 'curves');
 }
 
-export interface CurveBackupRecord {
-  rangeStartTicks: string;
-  rangeEndTicks: string;
-  originalKeys: AnimatedKeyframeSnapshot[];
-}
+export type { CurveBackupRecord };
 
 interface AlbertStoreState {
   initialized: boolean;
@@ -402,6 +408,8 @@ interface AlbertStoreState {
   curveStatusReadout: string | null;
   curvePresets: SavedCurvePreset[];
   curveMetaByClip: Record<string, CurveSegmentMetaRecord>;
+  curvesUndoByClip: Record<string, CurvesUndoEntry[]>;
+  curvesRedoByClip: Record<string, CurvesUndoEntry[]>;
   selectedTransformByClip: Record<string, number>;
   previewingCurveSegment: boolean;
 
@@ -461,8 +469,8 @@ interface AlbertStoreState {
   savePalette: (name: string, colors: RgbaColor01[]) => void;
   applyPalette: (palette: PaletteRecord) => Promise<void>;
   deletePalette: (id: string) => void;
-  undo: () => Promise<void>;
-  redo: () => Promise<void>;
+  undo: (opts?: { scope?: 'curves' | 'auto' }) => Promise<void>;
+  redo: (opts?: { scope?: 'curves' | 'auto' }) => Promise<void>;
   refreshAnimatedProperties: () => Promise<void>;
   applyCurveToProperty: (opts: {
     componentIndex: number;
@@ -1771,6 +1779,287 @@ async function stopPreviewLoop(
   }
 }
 
+interface PendingCurvesDragSession {
+  clipNodeId: string;
+  componentIndex: number;
+  touchedByCurves: boolean;
+  label: string;
+  before: CurvesHistoryState;
+}
+
+interface ActiveCurvesDiscreteBatch {
+  depth: number;
+  clipNodeId: string;
+  componentIndex: number;
+  label: string;
+  before: CurvesHistoryState;
+}
+
+let activeCurvesDragSession: PendingCurvesDragSession | null = null;
+const activeCurvesDiscreteBatchByClip = new Map<string, ActiveCurvesDiscreteBatch>();
+
+function markCurvesDragTouched(clipNodeId: string, componentIndex: number, label: string): void {
+  if (!activeCurvesDragSession || activeCurvesDragSession.clipNodeId !== clipNodeId) return;
+  activeCurvesDragSession.touchedByCurves = true;
+  activeCurvesDragSession.label = label;
+  if (activeCurvesDragSession.before.componentIndex < 0 && componentIndex >= 0) {
+    activeCurvesDragSession.componentIndex = componentIndex;
+    activeCurvesDragSession.before = {
+      ...activeCurvesDragSession.before,
+      componentIndex,
+    };
+  }
+}
+
+function commitCurvesHistorySnapshot(
+  set: (partial: Partial<AlbertStoreState> | ((s: AlbertStoreState) => Partial<AlbertStoreState>)) => void,
+  get: () => AlbertStoreState,
+  clipNodeId: string,
+  componentIndex: number,
+  label: string,
+  before: CurvesHistoryState,
+): void {
+  if (!clipNodeId || componentIndex < 0) return;
+  const state = get();
+  if (state.clipEffectsState && state.clipEffectsState.clipNodeId !== clipNodeId) return;
+  const after = captureCurvesHistoryState({
+    clipEffectsState: state.clipEffectsState,
+    curveMetaByClip: state.curveMetaByClip,
+    curveBackups: state.curveBackups,
+    curveStatusReadout: state.curveStatusReadout,
+    clipNodeId,
+    componentIndex,
+  });
+  const normalizedBefore =
+    before.componentIndex === componentIndex ? before : { ...before, componentIndex };
+  if (areCurvesHistoryStatesEqual(normalizedBefore, after)) return;
+  set((s) => {
+    const nextRedo = { ...s.curvesRedoByClip };
+    delete nextRedo[clipNodeId];
+    return {
+      curvesUndoByClip: pushCurvesUndoEntry(s.curvesUndoByClip, {
+        clipNodeId,
+        componentIndex,
+        label,
+        before: normalizedBefore,
+        after,
+      }),
+      curvesRedoByClip: nextRedo,
+    };
+  });
+}
+
+async function runWithCurvesHistory<T>(
+  set: (partial: Partial<AlbertStoreState> | ((s: AlbertStoreState) => Partial<AlbertStoreState>)) => void,
+  get: () => AlbertStoreState,
+  opts: {
+    clipNodeIdHint?: string;
+    componentIndexHint?: number | null;
+    label: string;
+  },
+  fn: (notifyComponent: (clipId: string, componentIndex: number) => void) => Promise<T>,
+): Promise<T> {
+  if (get().effectsInteractionDepth > 0) {
+    return await fn((clipId, compIdx) => markCurvesDragTouched(clipId, compIdx, opts.label));
+  }
+
+  const state = get();
+  const clipFx = state.clipEffectsState;
+  const clipKey =
+    opts.clipNodeIdHint ?? clipFx?.clipNodeId ?? state.animatedPropsState?.clipNodeId ?? '';
+  if (!clipKey) {
+    return await fn(() => {});
+  }
+
+  let batch = activeCurvesDiscreteBatchByClip.get(clipKey);
+  if (!batch) {
+    const resolvedCompIdx =
+      typeof opts.componentIndexHint === 'number' && Number.isFinite(opts.componentIndexHint)
+        ? opts.componentIndexHint
+        : clipFx?.clipNodeId === clipKey
+          ? (resolveTargetTransformComponent(clipFx, state.selectedTransformByClip).component
+              ?.componentIndex ?? -1)
+          : -1;
+    const before = captureCurvesHistoryState({
+      clipEffectsState: clipFx,
+      curveMetaByClip: state.curveMetaByClip,
+      curveBackups: state.curveBackups,
+      curveStatusReadout: state.curveStatusReadout,
+      clipNodeId: clipKey,
+      componentIndex: resolvedCompIdx,
+    });
+    batch = {
+      depth: 0,
+      clipNodeId: clipKey,
+      componentIndex: resolvedCompIdx,
+      label: opts.label,
+      before,
+    };
+    activeCurvesDiscreteBatchByClip.set(clipKey, batch);
+  }
+  batch.depth++;
+
+  const notifyComponent = (resolvedClipId: string, compIdx: number) => {
+    if (resolvedClipId === batch!.clipNodeId && compIdx >= 0 && batch!.componentIndex < 0) {
+      batch!.componentIndex = compIdx;
+      batch!.before = { ...batch!.before, componentIndex: compIdx };
+    }
+  };
+
+  try {
+    return await fn(notifyComponent);
+  } finally {
+    batch.depth--;
+    if (batch.depth <= 0) {
+      activeCurvesDiscreteBatchByClip.delete(clipKey);
+      if (batch.componentIndex >= 0) {
+        commitCurvesHistorySnapshot(
+          set,
+          get,
+          batch.clipNodeId,
+          batch.componentIndex,
+          batch.label,
+          batch.before,
+        );
+      }
+    }
+  }
+}
+
+function restoreCurvesMetaAndBackups(
+  set: (partial: Partial<AlbertStoreState> | ((s: AlbertStoreState) => Partial<AlbertStoreState>)) => void,
+  get: () => AlbertStoreState,
+  targetState: CurvesHistoryState,
+  resolvedComponentIndex: number,
+): void {
+  const prefixes = [
+    `${targetState.clipNodeId}:${targetState.componentIndex}:`,
+    `${targetState.clipNodeId}:${resolvedComponentIndex}:`,
+  ];
+  for (const key of Object.keys(get().curveMetaByClip)) {
+    if (prefixes.some((p) => key.startsWith(p))) {
+      persistCurveMetaUpdate(set, key, null);
+    }
+  }
+
+  const nextBackupPatch: Record<string, CurveBackupRecord> = {};
+  for (const [key, rec] of Object.entries(targetState.curveMetaEntries)) {
+    if (!rec) continue;
+    const remappedKey = makeCurveMetaKey(
+      targetState.clipNodeId,
+      resolvedComponentIndex,
+      rec.paramIndex,
+    );
+    const remappedRec: CurveSegmentMetaRecord = {
+      ...rec,
+      key: remappedKey,
+      componentIndex: resolvedComponentIndex,
+    };
+    persistCurveMetaUpdate(set, remappedKey, remappedRec);
+    const bk = targetState.curveBackupEntries[key];
+    if (bk) {
+      nextBackupPatch[remappedKey] = {
+        ...bk,
+      };
+    }
+  }
+
+  set((s) => {
+    const nextBackups = { ...s.curveBackups };
+    for (const k of Object.keys(nextBackups)) {
+      if (prefixes.some((p) => k.startsWith(p))) {
+        delete nextBackups[k];
+      }
+    }
+    for (const [k, bk] of Object.entries(nextBackupPatch)) {
+      nextBackups[k] = bk;
+    }
+    return {
+      curveBackups: nextBackups,
+      curveStatusReadout: targetState.curveStatusReadout,
+    };
+  });
+}
+
+async function applyCurvesHistorySnapshotToHostAndStore(
+  set: (partial: Partial<AlbertStoreState> | ((s: AlbertStoreState) => Partial<AlbertStoreState>)) => void,
+  get: () => AlbertStoreState,
+  targetState: CurvesHistoryState,
+): Promise<void> {
+  clearPendingEffectsChannelRefresh(targetState.componentIndex);
+
+  if (!targetState.transformExisted) {
+    set((s) => {
+      const nextClipFx = applyCurvesHistoryStateToClipEffects(
+        s.clipEffectsState,
+        targetState,
+        targetState.componentIndex,
+      );
+      return {
+        clipEffectsState: nextClipFx,
+        selectedTransformByClip: nextClipFx
+          ? syncSelectedTransformForClipState(nextClipFx, s.selectedTransformByClip)
+          : s.selectedTransformByClip,
+      };
+    });
+    restoreCurvesMetaAndBackups(set, get, targetState, targetState.componentIndex);
+    if (isRunningInCep()) {
+      await hostApi.removeClipEffect({
+        clipNodeId: targetState.clipNodeId,
+        componentIndex: targetState.componentIndex,
+      });
+      await get().refreshClipEffects();
+      await get().refreshAnimatedProperties();
+    }
+    return;
+  }
+
+  let resolvedCompIndex = targetState.componentIndex;
+  const curClipFx = get().clipEffectsState;
+  const hasCompLocally = Boolean(
+    curClipFx &&
+      curClipFx.clipNodeId === targetState.clipNodeId &&
+      curClipFx.components.some((c) => c.componentIndex === resolvedCompIndex),
+  );
+
+  if (!hasCompLocally && isRunningInCep()) {
+    const ensured = await hostApi.ensureTransformEffect({
+      clipNodeId: targetState.clipNodeId,
+      forceNew: true,
+    });
+    if (ensured && ensured.ok && ensured.componentIndex >= 0) {
+      resolvedCompIndex = ensured.componentIndex;
+    }
+  }
+
+  clearPendingEffectsChannelRefresh(resolvedCompIndex);
+  set((s) => {
+    const nextClipFx = applyCurvesHistoryStateToClipEffects(
+      s.clipEffectsState,
+      targetState,
+      resolvedCompIndex,
+      buildDefaultTransformComponent(resolvedCompIndex),
+    );
+    return {
+      clipEffectsState: nextClipFx,
+      selectedTransformByClip: nextClipFx
+        ? { ...s.selectedTransformByClip, [targetState.clipNodeId]: resolvedCompIndex }
+        : s.selectedTransformByClip,
+    };
+  });
+  restoreCurvesMetaAndBackups(set, get, targetState, resolvedCompIndex);
+
+  if (isRunningInCep()) {
+    await hostApi.restoreCurvesTransformSnapshot({
+      clipNodeId: targetState.clipNodeId,
+      componentIndex: resolvedCompIndex,
+      params: targetState.params,
+    });
+    await get().refreshClipEffects();
+    await get().refreshAnimatedProperties();
+  }
+}
+
 async function executeGuardedEffectsApply(
   set: (partial: Partial<AlbertStoreState>) => void,
   get: () => AlbertStoreState,
@@ -2579,7 +2868,7 @@ function resolveExtensionRootDir(): string | undefined {
   const cep = (globalThis as { __adobe_cep__?: { getSystemPath?: (type: string) => string } })
     .__adobe_cep__;
   const cepExt = cep?.getSystemPath?.('extension');
-  if (typeof cepExt === 'string' && cepExt.trim()) return cepExt.trim();
+  if (typeof cepExt === 'string' && cepExt.trim()) return cepPathToFs(cepExt);
   if (!isNodeAvailable()) return undefined;
   try {
     const fs = getNodeModule('fs');
@@ -2844,6 +3133,8 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   curveStatusReadout: null,
   curvePresets: [],
   curveMetaByClip: {},
+  curvesUndoByClip: {},
+  curvesRedoByClip: {},
   selectedTransformByClip: {},
   previewingCurveSegment: false,
 
@@ -4217,11 +4508,47 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     }
   },
 
-  undo: async () => {
+  undo: async (opts) => {
     if (get().previewingCurveSegment || previewInFlightPromise !== null || previewTimer !== null) {
       await stopPreviewLoop(set, get, { restorePlayhead: true });
     }
     try {
+      const state = get();
+      const activeClipId =
+        state.clipEffectsState?.clipNodeId ?? state.animatedPropsState?.clipNodeId ?? null;
+      const canUseCurvesScope =
+        opts?.scope === 'curves' ||
+        state.activeTab === 'curves' ||
+        (state.activeTab !== 'edit' && state.activeTab !== 'controls');
+      const clipStack = activeClipId ? (state.curvesUndoByClip[activeClipId] ?? []) : [];
+
+      if (canUseCurvesScope && activeClipId && clipStack.length > 0) {
+        const entry = clipStack[clipStack.length - 1];
+        let redoEntry = entry;
+        if (state.clipEffectsState?.clipNodeId === activeClipId) {
+          const liveAfter = captureCurvesHistoryState({
+            clipEffectsState: state.clipEffectsState,
+            curveMetaByClip: state.curveMetaByClip,
+            curveBackups: state.curveBackups,
+            curveStatusReadout: state.curveStatusReadout,
+            clipNodeId: activeClipId,
+            componentIndex: entry.componentIndex,
+          });
+          if (!areCurvesHistoryStatesEqual(entry.before, liveAfter)) {
+            redoEntry = { ...entry, after: liveAfter };
+          }
+        }
+        set((s) => ({
+          curvesUndoByClip: {
+            ...s.curvesUndoByClip,
+            [activeClipId]: (s.curvesUndoByClip[activeClipId] ?? []).slice(0, -1),
+          },
+          curvesRedoByClip: pushCurvesUndoEntry(s.curvesRedoByClip, redoEntry),
+        }));
+        await applyCurvesHistorySnapshotToHostAndStore(set, get, entry.before);
+        return;
+      }
+
       await hostApi.undo();
       await get().refreshSelection();
       await get().refreshAnimatedProperties();
@@ -4231,11 +4558,33 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     }
   },
 
-  redo: async () => {
+  redo: async (opts) => {
     if (get().previewingCurveSegment || previewInFlightPromise !== null || previewTimer !== null) {
       await stopPreviewLoop(set, get, { restorePlayhead: true });
     }
     try {
+      const state = get();
+      const activeClipId =
+        state.clipEffectsState?.clipNodeId ?? state.animatedPropsState?.clipNodeId ?? null;
+      const canUseCurvesScope =
+        opts?.scope === 'curves' ||
+        state.activeTab === 'curves' ||
+        (state.activeTab !== 'edit' && state.activeTab !== 'controls');
+      const clipStack = activeClipId ? (state.curvesRedoByClip[activeClipId] ?? []) : [];
+
+      if (canUseCurvesScope && activeClipId && clipStack.length > 0) {
+        const entry = clipStack[clipStack.length - 1];
+        set((s) => ({
+          curvesRedoByClip: {
+            ...s.curvesRedoByClip,
+            [activeClipId]: (s.curvesRedoByClip[activeClipId] ?? []).slice(0, -1),
+          },
+          curvesUndoByClip: pushCurvesUndoEntry(s.curvesUndoByClip, entry),
+        }));
+        await applyCurvesHistorySnapshotToHostAndStore(set, get, entry.after);
+        return;
+      }
+
       await hostApi.redo();
       await get().refreshSelection();
       await get().refreshAnimatedProperties();
@@ -4530,14 +4879,25 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   setCurvesTransformParam: async (opts) => {
     const spec = getTransformControlSpec(opts.controlId);
     const targetClipId = opts.clipNodeId ?? get().clipEffectsState?.clipNodeId ?? undefined;
-    const componentIndex = await get().ensureManagedTransformForClip(targetClipId);
-    if (componentIndex === null) return;
+    await runWithCurvesHistory(
+      set,
+      get,
+      {
+        clipNodeIdHint: targetClipId,
+        label: `Edit ${spec.label}`,
+      },
+      async (notifyComponent) => {
+        const componentIndex = await get().ensureManagedTransformForClip(targetClipId);
+        if (componentIndex === null) return;
 
-    const currentEffects = get().clipEffectsState;
-    const resolvedClipId = targetClipId ?? currentEffects?.clipNodeId ?? undefined;
-    const resolvedComp = currentEffects?.components.find(
-      (c) => c.componentIndex === componentIndex,
-    );
+        const currentEffects = get().clipEffectsState;
+        const resolvedClipId = targetClipId ?? currentEffects?.clipNodeId ?? undefined;
+        if (resolvedClipId) {
+          notifyComponent(resolvedClipId, componentIndex);
+        }
+        const resolvedComp = currentEffects?.components.find(
+          (c) => c.componentIndex === componentIndex,
+        );
 
     if (opts.controlId === 'scale') {
       const uniformParamIndex = spec.uniformScaleParamIndex ?? 2;
@@ -4610,17 +4970,19 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       }
     }
 
-    await get().setClipEffectParam({
-      ...(resolvedClipId ? { clipNodeId: resolvedClipId } : {}),
-      componentIndex,
-      paramIndex: spec.paramIndex,
-      kind: spec.kind,
-      ...(opts.value !== undefined ? { value: opts.value } : {}),
-      ...(opts.setTimeVarying !== undefined ? { setTimeVarying: opts.setTimeVarying } : {}),
-      ...(opts.toggleKeyframeAtPlayhead !== undefined
-        ? { toggleKeyframeAtPlayhead: opts.toggleKeyframeAtPlayhead }
-        : {}),
-    });
+        await get().setClipEffectParam({
+          ...(resolvedClipId ? { clipNodeId: resolvedClipId } : {}),
+          componentIndex,
+          paramIndex: spec.paramIndex,
+          kind: spec.kind,
+          ...(opts.value !== undefined ? { value: opts.value } : {}),
+          ...(opts.setTimeVarying !== undefined ? { setTimeVarying: opts.setTimeVarying } : {}),
+          ...(opts.toggleKeyframeAtPlayhead !== undefined
+            ? { toggleKeyframeAtPlayhead: opts.toggleKeyframeAtPlayhead }
+            : {}),
+        });
+      },
+    );
   },
 
   resetCurvesTransformEffect: async (opts) => {
@@ -4639,6 +5001,17 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
           ) ?? null
         : resolveTargetTransformComponent(clipFx, get().selectedTransformByClip).component;
     if (!comp) return;
+
+    await runWithCurvesHistory(
+      set,
+      get,
+      {
+        clipNodeIdHint: targetClipId,
+        componentIndexHint: comp.componentIndex,
+        label: 'Reset Transform',
+      },
+      async (notifyComponent) => {
+        notifyComponent(targetClipId, comp.componentIndex);
 
     const uniformParam = comp.properties.find((p) => p.paramIndex === 2);
     const isUniformScaleNow = uniformParam === undefined ? true : Boolean(uniformParam.value);
@@ -4778,6 +5151,8 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         }
       }
     }
+      },
+    );
   },
 
   moveCurvesTransformKeyframe: async (opts) => {
@@ -4786,6 +5161,18 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       get().clipEffectsState?.clipNodeId ??
       get().animatedPropsState?.clipNodeId ??
       null;
+    await runWithCurvesHistory(
+      set,
+      get,
+      {
+        clipNodeIdHint: targetClipId ?? undefined,
+        componentIndexHint: opts.componentIndex,
+        label: 'Move Keyframe',
+      },
+      async (notifyComponent) => {
+        if (targetClipId) {
+          notifyComponent(targetClipId, opts.componentIndex);
+        }
     const metaKey = targetClipId
       ? makeCurveMetaKey(targetClipId, opts.componentIndex, opts.paramIndex)
       : null;
@@ -4868,15 +5255,54 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       }
     }
 
-    await get().moveClipEffectKeyframe(opts);
+        await get().moveClipEffectKeyframe(opts);
+      },
+    );
   },
 
   removeCurvesTransformKeyframe: async (opts) => {
-    await deleteKeyframesBatch(set, get, [opts], { pruneCurveMeta: true });
+    await runWithCurvesHistory(
+      set,
+      get,
+      {
+        clipNodeIdHint: opts.clipNodeId,
+        componentIndexHint: opts.componentIndex,
+        label: 'Delete Keyframe',
+      },
+      async (notifyComponent) => {
+        const targetClipId =
+          opts.clipNodeId ??
+          get().clipEffectsState?.clipNodeId ??
+          get().animatedPropsState?.clipNodeId ??
+          null;
+        if (targetClipId) notifyComponent(targetClipId, opts.componentIndex);
+        await deleteKeyframesBatch(set, get, [opts], { pruneCurveMeta: true });
+      },
+    );
   },
 
   removeCurvesTransformKeyframes: async (targets) => {
-    await deleteKeyframesBatch(set, get, targets, { pruneCurveMeta: true, statusReadout: true });
+    if (targets.length === 0) return;
+    await runWithCurvesHistory(
+      set,
+      get,
+      {
+        clipNodeIdHint: targets[0]?.clipNodeId,
+        componentIndexHint: targets[0]?.componentIndex,
+        label: 'Delete Keyframes',
+      },
+      async (notifyComponent) => {
+        const targetClipId =
+          targets[0]?.clipNodeId ??
+          get().clipEffectsState?.clipNodeId ??
+          get().animatedPropsState?.clipNodeId ??
+          null;
+        if (targetClipId && typeof targets[0]?.componentIndex === 'number') {
+          notifyComponent(targetClipId, targets[0].componentIndex);
+        }
+        await deleteKeyframesBatch(set, get, targets, { pruneCurveMeta: true, statusReadout: true });
+      },
+    );
   },
 
   applyCurveToTransformSegment: async (opts) => {
@@ -4907,22 +5333,32 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       get().animatedPropsState?.clipNodeId ??
       undefined;
 
-    let componentIndex: number | null =
-      typeof opts.componentIndex === 'number' && Number.isFinite(opts.componentIndex)
-        ? opts.componentIndex
-        : null;
-    if (componentIndex === null) {
-      componentIndex = await get().ensureManagedTransformForClip(targetClipId);
-    }
-    if (componentIndex === null) return;
+    await runWithCurvesHistory(
+      set,
+      get,
+      {
+        clipNodeIdHint: targetClipId,
+        componentIndexHint: opts.componentIndex ?? null,
+        label: 'Apply Curve',
+      },
+      async (notifyComponent) => {
+        let componentIndex: number | null =
+          typeof opts.componentIndex === 'number' && Number.isFinite(opts.componentIndex)
+            ? opts.componentIndex
+            : null;
+        if (componentIndex === null) {
+          componentIndex = await get().ensureManagedTransformForClip(targetClipId);
+        }
+        if (componentIndex === null) return;
 
-    const state = get();
-    const resolvedClipId =
-      targetClipId ??
-      state.clipEffectsState?.clipNodeId ??
-      state.animatedPropsState?.clipNodeId ??
-      null;
-    if (!resolvedClipId) return;
+        const state = get();
+        const resolvedClipId =
+          targetClipId ??
+          state.clipEffectsState?.clipNodeId ??
+          state.animatedPropsState?.clipNodeId ??
+          null;
+        if (!resolvedClipId) return;
+        notifyComponent(resolvedClipId, componentIndex);
 
     let appliedCount = 0;
     let lastTotalKeys = 0;
@@ -4965,6 +5401,8 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         }
       }
     }
+      },
+    );
   },
 
   clearCurvesSegmentBaking: async (opts) => {
@@ -4975,22 +5413,34 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       null;
     if (!targetClipId) return;
 
-    try {
-      const res = await clearSingleTransformControl(set, get, {
-        clipNodeId: targetClipId,
-        componentIndex: opts.componentIndex,
-        paramIndex: opts.paramIndex,
-        segmentIndex: opts.segmentIndex,
-        allowDenseFallback: false,
-      });
-      if (res.cleared) {
-        set({ curveStatusReadout: `reset / ${res.totalKeys} keys` });
-        await get().refreshClipEffects();
-        await get().refreshAnimatedProperties();
-      }
-    } catch (err) {
-      set({ errorMessage: err instanceof Error ? err.message : String(err) });
-    }
+    await runWithCurvesHistory(
+      set,
+      get,
+      {
+        clipNodeIdHint: targetClipId,
+        componentIndexHint: opts.componentIndex,
+        label: 'Clear Curve',
+      },
+      async (notifyComponent) => {
+        notifyComponent(targetClipId, opts.componentIndex);
+        try {
+          const res = await clearSingleTransformControl(set, get, {
+            clipNodeId: targetClipId,
+            componentIndex: opts.componentIndex,
+            paramIndex: opts.paramIndex,
+            segmentIndex: opts.segmentIndex,
+            allowDenseFallback: false,
+          });
+          if (res.cleared) {
+            set({ curveStatusReadout: `reset / ${res.totalKeys} keys` });
+            await get().refreshClipEffects();
+            await get().refreshAnimatedProperties();
+          }
+        } catch (err) {
+          set({ errorMessage: err instanceof Error ? err.message : String(err) });
+        }
+      },
+    );
   },
 
   clearAppliedCurvesToEndpoints: async (opts) => {
@@ -5014,45 +5464,57 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     }
     if (componentIndex === null) return;
 
-    let clearedCount = 0;
-    let lastTotalKeys = 0;
-    try {
-      for (const tgt of opts.targets) {
-        const spec = getTransformControlSpec(tgt.controlId);
-        const paramIndex =
-          typeof tgt.paramIndex === 'number' && Number.isFinite(tgt.paramIndex)
-            ? tgt.paramIndex
-            : spec.paramIndex;
-        const res = await clearSingleTransformControl(set, get, {
-          clipNodeId: targetClipId,
-          componentIndex,
-          paramIndex,
-          segmentIndex: tgt.segmentIndex,
-          allowDenseFallback: true,
-        });
-        if (res.cleared) {
-          clearedCount++;
-          lastTotalKeys = res.totalKeys;
-        }
-      }
-    } catch (err) {
-      set({ errorMessage: err instanceof Error ? err.message : String(err) });
-    } finally {
-      if (clearedCount > 0) {
-        set({
-          curveStatusReadout:
-            clearedCount > 1
-              ? `reset / ${clearedCount} props`
-              : `reset / ${lastTotalKeys} keys`,
-        });
+    await runWithCurvesHistory(
+      set,
+      get,
+      {
+        clipNodeIdHint: targetClipId,
+        componentIndexHint: componentIndex,
+        label: 'Clear Applied Curves',
+      },
+      async (notifyComponent) => {
+        notifyComponent(targetClipId, componentIndex!);
+        let clearedCount = 0;
+        let lastTotalKeys = 0;
         try {
-          await get().refreshClipEffects();
-          await get().refreshAnimatedProperties();
-        } catch {
-          // keep primary batch error intact if post-partial-success refresh also throws
+          for (const tgt of opts.targets) {
+            const spec = getTransformControlSpec(tgt.controlId);
+            const paramIndex =
+              typeof tgt.paramIndex === 'number' && Number.isFinite(tgt.paramIndex)
+                ? tgt.paramIndex
+                : spec.paramIndex;
+            const res = await clearSingleTransformControl(set, get, {
+              clipNodeId: targetClipId,
+              componentIndex: componentIndex!,
+              paramIndex,
+              segmentIndex: tgt.segmentIndex,
+              allowDenseFallback: true,
+            });
+            if (res.cleared) {
+              clearedCount++;
+              lastTotalKeys = res.totalKeys;
+            }
+          }
+        } catch (err) {
+          set({ errorMessage: err instanceof Error ? err.message : String(err) });
+        } finally {
+          if (clearedCount > 0) {
+            set({
+              curveStatusReadout:
+                clearedCount > 1
+                  ? `reset / ${clearedCount} props`
+                  : `reset / ${lastTotalKeys} keys`,
+            });
+            try {
+              await get().refreshClipEffects();
+              await get().refreshAnimatedProperties();
+            } catch {
+              // keep primary batch error intact if post-partial-success refresh also throws
+            }
+          }
         }
-      }
-    }
+      },
+    );
   },
 
   saveCustomCurvePreset: (name, curve) => {
@@ -5238,7 +5700,36 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   },
 
   beginEffectsInteraction: () => {
-    set((s) => ({ effectsInteractionDepth: s.effectsInteractionDepth + 1 }));
+    let prevDepth = 0;
+    set((s) => {
+      prevDepth = s.effectsInteractionDepth;
+      return { effectsInteractionDepth: prevDepth + 1 };
+    });
+    if (prevDepth === 0) {
+      const state = get();
+      const clipFx = state.clipEffectsState;
+      if (clipFx?.clipNodeId) {
+        const resolvedComp = resolveTargetTransformComponent(
+          clipFx,
+          state.selectedTransformByClip,
+        ).component;
+        const compIdx = resolvedComp ? resolvedComp.componentIndex : -1;
+        activeCurvesDragSession = {
+          clipNodeId: clipFx.clipNodeId,
+          componentIndex: compIdx,
+          touchedByCurves: false,
+          label: 'Edit Curves',
+          before: captureCurvesHistoryState({
+            clipEffectsState: clipFx,
+            curveMetaByClip: state.curveMetaByClip,
+            curveBackups: state.curveBackups,
+            curveStatusReadout: state.curveStatusReadout,
+            clipNodeId: clipFx.clipNodeId,
+            componentIndex: compIdx,
+          }),
+        };
+      }
+    }
   },
 
   endEffectsInteraction: () => {
@@ -5247,6 +5738,20 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       nextDepth = Math.max(0, s.effectsInteractionDepth - 1);
       return { effectsInteractionDepth: nextDepth };
     });
+    if (nextDepth === 0 && activeCurvesDragSession) {
+      const drag = activeCurvesDragSession;
+      activeCurvesDragSession = null;
+      if (drag.touchedByCurves && drag.componentIndex >= 0) {
+        commitCurvesHistorySnapshot(
+          set,
+          get,
+          drag.clipNodeId,
+          drag.componentIndex,
+          drag.label,
+          drag.before,
+        );
+      }
+    }
     if (
       nextDepth === 0 &&
       missedClipEffectsRefreshDuringInteraction &&
