@@ -306,7 +306,12 @@ export const AssetGrid: React.FC<AssetGridProps> = ({
   const visible = filteredItems.slice(0, limit);
 
   const insertAsset = useAlbertStore((s) => s.insertAsset);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Persisted (not plain state) so the selection survives the panel remounting or switching tabs; panes that
+  // keep their own filters (isolated Browse) get their own key.
+  const [selectedId, setSelectedId] = usePanelState<string | null>(
+    onChangeInlineSearch ? 'browse.selectedId.isolated' : 'browse.selectedId',
+    null,
+  );
   const [zoom, setZoom] = usePanelState<number>('browse.zoom', ZOOM_DEFAULT);
   const zoomPx = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Number.isFinite(zoom) ? zoom : ZOOM_DEFAULT));
   const selectedItem = selectedId ? (filteredItems.find((i) => i.id === selectedId) ?? null) : null;

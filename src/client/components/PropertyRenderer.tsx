@@ -9,6 +9,7 @@ import {
 import { useAlbertStore } from '../state/useAlbertStore';
 import { usePanelState } from '../state/usePanelState';
 import { useI18n } from '../useI18n';
+import { valuesEqual } from '../../shared/valuesEqual';
 import { ColorPickerField } from './ColorPickerField';
 import { PmSelect } from './PremiereMenu';
 import { ScrubNumber } from './ScrubNumber';
@@ -79,8 +80,7 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
     );
   }
 
-  const atDefault =
-    node.defaultValue === undefined || JSON.stringify(node.value) === JSON.stringify(node.defaultValue);
+  const atDefault = node.defaultValue === undefined || valuesEqual(node.value, node.defaultValue);
   const resetBtn =
     node.defaultValue !== undefined ? (
       <button
