@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDefaultDataDir } from '../src/node/configStore';
 import {
   resolveTrayDirectory,
@@ -922,5 +922,37 @@ describe('trayStore', () => {
     expect(fs.existsSync(vaultedStandaloneMogrt)).toBe(false);
     // Remaining Map Copy assets still intact
     expect(fs.existsSync(vaultedAe)).toBe(true);
+  });
+
+  it('preserves Tray profiles and vault assets on transient EBUSY io-error without seeding empty defaults or creating .corrupt backups (A-04)', () => {
+    const generalDataDir = path.join(tmpDir, 'TrayEbusyData');
+    const store = new TrayStore({ generalDataDir });
+    const trayDir = path.join(generalDataDir, 'Trays');
+    const defaultProfilePath = path.join(trayDir, 'default-trays.json');
+    const customTray = makeTrayItem({ id: 'keep-me', name: 'Critical Transition' });
+    store.upsertTrayItem('general', null, null, 'default-trays', customTray);
+    const beforeRaw = fs.readFileSync(defaultProfilePath, 'utf8');
+
+    const realReadFileSync = fs.readFileSync.bind(fs);
+    const readSpy = vi.spyOn(fs, 'readFileSync').mockImplementation((...args) => {
+      if (String(args[0]) === defaultProfilePath) {
+        const err = new Error('EBUSY: resource busy') as NodeJS.ErrnoException;
+        err.code = 'EBUSY';
+        throw err;
+      }
+      return realReadFileSync(...args);
+    });
+
+    try {
+      const duringRead = store.listProfiles('general');
+      expect(duringRead[0].items.map((i) => i.id)).toContain('keep-me');
+      expect(fs.readdirSync(trayDir).some((f) => f.includes('.corrupt.'))).toBe(false);
+    } finally {
+      readSpy.mockRestore();
+    }
+
+    expect(fs.readFileSync(defaultProfilePath, 'utf8')).toBe(beforeRaw);
+    const reloaded = new TrayStore({ generalDataDir }).loadActiveProfile('general', null, null, 'default-trays');
+    expect(reloaded.items.map((i) => i.id)).toEqual(['keep-me']);
   });
 });
