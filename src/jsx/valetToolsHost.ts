@@ -983,6 +983,56 @@ function exportFramePngAtTimecode(qeSeq: any, tc: string, outputPath: string): b
   return exportedOk;
 }
 
+/**
+ * Exports `count` PNG frames spread evenly across [startTicks, endTicks] of the active sequence, without moving the
+ * playhead. Used to build the animated preview of a saved transition (what the whole sequence shows at those times).
+ */
+export function exportFramesAcrossRangeAction(rawOpts: unknown): Record<string, unknown> {
+  var parsed = parseArgObj(rawOpts);
+  if (!parsed.ok) {
+    return { ok: false, errorCode: 'INVALID_ARGS', message: 'Argumentos JSON inv\u00e1lidos.' };
+  }
+  var opts = parsed.obj;
+  var dir = trimStr(opts.dir).replace(/\\/g, '/').replace(/\/+$/, '');
+  var prefix = trimStr(opts.prefix) || 'f';
+  var startTicks = Number(opts.startTicks);
+  var endTicks = Number(opts.endTicks);
+  var rawCount = Number(opts.count);
+  var count = Math.max(2, Math.min(24, isFinite(rawCount) ? Math.round(rawCount) : 12));
+  if (!dir || !isFinite(startTicks) || !isFinite(endTicks) || endTicks <= startTicks) {
+    return { ok: false, errorCode: 'INVALID_RANGE', message: 'Trecho ou pasta de sa\u00edda inv\u00e1lidos.' };
+  }
+
+  var proj = typeof app !== 'undefined' && app && app.project ? app.project : null;
+  var seq = proj ? proj.activeSequence || null : null;
+  if (!seq) {
+    return { ok: false, errorCode: 'NO_SEQUENCE', message: 'Nenhuma sequ\u00eancia ativa.' };
+  }
+  enableQeSafe();
+  var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
+  if (!qeSeq || typeof qeSeq.exportFramePNG !== 'function') {
+    return { ok: false, errorCode: 'QE_UNAVAILABLE', message: 'QE exportFramePNG indispon\u00edvel no Premiere.' };
+  }
+
+  var frames: string[] = [];
+  for (var i = 0; i < count; i++) {
+    var ticks = Math.round(startTicks + ((endTicks - startTicks) * (i + 0.5)) / count);
+    var tc = formatTicksToTimecode(seq, ticks, true);
+    var index = i < 10 ? '0' + String(i) : String(i);
+    var outputPath = dir + '/' + prefix + index + '.png';
+    ensureFolderForFile(outputPath);
+    if (exportFramePngAtTimecode(qeSeq, tc, outputPath)) frames.push(outputPath);
+  }
+  var dims = getSeqDimensions(seq);
+  return {
+    ok: frames.length > 0,
+    frames: frames,
+    requested: count,
+    width: dims.width,
+    height: dims.height,
+  };
+}
+
 export function captureSequenceFramePreviewAction(rawOpts: unknown): Record<string, unknown> {
   var parsed = parseArgObj(rawOpts);
   if (!parsed.ok) {

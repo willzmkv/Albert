@@ -121,6 +121,7 @@ import {
   isGenericAssetName,
   uniqueTrayName,
 } from '../../shared/assetWatch';
+import { isImportedTray } from '../../shared/trayBrowse';
 import { mergePausedWithDisk, shiftPositionsAfterDiscard, type PausedEffect } from '../../shared/pausedEffects';
 import {
   ensureUxpBridgeServer,
@@ -1013,6 +1014,8 @@ interface AlbertStoreState {
   startAssetWatch: (opts: { removeAfter: boolean }) => Promise<void>;
   /** Renames generic "Graphic" trays and moves imported ("AC - ...") trays into the folder their type belongs to. */
   repairAssetTrays: () => void;
+  /** Builds the animated preview of imported trays that have none, from their clips still on the timeline. */
+  generateMissingTrayPreviews: () => Promise<void>;
   stopAssetWatch: () => void;
   duplicateTrayItem: (itemId: string) => void;
   deleteTrayItem: (itemId: string) => void;
@@ -2273,6 +2276,32 @@ function assetWatchPatch(
   set({ assetWatch: { ...get().assetWatch, ...patch } });
 }
 
+const TRAY_PREVIEW_FRAMES = 12;
+const TRAY_PREVIEW_FPS = 10;
+let trayPreviewRunning = false;
+
+/** Exports the preview frames of one tray (what the sequence shows across [startTicks, endTicks]) and stores them. */
+async function generateTrayPreview(
+  get: () => AlbertStoreState,
+  trayId: string,
+  startTicks: number,
+  endTicks: number,
+): Promise<boolean> {
+  const dir = `${getDefaultDataDir().replace(/\\/g, '/')}/Trays/previews/${trayId}`;
+  const res = await hostApi.exportFramesAcrossRange({
+    dir,
+    startTicks,
+    endTicks,
+    count: TRAY_PREVIEW_FRAMES,
+    prefix: 'f',
+  });
+  if (!res.ok || res.frames.length === 0) return false;
+  const latest = get().traysItems.find((t) => t.id === trayId);
+  if (!latest) return false;
+  get().updateTrayItem({ ...latest, preview: { frames: res.frames, fps: TRAY_PREVIEW_FPS } });
+  return true;
+}
+
 /**
  * Earlier versions saved some imports as "Graphic" (the generic name of the first clip) and filed everything with
  * a MOGRT clip under "AC - MOGRT". Give those a real name taken from their own clips and the folder of their
@@ -2382,6 +2411,16 @@ async function assetWatchTick(
         `"${finalName}" salvo em ${assetFolderFor(group)}.`,
       ),
     });
+    try {
+      await generateTrayPreview(
+        get,
+        item.id,
+        Math.min(...fresh.map((c) => Number(c.startTicks))),
+        Math.max(...fresh.map((c) => Number(c.endTicks))),
+      );
+    } catch {
+      // a missing preview never stops the import
+    }
     if (get().assetWatch.removeAfter) {
       await hostApi.removeClipsByNodeIds(ids);
     }
@@ -8806,6 +8845,32 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   },
 
   repairAssetTrays: () => repairGenericTrayNames(get),
+
+  generateMissingTrayPreviews: async () => {
+    if (!isRunningInCep() || trayPreviewRunning) return;
+    const todo = get().traysItems.filter((t) => isImportedTray(t) && !t.preview);
+    if (todo.length === 0) return;
+    trayPreviewRunning = true;
+    try {
+      const seq = await hostApi.listSequenceClips();
+      if (!seq.hasSequence) return;
+      for (const tray of todo) {
+        const names = new Set(tray.clips.map((c) => c.clipName.trim()).filter((n) => !isGenericAssetName(n)));
+        const hits = seq.clips.filter((c) => names.has(c.name.trim()));
+        if (hits.length === 0) continue; // its clips are no longer on the timeline: nothing to render
+        await generateTrayPreview(
+          get,
+          tray.id,
+          Math.min(...hits.map((c) => Number(c.startTicks))),
+          Math.max(...hits.map((c) => Number(c.endTicks))),
+        );
+      }
+    } catch {
+      // previews are a convenience; try again next session
+    } finally {
+      trayPreviewRunning = false;
+    }
+  },
 
   stopAssetWatch: () => {
     if (assetWatchTimer) clearInterval(assetWatchTimer);

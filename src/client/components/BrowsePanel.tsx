@@ -3,6 +3,7 @@ import type { MediaKind } from '../../shared/types';
 import { filterWorkspaceAssets, useAlbertStore } from '../state/useAlbertStore';
 import { FolderTree } from './FolderTree';
 import { AssetGrid } from './AssetGrid';
+import { isTrayBrowsePath } from '../../shared/trayBrowse';
 import { useI18n } from '../useI18n';
 
 export interface BrowsePanelProps {
@@ -242,7 +243,7 @@ export const BrowsePanel: React.FC<BrowsePanelProps> = ({ isolateState = false }
       <div ref={containerRef} className={panelClassName} style={panelStyle}>
         <FolderTree />
         {splitterEl}
-        <AssetGrid />
+        <AssetGrid trayFolder={isTrayBrowsePath(globalFolder) ? globalFolder : null} />
       </div>
     );
   }
@@ -262,6 +263,7 @@ export const BrowsePanel: React.FC<BrowsePanelProps> = ({ isolateState = false }
         onChangeInlineSearch={setLocalQuery}
         inlineFavoritesOnly={localFavOnly}
         onToggleInlineFavorites={() => setLocalFavOnly((v) => !v)}
+        trayFolder={isTrayBrowsePath(localFolderPath) ? localFolderPath : null}
       />
     </div>
   );

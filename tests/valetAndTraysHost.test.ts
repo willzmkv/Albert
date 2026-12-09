@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   captureSequenceFramePreviewAction,
+  exportFramesAcrossRangeAction,
   computeAnchorCompensation,
   computeCloseGapsMovements,
   computeFillFrameScale,
@@ -9380,5 +9381,63 @@ describe('traysHost pure helpers and Premiere host actions', () => {
       timecode: '00:00:10:05',
     });
     expect(exportFramePNG).toHaveBeenLastCalledWith('00:00:10:05', 'C:/tmp/albert-pick-next');
+  });
+
+  it('exportFramesAcrossRangeAction exports evenly spaced frames without moving the playhead', () => {
+    const setPlayerPosition = vi.fn();
+    const exportFramePNG = vi.fn(() => true);
+    installMockGlobals({
+      app: {
+        enableQE: vi.fn(),
+        project: {
+          activeSequence: {
+            frameSizeHorizontal: 1920,
+            frameSizeVertical: 1080,
+            timebase: String(TICKS_PER_FRAME_30),
+            getPlayerPosition: () => ({ ticks: '0', seconds: 0 }),
+            setPlayerPosition,
+            getSettings: () => ({
+              videoFrameRate: { ticks: String(TICKS_PER_FRAME_30) },
+              videoFrameWidth: 1920,
+              videoFrameHeight: 1080,
+            }),
+          },
+        },
+      },
+      qe: { project: { getActiveSequence: () => ({ exportFramePNG }) } },
+    });
+
+    const res = exportFramesAcrossRangeAction({
+      dir: 'C:\\tmp\\prev\\',
+      prefix: 'f',
+      count: 4,
+      startTicks: 10 * TICKS_PER_SEC,
+      endTicks: 12 * TICKS_PER_SEC,
+    }) as { ok: boolean; frames: string[] };
+    expect(res.ok).toBe(true);
+    expect(res.frames).toEqual([
+      'C:/tmp/prev/f00.png',
+      'C:/tmp/prev/f01.png',
+      'C:/tmp/prev/f02.png',
+      'C:/tmp/prev/f03.png',
+    ]);
+    expect(exportFramePNG).toHaveBeenCalledTimes(4);
+    // the middle of each quarter of [10 s, 12 s] (10.25, 10.75, 11.25, 11.75 s), rounded to the nearest frame at 30 fps
+    expect(exportFramePNG.mock.calls.map((c) => (c as unknown[])[0])).toEqual([
+      '00:00:10:08',
+      '00:00:10:23',
+      '00:00:11:08',
+      '00:00:11:23',
+    ]);
+    expect(setPlayerPosition).not.toHaveBeenCalled();
+
+    expect(exportFramesAcrossRangeAction({ dir: '', startTicks: 0, endTicks: 10 })).toMatchObject({
+      ok: false,
+      errorCode: 'INVALID_RANGE',
+    });
+    expect(exportFramesAcrossRangeAction({ dir: 'C:/x', startTicks: 10, endTicks: 10 })).toMatchObject({
+      ok: false,
+      errorCode: 'INVALID_RANGE',
+    });
   });
 });

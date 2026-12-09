@@ -8,6 +8,7 @@ import type {
   TrayClipKind,
   TrayInsertOptions,
   TrayItem,
+  TrayPreview,
   TrayProfile,
 } from '../shared/types';
 import { deduplicateLinkedTrayClips } from '../shared/traysLayout';
@@ -524,6 +525,17 @@ export function sanitizeTrayInsertOptions(raw: unknown): TrayInsertOptions {
   };
 }
 
+/** Keeps only plain string paths (at most 24) and a sane frame rate; anything else drops the preview. */
+export function sanitizeTrayPreview(raw: unknown): TrayPreview | undefined {
+  if (!isPlainObject(raw) || !Array.isArray(raw.frames)) return undefined;
+  const frames = raw.frames
+    .filter((f): f is string => typeof f === 'string' && f.trim().length > 0 && f.length < 1024)
+    .slice(0, 24);
+  if (frames.length === 0) return undefined;
+  const fps = typeof raw.fps === 'number' && Number.isFinite(raw.fps) ? Math.max(1, Math.min(30, raw.fps)) : 10;
+  return { frames, fps };
+}
+
 /** Validates and normalizes a `TrayItem`, returning `null` if required metadata is invalid. */
 export function sanitizeTrayItem(raw: unknown): TrayItem | null {
   if (!isPlainObject(raw)) return null;
@@ -567,10 +579,12 @@ export function sanitizeTrayItem(raw: unknown): TrayItem | null {
     else videoClipCount += 1;
   }
 
+  const preview = sanitizeTrayPreview(raw.preview);
   return {
     id,
     name,
     folder: sanitizeFolderPath(raw.folder),
+    ...(preview ? { preview } : {}),
     host,
     createdAt,
     updatedAt,

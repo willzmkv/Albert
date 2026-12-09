@@ -1,8 +1,11 @@
 import React from 'react';
-import { ChevronDown, ChevronRight, Folder, FolderOpen, Layers } from 'lucide-react';
+import { ChevronDown, ChevronRight, Film, Folder, FolderOpen, Layers } from 'lucide-react';
 import type { FolderNode } from '../../shared/types';
 import { useAlbertStore } from '../state/useAlbertStore';
+import { usePanelState } from '../state/usePanelState';
 import { useI18n } from '../useI18n';
+import { useTrayImportMaintenance } from '../useTrayImportMaintenance';
+import { TRAY_BROWSE_ROOT, buildTrayBrowseGroups } from '../../shared/trayBrowse';
 
 const TreeBranch: React.FC<{
   node: FolderNode;
@@ -76,6 +79,11 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
   const expandedFolders = useAlbertStore((s) => s.expandedFolders);
   const storeSetSelectedFolder = useAlbertStore((s) => s.setSelectedFolder);
   const setFolderExpanded = useAlbertStore((s) => s.setFolderExpanded);
+  const trayItems = useAlbertStore((s) => s.traysItems);
+  const trayGroups = React.useMemo(() => buildTrayBrowseGroups(trayItems), [trayItems]);
+  const trayTotal = trayGroups.reduce((sum, g) => sum + g.items.length, 0);
+  const [trayRootOpen, setTrayRootOpen] = usePanelState<boolean>('browse.trayRootOpen', true);
+  useTrayImportMaintenance();
 
   const selectedFolderPath =
     onSelectFolderOverride !== undefined ? (selectedFolderPathOverride ?? null) : storeSelectedFolderPath;
@@ -107,6 +115,43 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
             onToggleExpand={setFolderExpanded}
           />
         ))}
+        {trayGroups.length > 0 && (
+          <div>
+            <button
+              type="button"
+              className={`tree-row is-root${selectedFolderPath === TRAY_BROWSE_ROOT ? ' selected' : ''}`}
+              style={{ paddingLeft: '6px' }}
+              onClick={() => setSelectedFolder(TRAY_BROWSE_ROOT)}
+            >
+              <span
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setTrayRootOpen(!trayRootOpen);
+                }}
+                style={{ display: 'inline-flex', width: 14, justifyContent: 'center', flexShrink: 0 }}
+              >
+                {trayRootOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+              </span>
+              <Film size={13} />
+              <span className="tree-label">{tx('Albert Transitions', 'Transições Albert')}</span>
+              <span className="tree-count">{trayTotal}</span>
+            </button>
+            {trayRootOpen &&
+              trayGroups.map((group) => (
+                <button
+                  key={group.path}
+                  type="button"
+                  className={`tree-row${selectedFolderPath === group.path ? ' selected' : ''}`}
+                  style={{ paddingLeft: '30px' }}
+                  onClick={() => setSelectedFolder(group.path)}
+                >
+                  <Folder size={13} />
+                  <span className="tree-label">{group.label}</span>
+                  <span className="tree-count">{group.items.length}</span>
+                </button>
+              ))}
+          </div>
+        )}
       </div>
     </aside>
   );

@@ -989,6 +989,13 @@ export interface SequenceClipInfo {
 
 export const hostApi = {
   getSelectionState: () => callJsx<RawSelectionState>('getSelectionState'),
+  exportFramesAcrossRange: (opts: {
+    dir: string;
+    startTicks: number;
+    endTicks: number;
+    count?: number;
+    prefix?: string;
+  }) => callJsx<{ ok: boolean; frames: string[]; requested: number }>('exportFramesAcrossRange', opts),
   listSequenceClips: () =>
     callJsx<{ hasSequence: boolean; sequenceId: string; clips: SequenceClipInfo[] }>('listSequenceClips'),
   selectClipsByNodeIds: (nodeIds: string[]) => callJsx<{ selected: number }>('selectClipsByNodeIds', { nodeIds }),

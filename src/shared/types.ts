@@ -777,10 +777,17 @@ export interface TrayInsertOptions {
   collisionMode: 'stack-up' | 'overwrite';
 }
 
+/** Animated preview of a saved Tray: PNG frames (absolute paths) played back at `fps`. */
+export interface TrayPreview {
+  frames: string[];
+  fps: number;
+}
+
 export interface TrayItem {
   id: string;
   name: string;
   folder: string;
+  preview?: TrayPreview;
   host: AlbertHostKind;
   createdAt: string;
   updatedAt: string;

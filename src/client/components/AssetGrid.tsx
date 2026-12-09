@@ -6,6 +6,8 @@ import { filePathToUrl } from '../cepBridge';
 import { useAlbertStore } from '../state/useAlbertStore';
 import { usePanelState } from '../state/usePanelState';
 import { useI18n } from '../useI18n';
+import { trayBrowseItems } from '../../shared/trayBrowse';
+import { TrayBrowseGrid } from './TrayBrowseGrid';
 
 const PAGE_SIZE = 80;
 /** Thumbnail size range (px, minimum column width) controlled by the footer zoom slider. */
@@ -267,6 +269,8 @@ export interface AssetGridProps {
   onChangeInlineSearch?: (q: string) => void;
   inlineFavoritesOnly?: boolean;
   onToggleInlineFavorites?: () => void;
+  /** Selected "Albert Transitions" folder: the grid then lists saved trays with animated previews. */
+  trayFolder?: string | null;
 }
 
 export const AssetGrid: React.FC<AssetGridProps> = ({
@@ -277,6 +281,7 @@ export const AssetGrid: React.FC<AssetGridProps> = ({
   onChangeInlineSearch,
   inlineFavoritesOnly,
   onToggleInlineFavorites,
+  trayFolder = null,
 }) => {
   const { isPt, tx } = useI18n();
   const storeFilteredItems = useAlbertStore((s) => s.filteredItems);
@@ -315,6 +320,14 @@ export const AssetGrid: React.FC<AssetGridProps> = ({
   const [zoom, setZoom] = usePanelState<number>('browse.zoom', ZOOM_DEFAULT);
   const zoomPx = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Number.isFinite(zoom) ? zoom : ZOOM_DEFAULT));
   const selectedItem = selectedId ? (filteredItems.find((i) => i.id === selectedId) ?? null) : null;
+  const trayItemsAll = useAlbertStore((s) => s.traysItems);
+  const insertTrayItem = useAlbertStore((s) => s.insertTrayItem);
+  const trayMode = trayFolder !== null;
+  const trays = React.useMemo(
+    () => (trayFolder !== null ? trayBrowseItems(trayItemsAll, trayFolder, activeSearchQuery) : []),
+    [trayItemsAll, trayFolder, activeSearchQuery],
+  );
+  const selectedTray = trayMode && selectedId ? (trays.find((t) => t.id === selectedId) ?? null) : null;
 
   return (
     <div className="content-pane">
@@ -402,6 +415,17 @@ export const AssetGrid: React.FC<AssetGridProps> = ({
         </div>
       </div>
 
+      {trayMode ? (
+        <div className="grid-scroll">
+          <TrayBrowseGrid
+            trays={trays}
+            zoomPx={zoomPx}
+            selectedId={selectedId}
+            onSelect={setSelectedId}
+            onInsert={(t) => void insertTrayItem(t)}
+          />
+        </div>
+      ) : (
       <div className="grid-scroll">
         {visible.length === 0 ? (
           <div className="empty-state">
@@ -443,6 +467,7 @@ export const AssetGrid: React.FC<AssetGridProps> = ({
           </>
         )}
       </div>
+      )}
 
       <div className="browse-footer">
         <input
@@ -459,14 +484,17 @@ export const AssetGrid: React.FC<AssetGridProps> = ({
         <button
           type="button"
           className="browse-footer-insert"
-          disabled={!selectedItem}
+          disabled={!selectedItem && !selectedTray}
           title={
-            selectedItem
-              ? tx(`Insert "${selectedItem.capsuleName || selectedItem.name}"`, `Inserir "${selectedItem.capsuleName || selectedItem.name}"`)
-              : tx('Select an item to insert', 'Selecione um item para inserir')
+            selectedTray
+              ? tx(`Insert "${selectedTray.name}"`, `Inserir "${selectedTray.name}"`)
+              : selectedItem
+                ? tx(`Insert "${selectedItem.capsuleName || selectedItem.name}"`, `Inserir "${selectedItem.capsuleName || selectedItem.name}"`)
+                : tx('Select an item to insert', 'Selecione um item para inserir')
           }
           onClick={() => {
-            if (selectedItem) insertAsset(selectedItem, false);
+            if (selectedTray) void insertTrayItem(selectedTray);
+            else if (selectedItem) insertAsset(selectedItem, false);
           }}
         >
           {tx('Insert', 'Inserir')}

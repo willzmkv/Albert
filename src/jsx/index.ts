@@ -52,6 +52,7 @@ import {
 } from './folioHost';
 import {
   captureSequenceFramePreviewAction,
+  exportFramesAcrossRangeAction,
   executeValetToolAction,
   getSequenceSnapshotInfoAction,
 } from './valetToolsHost';
@@ -352,6 +353,9 @@ $.albert = {
   }),
   captureSequenceFramePreview: wrapCall(function (opts) {
     return captureSequenceFramePreviewAction(opts);
+  }),
+  exportFramesAcrossRange: wrapCall(function (opts) {
+    return exportFramesAcrossRangeAction(opts);
   }),
   captureTraySelection: wrapCall(function (opts) {
     return captureTraySelectionAction(opts);
