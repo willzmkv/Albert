@@ -2269,6 +2269,7 @@ let assetWatchBusy = false;
 let assetWatchKnown = new Set<string>();
 let assetWatchSequenceId = '';
 let assetWatchLastSig = '';
+const ASSET_WATCH_OWN_INSERT_GRACE_MS = 6000;
 let assetWatchBurstStart = 0;
 let assetWatchLastChange = 0;
 
@@ -2378,7 +2379,6 @@ async function assetWatchTick(
   get: () => AlbertStoreState,
 ): Promise<void> {
   if (assetWatchBusy || !get().assetWatch.active) return;
-  if (get().traysBusy || get().applyingEffects) return;
   assetWatchBusy = true;
   const lang = get().config.language;
   try {
@@ -2387,6 +2387,17 @@ async function assetWatchTick(
     if (seqInfo.sequenceId !== assetWatchSequenceId) {
       // another sequence became active: what is in it now is the new baseline, not an import
       assetWatchSequenceId = seqInfo.sequenceId;
+      assetWatchKnown = new Set(seqInfo.clips.map((c) => c.nodeId));
+      assetWatchLastSig = '';
+      return;
+    }
+    if (
+      get().traysBusy ||
+      get().applyingEffects ||
+      albertCreatedClipsSince(Date.now() - ASSET_WATCH_OWN_INSERT_GRACE_MS)
+    ) {
+      // Albert is busy inserting or just did (Browse, Trays, Valet...): whatever appears now is its own work, not an
+      // import from another panel, and must never be saved again or removed.
       assetWatchKnown = new Set(seqInfo.clips.map((c) => c.nodeId));
       assetWatchLastSig = '';
       return;
@@ -2409,8 +2420,8 @@ async function assetWatchTick(
     const ids = fresh.map((c) => c.nodeId);
     for (const id of ids) assetWatchKnown.add(id);
     assetWatchLastSig = '';
-    if (albertCreatedClipsSince(assetWatchBurstStart - 2500)) {
-      return; // Albert itself inserted these (Browse, Trays, Valet...): not an import, and certainly not to be removed
+    if (albertCreatedClipsSince(assetWatchBurstStart - ASSET_WATCH_OWN_INSERT_GRACE_MS)) {
+      return; // Albert inserted these while the burst was forming
     }
     // Never skip an asset because its name is taken (Animation Composer graphics are all called "Graphic"):
     // capture it, then give it a meaningful, unique name.
