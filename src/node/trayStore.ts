@@ -15,6 +15,7 @@ import { deduplicateLinkedTrayClips } from '../shared/traysLayout';
 import { backupCorruptFile, isPlainObject, isSafeRecordKey, readJsonSafe, sleepSyncMs, writeAtomicJson } from './atomicFs';
 import { getDefaultDataDir } from './configStore';
 import { getNodeModule } from './fsBridge';
+import { pruneTrayPreviewFrames } from './trayPreviewVault';
 import {
   internalizeTrayItemAssets,
   internalizeTrayProfileAssets,
@@ -902,6 +903,7 @@ export class TrayStore {
       profileId,
     );
 
+    const removedItem = profile.items.find((it) => it.id === trayId);
     profile.items = profile.items.filter((it) => it.id !== trayId);
     profile.updatedAt = new Date().toISOString();
 
@@ -909,6 +911,7 @@ export class TrayStore {
     try {
       const allProfiles = this.listProfiles(scope, projectPath, projectName);
       pruneUnreferencedTrayVaultAssets(allProfiles, resolveTrayAssetsDir(trayDir));
+      if (removedItem) pruneTrayPreviewFrames(removedItem, allProfiles);
     } catch {
       // Non-fatal cleanup
     }
