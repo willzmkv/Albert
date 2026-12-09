@@ -646,12 +646,22 @@ function exportSequenceFrameAtTicks(seq: any, targetTicksStr: string, outputPath
   return res.length > 0;
 }
 
+function removeTempVideoTrackSafe(tempTrackIndex: number): void {
+  try {
+    enableQeSafe();
+    var qeSeq = typeof qe !== 'undefined' && qe && qe.project ? qe.project.getActiveSequence() : null;
+    if (qeSeq && qeSeq.removeVideoTrack) {
+      qeSeq.removeVideoTrack(tempTrackIndex);
+    }
+  } catch (eRemV) {}
+}
+
 function pickUnmutedFreeVideoTrack(
   seq: any,
   intervals: ClipInterval[][],
   startSec: number,
   durSec: number,
-): number {
+): { trackIndex: number; createdTrack: boolean } {
   var endSec = startSec + durSec;
   for (var v = 0; v < seq.videoTracks.numTracks; v++) {
     var tr = seq.videoTracks[v];
@@ -668,11 +678,11 @@ function pickUnmutedFreeVideoTrack(
         break;
       }
     }
-    if (!overlaps) return v;
+    if (!overlaps) return { trackIndex: v, createdTrack: false };
   }
   var newIdx = seq.videoTracks.numTracks;
   ensureTracks(seq, 1, 0);
-  return newIdx;
+  return { trackIndex: newIdx, createdTrack: true };
 }
 
 export function captureClipPreviewFrameAction(opts: {
@@ -713,62 +723,78 @@ export function captureMogrtPreviewAction(opts: {
   var startTime = makeTimeSeconds(insertSec);
 
   var vIntervals = collectTrackIntervals(seq.videoTracks);
-  var vTrackIndex = pickUnmutedFreeVideoTrack(seq, vIntervals, insertSec, dur);
+  var vPick = pickUnmutedFreeVideoTrack(seq, vIntervals, insertSec, dur);
+  var vTrackIndex = vPick.trackIndex;
   var prevSel: any = null;
   try {
     prevSel = seq.getSelection ? seq.getSelection() : null;
   } catch (eSel) {}
 
   var tempAIdx = seq.audioTracks.numTracks;
-  ensureTracks(seq, 0, 1);
+  var tempAudioAdded = false;
   var tempClip: any = null;
+
+  function cleanupCaptureState(): void {
+    try {
+      if (tempClip && tempClip.remove) tempClip.remove(false, false);
+    } catch (eRm) {}
+    if (tempAudioAdded) {
+      removeTempAudioTrackSafe(tempAIdx);
+      tempAudioAdded = false;
+    }
+    if (vPick.createdTrack) {
+      removeTempVideoTrackSafe(vTrackIndex);
+    }
+    try {
+      if (prevSel && prevSel.length > 0 && seq.setSelection) seq.setSelection(prevSel);
+    } catch (eRestoreSel) {}
+  }
+
   try {
+    ensureTracks(seq, 0, 1);
+    tempAudioAdded = true;
     tempClip = seq.importMGT(opts.mogrtPath, startTime.ticks, vTrackIndex, tempAIdx);
-  } catch (eImp) {
     removeTempAudioTrackSafe(tempAIdx);
-    throw eImp;
+    tempAudioAdded = false;
+
+    if (!tempClip) {
+      throw new Error('Falha ao importar MOGRT temporariamente para preview.');
+    }
+
+    fixMogrtScale(tempClip);
+
+    var cStartSec = tempClip.start ? Number(tempClip.start.seconds) || insertSec : insertSec;
+    var cEndSec = tempClip.end ? Number(tempClip.end.seconds) || cStartSec + dur : cStartSec + dur;
+    var spanSec = Math.max(0.2, cEndSec - cStartSec);
+
+    var ratios: number[] =
+      opts.sampleRatios && opts.sampleRatios.length > 0
+        ? opts.sampleRatios
+        : [opts.sampleRatio != null ? opts.sampleRatio : 0.45];
+    var targets: string[] =
+      opts.outputPaths && opts.outputPaths.length === ratios.length
+        ? opts.outputPaths
+        : [opts.outputPath];
+
+    var ticksList: string[] = [];
+    for (var idx = 0; idx < ratios.length; idx++) {
+      var r = ratios[idx];
+      if (r < 0.05) r = 0.05;
+      if (r > 0.92) r = 0.92;
+      var tObj = makeTimeSeconds(cStartSec + Math.max(0.05, spanSec * r));
+      ticksList.push(String(tObj.ticks));
+    }
+
+    var capturedPaths = exportSequenceFramesAtTicks(seq, ticksList, targets);
+    cleanupCaptureState();
+
+    return {
+      ok: capturedPaths.length > 0,
+      outputPath: capturedPaths.length > 0 ? capturedPaths[0] : opts.outputPath,
+      outputPaths: capturedPaths,
+    };
+  } catch (eCap) {
+    cleanupCaptureState();
+    throw eCap;
   }
-  removeTempAudioTrackSafe(tempAIdx);
-
-  if (!tempClip) {
-    throw new Error('Falha ao importar MOGRT temporariamente para preview.');
-  }
-
-  fixMogrtScale(tempClip);
-
-  var cStartSec = tempClip.start ? Number(tempClip.start.seconds) || insertSec : insertSec;
-  var cEndSec = tempClip.end ? Number(tempClip.end.seconds) || cStartSec + dur : cStartSec + dur;
-  var spanSec = Math.max(0.2, cEndSec - cStartSec);
-
-  var ratios: number[] =
-    opts.sampleRatios && opts.sampleRatios.length > 0
-      ? opts.sampleRatios
-      : [opts.sampleRatio != null ? opts.sampleRatio : 0.45];
-  var targets: string[] =
-    opts.outputPaths && opts.outputPaths.length === ratios.length
-      ? opts.outputPaths
-      : [opts.outputPath];
-
-  var ticksList: string[] = [];
-  for (var idx = 0; idx < ratios.length; idx++) {
-    var r = ratios[idx];
-    if (r < 0.05) r = 0.05;
-    if (r > 0.92) r = 0.92;
-    var tObj = makeTimeSeconds(cStartSec + Math.max(0.05, spanSec * r));
-    ticksList.push(String(tObj.ticks));
-  }
-
-  var capturedPaths = exportSequenceFramesAtTicks(seq, ticksList, targets);
-  try {
-    if (tempClip.remove) tempClip.remove(false, false);
-  } catch (eRm) {}
-  try {
-    if (prevSel && prevSel.length > 0 && seq.setSelection) seq.setSelection(prevSel);
-  } catch (eRestoreSel) {}
-
-  return {
-    ok: capturedPaths.length > 0,
-    outputPath: capturedPaths.length > 0 ? capturedPaths[0] : opts.outputPath,
-    outputPaths: capturedPaths,
-  };
 }
