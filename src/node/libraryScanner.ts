@@ -230,20 +230,30 @@ async function walkDir(
   };
 }
 
+function normalizeFolderPathForPrefix(rawPath: string): string {
+  const norm = rawPath.trim().toLowerCase().replace(/\\/g, '/');
+  if (norm === '/') return norm;
+  if (/^[a-z]:\/+$/.test(norm)) return norm.slice(0, 3);
+  return norm.replace(/\/+$/, '');
+}
+
 export function filterAssets(items: AssetItem[], criteria: FilterCriteria): AssetItem[] {
   const q = criteria.query.trim().toLowerCase();
-  const folderPrefix = criteria.folderPath ? criteria.folderPath.toLowerCase() : null;
+  const rawFolder = criteria.folderPath?.trim() ?? '';
+  const folderPrefix = rawFolder ? normalizeFolderPathForPrefix(rawFolder) : null;
+  const folderChildPrefix =
+    folderPrefix !== null
+      ? folderPrefix.endsWith('/')
+        ? folderPrefix
+        : `${folderPrefix}/`
+      : null;
 
   return items.filter((item) => {
     if (criteria.kind !== 'all' && item.kind !== criteria.kind) return false;
     if (criteria.favoritesOnly && !criteria.favorites.has(item.id)) return false;
-    if (folderPrefix) {
-      const itemFolder = item.folderPath.toLowerCase();
-      const sep = itemFolder.length > folderPrefix.length ? itemFolder[folderPrefix.length] : '';
-      if (
-        itemFolder !== folderPrefix &&
-        !(itemFolder.startsWith(folderPrefix) && (sep === '\\' || sep === '/'))
-      ) {
+    if (folderPrefix !== null && folderChildPrefix !== null) {
+      const itemFolder = normalizeFolderPathForPrefix(item.folderPath);
+      if (itemFolder !== folderPrefix && !itemFolder.startsWith(folderChildPrefix)) {
         return false;
       }
     }
