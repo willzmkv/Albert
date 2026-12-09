@@ -248,7 +248,12 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
     await removeClipEffectKeyframes(parsed);
   };
 
+  // The same key reaches both the React handler on the panel and the window listener: handle each native event once.
+  const handledKeyEventsRef = useRef<WeakSet<Event>>(new WeakSet());
   const handlePanelKeyDown = (e: KeyboardEvent | React.KeyboardEvent) => {
+    const nativeEvent: Event = 'nativeEvent' in e ? e.nativeEvent : e;
+    if (handledKeyEventsRef.current.has(nativeEvent)) return;
+    handledKeyEventsRef.current.add(nativeEvent);
     if (isKeyboardEditableTarget(e.target)) return;
     if (e.key === 'Delete' || e.key === 'Backspace') {
       if (selectedKfIds.length > 0) {
@@ -278,6 +283,9 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
     }
   };
 
+  const handlePanelKeyDownRef = useRef(handlePanelKeyDown);
+  handlePanelKeyDownRef.current = handlePanelKeyDown;
+
   useEffect(() => {
     const onWindowKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Delete' && e.key !== 'Backspace' && e.key !== 'Escape') return;
@@ -286,11 +294,11 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
       const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
       const focusInThisPanel = Boolean(activeEl && rootEl.contains(activeEl));
       if (!focusInThisPanel) return;
-      handlePanelKeyDown(e);
+      handlePanelKeyDownRef.current(e);
     };
     window.addEventListener('keydown', onWindowKeyDown);
     return () => window.removeEventListener('keydown', onWindowKeyDown);
-  });
+  }, []);
 
   const startPlayheadScrub = (e: React.PointerEvent<HTMLElement>) => {
     if (e.button !== 0) return;
