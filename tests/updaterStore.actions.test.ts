@@ -117,6 +117,19 @@ describe('Albert update install actions', () => {
       expect(updater().downloading).toBe(false);
     });
 
+    it('drops a previously staged package when the new one fails validation, so the old one cannot be armed by mistake', async () => {
+      useAlbertStore.setState({ updaterStagedDir: 'C:\old-stage', updaterStagedVersion: '1.9.0' });
+      const stage = vi.spyOn(updaterStore, 'stageUpdateFromPackage').mockRejectedValue(new Error('manifest sha mismatch'));
+      const arm = vi.spyOn(updaterStore, 'armDetachedSwap').mockImplementation(() => undefined as never);
+      restore.push(() => stage.mockRestore(), () => arm.mockRestore());
+      withExtensionRoot('C:/ext/com.albert.premiere');
+      await useAlbertStore.getState().installLocalUpdatePackage('C:\Downloads\Bad.zip');
+      expect(useAlbertStore.getState().updaterStagedDir).toBeNull();
+      expect(useAlbertStore.getState().updaterStagedVersion).toBeNull();
+      await useAlbertStore.getState().armAlbertUpdateInstall();
+      expect(arm).not.toHaveBeenCalled();
+    });
+
     it('translates file:// paths and refuses outside Node', async () => {
       const stage = vi
         .spyOn(updaterStore, 'stageUpdateFromPackage')

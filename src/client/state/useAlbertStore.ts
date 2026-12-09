@@ -9453,7 +9453,10 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         chosen = picked[0] ? normalizeLocalFilePath(picked[0]) : '';
       }
       if (!chosen) return;
+      // A package staged earlier must not stay armable while a new one is being validated (or after it fails).
       set((s) => ({
+        updaterStagedDir: null,
+        updaterStagedVersion: null,
         updaterState: { ...s.updaterState, downloading: true, lastError: null },
       }));
       const dataDir = getBackend()?.cfg.dataDir || getDefaultDataDir();
