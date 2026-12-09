@@ -549,6 +549,16 @@ export class ConfigStore {
     return all;
   }
 
+  /** Replaces a saved effect preset (plate) where it is, so editing one does not move it to the end of the list. */
+  public replaceEffectPreset(preset: EffectStackPreset): EffectStackPreset[] {
+    const all = this.readJson<EffectStackPreset[]>('effect-presets.json', [], true);
+    const next = all.some((p) => p.id === preset.id)
+      ? all.map((p) => (p.id === preset.id ? preset : p))
+      : [...all, preset];
+    this.writeJson('effect-presets.json', next);
+    return next;
+  }
+
   public deleteEffectPreset(presetId: string): EffectStackPreset[] {
     const next = this.readJson<EffectStackPreset[]>('effect-presets.json', [], true).filter((p) => p.id !== presetId);
     this.writeJson('effect-presets.json', next);

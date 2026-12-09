@@ -1,0 +1,357 @@
+// @vitest-environment jsdom
+import './domSetup';
+import React from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, createEvent, fireEvent, render, screen, within } from '@testing-library/react';
+import { PlatesPanel } from '../src/client/components/PlatesPanel';
+import { useAlbertStore } from '../src/client/state/useAlbertStore';
+
+const comp = (displayName: string, matchName = displayName, params = 2) => ({
+  displayName,
+  matchName,
+  mediaType: 'video' as const,
+  anchorType: 1,
+  params: Array.from({ length: params }, (_, i) => ({ paramIndex: i, displayName: `P${i}`, kind: 'number' as const, value: i, isTimeVarying: false })),
+});
+
+const plate = (id: string, name: string, folderPath: string, components: ReturnType<typeof comp>[]) => ({
+  id,
+  name,
+  folderPath,
+  source: 'albert' as const,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  components,
+});
+
+const clipState = (over: Record<string, unknown> = {}) => ({
+  hasSequence: true,
+  clipNodeId: 'clip-1',
+  clipName: 'Interview.mp4',
+  mediaType: 'video',
+  durationSeconds: 3,
+  fps: 30,
+  components: [
+    { componentIndex: 0, displayName: 'Motion', matchName: 'AE.ADBE Motion', mediaType: 'video', isIntrinsic: true, properties: [{}, {}] },
+    { componentIndex: 1, displayName: 'Gaussian Blur', matchName: 'AE.ADBE Gaussian Blur 2', mediaType: 'video', isIntrinsic: false, properties: [{}, {}, {}] },
+    { componentIndex: 2, displayName: 'Drop Shadow', matchName: 'AE.ADBE Drop Shadow', mediaType: 'video', isIntrinsic: false, properties: [{}] },
+    { componentIndex: 3, displayName: 'Fill', matchName: 'AE.ADBE Fill', mediaType: 'video', isIntrinsic: false, properties: [{}] },
+  ],
+  ...over,
+});
+
+describe('PlatesPanel', () => {
+  let fn: Record<string, ReturnType<typeof vi.fn>>;
+  let prev: Record<string, unknown>;
+
+  beforeEach(() => {
+    fn = {
+      registerClipEffectsSync: vi.fn(() => () => undefined),
+      refreshClipEffects: vi.fn(async () => undefined),
+      refreshEffectPresets: vi.fn(),
+      saveMultiEffectPreset: vi.fn(async () => true),
+      updateEffectPreset: vi.fn(() => true),
+      deleteEffectPreset: vi.fn(),
+      applyEffectStackPreset: vi.fn(async () => undefined),
+      openValetSlotEditor: vi.fn(),
+      prepareEffectBricksDrag: vi.fn(() => 'C:\\tmp\\plate.albertbricks'),
+      finishEffectBricksDrop: vi.fn(async () => undefined),
+      clearEffectsError: vi.fn(),
+    };
+    const s = useAlbertStore.getState() as unknown as Record<string, unknown>;
+    const patch: Record<string, unknown> = {
+      ...fn,
+      clipEffectsState: clipState(),
+      albertEffectPresets: [
+        plate('p1', 'Fundo Insert', 'Plates', [comp('Motion'), comp('Gaussian Blur'), comp('Drop Shadow')]),
+        plate('p2', 'Glow Suave', 'Brilhos', [comp('S_Glow')]),
+        { ...plate('p3', 'Premiere preset', 'Presets', [comp('Blur')]), source: 'prfpset' },
+      ],
+      applyingEffects: false,
+      effectsError: null,
+      effectsStatusNote: null,
+      config: { ...(s.config as object), bricksEnabled: true, language: 'en' },
+    };
+    prev = {};
+    for (const k of Object.keys(patch)) prev[k] = s[k];
+    useAlbertStore.setState(patch as never);
+    try {
+      localStorage.clear();
+    } catch {
+      // ignore
+    }
+  });
+  afterEach(() => {
+    cleanup();
+    useAlbertStore.setState(prev as never);
+  });
+
+  const row = (name: string) => screen.getByText(name, { selector: '.plates-row-name' }).closest('.plates-row-wrap') as HTMLElement;
+
+  it('shows only Albert plates, grouped by folder, with their effect count', () => {
+    render(<PlatesPanel />);
+    expect(screen.getByText('Fundo Insert')).toBeTruthy();
+    expect(screen.getByText('Glow Suave')).toBeTruthy();
+    expect(screen.queryByText('Premiere preset')).toBeNull();
+    expect(screen.getByText('Plates (2)')).toBeTruthy();
+    expect(within(row('Fundo Insert')).getByText(/3 fx/)).toBeTruthy();
+    expect(document.querySelectorAll('.plates-folder-name')).toHaveLength(2);
+  });
+
+  it('keeps the selected clip effects fresh while visible', () => {
+    render(<PlatesPanel isVisibleInWorkspace />);
+    expect(fn.registerClipEffectsSync).toHaveBeenCalledTimes(1);
+    expect(fn.refreshClipEffects).toHaveBeenCalled();
+    cleanup();
+    fn.registerClipEffectsSync.mockClear();
+    render(<PlatesPanel isVisibleInWorkspace={false} />);
+    expect(fn.registerClipEffectsSync).not.toHaveBeenCalled();
+  });
+
+  describe('creating a plate from the clip effects', () => {
+    const effectBox = (name: string) => screen.getByRole('checkbox', { name: new RegExp(`Include ${name} in the plate`) }) as HTMLInputElement;
+    const nameInput = () => screen.getByLabelText('Plate name') as HTMLInputElement;
+    const saveButton = () => screen.getByRole('button', { name: /Save plate/ }) as HTMLButtonElement;
+
+    it('starts with the added effects ticked and the built-in ones off', () => {
+      render(<PlatesPanel />);
+      expect(effectBox('Motion').checked).toBe(false);
+      expect(effectBox('Gaussian Blur').checked).toBe(true);
+      expect(effectBox('Drop Shadow').checked).toBe(true);
+      expect(effectBox('Fill').checked).toBe(true);
+      expect(saveButton().textContent).toContain('(3)');
+    });
+
+    it('saves exactly the ticked effects, in the clip order, under the chosen name and folder', async () => {
+      render(<PlatesPanel />);
+      fireEvent.click(effectBox('Motion')); // add the built-in one
+      fireEvent.click(effectBox('Drop Shadow')); // drop this one
+      expect(saveButton().textContent).toContain('(3)');
+      fireEvent.change(nameInput(), { target: { value: 'Meu Plate' } });
+      fireEvent.change(screen.getByLabelText('Plate folder'), { target: { value: 'Sombras' } });
+      await act(async () => {
+        fireEvent.click(saveButton());
+      });
+      expect(fn.saveMultiEffectPreset).toHaveBeenCalledWith('Meu Plate', [0, 1, 3], 'Sombras');
+      expect(nameInput().value).toBe(''); // ready for the next one
+    });
+
+    it('needs a name and at least one effect, and keeps the name when saving fails', async () => {
+      render(<PlatesPanel />);
+      expect(saveButton().disabled).toBe(true); // no name yet
+      fireEvent.change(nameInput(), { target: { value: 'X' } });
+      expect(saveButton().disabled).toBe(false);
+      fireEvent.click(screen.getByRole('button', { name: 'None' }));
+      expect(saveButton().disabled).toBe(true);
+      fireEvent.click(screen.getByRole('button', { name: 'All' }));
+      expect(saveButton().textContent).toContain('(4)');
+      fn.saveMultiEffectPreset.mockResolvedValueOnce(false);
+      await act(async () => {
+        fireEvent.click(saveButton());
+      });
+      expect(nameInput().value).toBe('X');
+    });
+
+    it('explains what to do with no clip selected or with a clip that has no effects, and starts over for a new clip', () => {
+      useAlbertStore.setState({ clipEffectsState: null } as never);
+      const first = render(<PlatesPanel />);
+      expect(first.container.textContent).toMatch(/Select a clip on the timeline/);
+      expect(screen.queryByRole('button', { name: /Save plate/ })).toBeNull();
+      first.unmount();
+      useAlbertStore.setState({ clipEffectsState: clipState({ components: [] }) } as never);
+      const second = render(<PlatesPanel />);
+      expect(second.container.textContent).toMatch(/no effects yet/);
+      act(() => useAlbertStore.setState({ clipEffectsState: clipState({ clipNodeId: 'clip-2' }) } as never));
+      expect(effectBox('Fill').checked).toBe(true);
+    });
+
+    it('resets the choice when the clip gets a different effect stack', () => {
+      render(<PlatesPanel />);
+      fireEvent.click(effectBox('Fill'));
+      expect(effectBox('Fill').checked).toBe(false);
+      const state = clipState();
+      act(() =>
+        useAlbertStore.setState({
+          clipEffectsState: { ...state, components: [...state.components, { componentIndex: 4, displayName: 'Mirror', matchName: 'AE.Mirror', mediaType: 'video', isIntrinsic: false, properties: [] }] },
+        } as never),
+      );
+      expect(effectBox('Fill').checked).toBe(true);
+      expect(effectBox('Mirror').checked).toBe(true);
+    });
+  });
+
+  describe('using plates', () => {
+    it('applies on double click and from the play button, but not while another apply runs', () => {
+      render(<PlatesPanel />);
+      fireEvent.doubleClick(within(row('Fundo Insert')).getByText('Fundo Insert').closest('.plates-row') as HTMLElement);
+      expect(fn.applyEffectStackPreset).toHaveBeenCalledTimes(1);
+      expect(fn.applyEffectStackPreset.mock.calls[0][0]).toMatchObject({ id: 'p1' });
+      fireEvent.click(screen.getByRole('button', { name: 'Apply Glow Suave' }));
+      expect(fn.applyEffectStackPreset).toHaveBeenCalledTimes(2);
+      cleanup();
+      fn.applyEffectStackPreset.mockClear();
+      useAlbertStore.setState({ applyingEffects: true });
+      render(<PlatesPanel />);
+      expect((screen.getByRole('button', { name: 'Apply Glow Suave' }) as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.doubleClick(within(row('Glow Suave')).getByText('Glow Suave').closest('.plates-row') as HTMLElement);
+      expect(fn.applyEffectStackPreset).not.toHaveBeenCalled();
+    });
+
+    it('pins a plate to the Valet as a plate button', () => {
+      render(<PlatesPanel />);
+      fireEvent.click(screen.getByRole('button', { name: 'Pin Fundo Insert to Valet' }));
+      expect(fn.openValetSlotEditor.mock.calls[0][0].prefillSlot).toMatchObject({
+        label: 'Fundo Insert',
+        action: { kind: 'plate', plateId: 'p1' },
+      });
+    });
+
+    it('filters by plate name, folder or effect and says how many of how many', () => {
+      render(<PlatesPanel />);
+      const search = screen.getByLabelText('Search plates');
+      fireEvent.change(search, { target: { value: 's_glow' } });
+      expect(screen.queryByText('Fundo Insert')).toBeNull();
+      expect(screen.getByText('Glow Suave')).toBeTruthy();
+      expect(screen.getByText('Plates (1/2)')).toBeTruthy();
+      fireEvent.change(search, { target: { value: 'nada disso' } });
+      expect(screen.getByText(/No plate matches/)).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+      expect(screen.getByText('Plates (2)')).toBeTruthy();
+    });
+
+    it('collapses a folder', () => {
+      render(<PlatesPanel />);
+      fireEvent.click(screen.getByText('Brilhos').closest('button')!);
+      expect(screen.queryByText('Glow Suave')).toBeNull();
+      fireEvent.click(screen.getByText('Brilhos').closest('button')!);
+      expect(screen.getByText('Glow Suave')).toBeTruthy();
+    });
+
+    it('drags a plate with the Albert payload and a bricks file, and lets the host place it when dropped outside', () => {
+      render(<PlatesPanel />);
+      const el = row('Fundo Insert').querySelector('.plates-row') as HTMLElement;
+      const data = { setData: vi.fn(), effectAllowed: '', dropEffect: '' };
+      fireEvent(el, createEvent.dragStart(el, { dataTransfer: data }));
+      const mime = data.setData.mock.calls.find(([k]) => k !== 'com.adobe.cep.dnd.file.0')!;
+      expect(JSON.parse(mime[1])).toMatchObject({ payloadKind: 'preset', label: 'Fundo Insert', hasVideo: true });
+      expect(data.setData).toHaveBeenCalledWith('com.adobe.cep.dnd.file.0', 'C:\\tmp\\plate.albertbricks');
+      fireEvent.dragEnd(el);
+      expect(fn.finishEffectBricksDrop.mock.calls[0][0]).toMatchObject({ label: 'Fundo Insert', droppedInsideAlbert: false, tempBricksPath: 'C:\\tmp\\plate.albertbricks' });
+    });
+
+    it('does not start a drag while effects are being applied', () => {
+      useAlbertStore.setState({ applyingEffects: true });
+      render(<PlatesPanel />);
+      const el = row('Fundo Insert').querySelector('.plates-row') as HTMLElement;
+      const ev = createEvent.dragStart(el, { dataTransfer: { setData: vi.fn() } });
+      fireEvent(el, ev);
+      expect(ev.defaultPrevented).toBe(true);
+    });
+  });
+
+  describe('deleting', () => {
+    it('needs a second click, and the confirmation lapses on its own', () => {
+      vi.useFakeTimers();
+      try {
+        render(<PlatesPanel />);
+        fireEvent.click(screen.getByRole('button', { name: 'Delete Fundo Insert' }));
+        expect(fn.deleteEffectPreset).not.toHaveBeenCalled();
+        act(() => void vi.advanceTimersByTime(4500));
+        expect(screen.getByRole('button', { name: 'Delete Fundo Insert' })).toBeTruthy(); // back to the first step
+        fireEvent.click(screen.getByRole('button', { name: 'Delete Fundo Insert' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Confirm deleting Fundo Insert' }));
+        expect(fn.deleteEffectPreset).toHaveBeenCalledWith('p1');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  describe('editing a plate', () => {
+    const open = (name: string) => {
+      fireEvent.click(screen.getByRole('button', { name: `Edit ${name}` }));
+      return screen.getByRole('form', { name: 'Edit plate' }) as HTMLFormElement;
+    };
+    const effectNames = (form: HTMLElement) => [...form.querySelectorAll('.plates-effect-name')].map((n) => n.textContent);
+    const saveChanges = () => screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement;
+
+    it('shows the effects in apply order and leaves Save disabled until something changes', () => {
+      render(<PlatesPanel />);
+      const form = open('Fundo Insert');
+      expect(effectNames(form)).toEqual(['Motion', 'Gaussian Blur', 'Drop Shadow']);
+      expect(saveChanges().disabled).toBe(true);
+    });
+
+    it('reorders effects and saves the new order in place', () => {
+      render(<PlatesPanel />);
+      const form = open('Fundo Insert');
+      fireEvent.click(within(form).getByRole('button', { name: 'Move Drop Shadow up' }));
+      fireEvent.click(within(form).getByRole('button', { name: 'Move Motion down' }));
+      expect(effectNames(form)).toEqual(['Drop Shadow', 'Motion', 'Gaussian Blur']);
+      expect(saveChanges().disabled).toBe(false);
+      fireEvent.click(saveChanges());
+      const saved = fn.updateEffectPreset.mock.calls[0][0];
+      expect(saved).toMatchObject({ id: 'p1', name: 'Fundo Insert', folderPath: 'Plates' });
+      expect(saved.components.map((c: { displayName: string }) => c.displayName)).toEqual(['Drop Shadow', 'Motion', 'Gaussian Blur']);
+      expect(screen.queryByRole('form', { name: 'Edit plate' })).toBeNull(); // closes after a successful save
+    });
+
+    it('cannot move the first effect up or the last one down', () => {
+      render(<PlatesPanel />);
+      const form = open('Fundo Insert');
+      expect((within(form).getByRole('button', { name: 'Move Motion up' }) as HTMLButtonElement).disabled).toBe(true);
+      expect((within(form).getByRole('button', { name: 'Move Drop Shadow down' }) as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it('removes an effect, renames and moves the plate to another folder', () => {
+      render(<PlatesPanel />);
+      const form = open('Fundo Insert');
+      fireEvent.click(within(form).getByRole('button', { name: 'Remove Motion from the plate' }));
+      expect(effectNames(form)).toEqual(['Gaussian Blur', 'Drop Shadow']);
+      fireEvent.change(within(form).getByLabelText('Plate name'), { target: { value: '  Fundo 2  ' } });
+      fireEvent.change(within(form).getByLabelText('Plate folder'), { target: { value: 'Novos' } });
+      fireEvent.click(saveChanges());
+      expect(fn.updateEffectPreset.mock.calls[0][0]).toMatchObject({ id: 'p1', name: '  Fundo 2  ', folderPath: 'Novos' });
+      expect(fn.updateEffectPreset.mock.calls[0][0].components).toHaveLength(2);
+    });
+
+    it('keeps at least one effect and refuses an empty name', () => {
+      render(<PlatesPanel />);
+      const form = open('Glow Suave');
+      expect((within(form).getByRole('button', { name: 'Remove S_Glow from the plate' }) as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.change(within(form).getByLabelText('Plate name'), { target: { value: '   ' } });
+      expect(saveChanges().disabled).toBe(true);
+    });
+
+    it('stays open when the store refuses the edit, and Cancel discards it', () => {
+      fn.updateEffectPreset.mockReturnValueOnce(false);
+      render(<PlatesPanel />);
+      const form = open('Fundo Insert');
+      fireEvent.click(within(form).getByRole('button', { name: 'Remove Motion from the plate' }));
+      fireEvent.click(saveChanges());
+      expect(screen.getByRole('form', { name: 'Edit plate' })).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(screen.queryByRole('form', { name: 'Edit plate' })).toBeNull();
+      expect(fn.updateEffectPreset).toHaveBeenCalledTimes(1);
+    });
+
+    it('switching to another plate replaces the editor, and the pencil toggles it', () => {
+      render(<PlatesPanel />);
+      open('Fundo Insert');
+      fireEvent.click(screen.getByRole('button', { name: 'Edit Glow Suave' }));
+      expect(screen.getAllByRole('form', { name: 'Edit plate' })).toHaveLength(1);
+      expect(effectNamesOf()).toEqual(['S_Glow']);
+      fireEvent.click(screen.getByRole('button', { name: 'Edit Glow Suave' }));
+      expect(screen.queryByRole('form', { name: 'Edit plate' })).toBeNull();
+    });
+    const effectNamesOf = () => [...document.querySelectorAll('.plates-editor .plates-effect-name')].map((n) => n.textContent);
+  });
+
+  it('shows host errors and status messages, and lets the error be dismissed', () => {
+    useAlbertStore.setState({ effectsError: 'Selecione um clipe', effectsStatusNote: 'Plate salvo' } as never);
+    render(<PlatesPanel />);
+    expect(screen.getByRole('alert').textContent).toContain('Selecione um clipe');
+    expect(screen.getByRole('status').textContent).toBe('Plate salvo');
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(fn.clearEffectsError).toHaveBeenCalled();
+  });
+});

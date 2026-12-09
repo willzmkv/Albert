@@ -1,4 +1,6 @@
+import { pickLocale } from '../../shared/i18n';
 import type {
+  AlbertLanguage,
   EffectPresetComponentSnapshot,
   EffectStackPreset,
   InstalledEffectCategory,
@@ -101,4 +103,22 @@ export function attachEffectDragToDataTransfer(
     dragGhostEl.textContent = payload.label;
     dt.setDragImage(dragGhostEl, 10, 10);
   }
+}
+
+/** The drag payload for one or more saved presets/plates. */
+export function buildPresetDragPayload(presets: EffectStackPreset[], lang?: AlbertLanguage): EffectDragPayload {
+  const components = presets.flatMap((p) => p.components);
+  const hasAudio = components.some((c) => c.mediaType === 'audio');
+  const hasVideo = components.some((c) => c.mediaType !== 'audio') || !hasAudio;
+  return {
+    payloadKind: 'preset',
+    label:
+      presets.length === 1
+        ? presets[0].name
+        : pickLocale(lang, `${presets.length} presets`, `${presets.length} presets`),
+    hasVideo,
+    hasAudio,
+    components,
+    presets,
+  };
 }

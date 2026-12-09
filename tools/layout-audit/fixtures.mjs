@@ -128,7 +128,21 @@ const valetButtons = [
   ['adj-layer', 'Adjustment', 'Sliders'], ['solid', 'Solid', 'Square'],
 ].map(([id, label, icon], i) => ({ id: `vb-${i}`, order: i, normal: tool(id, label, icon) }));
 
+const plateComp = (displayName, matchName, params = 3) => ({
+  displayName,
+  matchName,
+  mediaType: 'video',
+  anchorType: 1,
+  params: Array.from({ length: params }, (_, i) => ({ paramIndex: i, displayName: `P${i}`, kind: 'number', value: i, isTimeVarying: false })),
+});
+const plate = (id, name, folder, comps) => ({ id, name, folderPath: folder, source: 'albert', createdAt: '2026-01-01T00:00:00.000Z', components: comps });
+
 export const FIXTURE_STATE = {
+  albertEffectPresets: [
+    plate('pl1', 'Fundo Insert', 'Plates', [plateComp('Motion', 'AE.ADBE Motion'), plateComp('Gaussian Blur', 'AE.ADBE Gaussian Blur 2', 2), plateComp('Drop Shadow', 'AE.ADBE Drop Shadow', 5)]),
+    plate('pl2', 'Insert vídeo com um nome bem comprido para testar', 'Plates', [plateComp('Rounded Crop', 'x'), plateComp('Drop Shadow', 'AE.ADBE Drop Shadow', 5)]),
+    plate('pl3', 'Glow Suave', 'Brilhos e Luzes', [plateComp('S_Glow', 'S_Glow', 8)]),
+  ],
   inPremiere: true,
   tree,
   items,

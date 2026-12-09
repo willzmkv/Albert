@@ -203,6 +203,16 @@ function getAllBuiltinWorkspaceCommands(language?: AlbertLanguage): CommandPalet
       hint: pickLocale(language, 'notes', 'notas'),
     },
     {
+      id: 'cmd-split-plates',
+      label: pickLocale(
+        language,
+        'Open Plates on right (saved effect stacks)',
+        'Abrir Plates à direita (pilhas de efeitos salvas)',
+      ),
+      commandText: 'split r plates',
+      hint: pickLocale(language, 'plates', 'plates'),
+    },
+    {
       id: 'cmd-split-valet',
       label: pickLocale(
         language,
@@ -295,6 +305,8 @@ function parseModuleToken(raw?: string): {
     modPart === 'audio'
   ) {
     mod = 'etiquette';
+  } else if (modPart === 'plates' || modPart === 'plate' || modPart === 'stacks') {
+    mod = 'plates';
   } else if (
     modPart === 'folio' ||
     modPart === 'notes' ||

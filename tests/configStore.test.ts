@@ -132,6 +132,18 @@ describe('ConfigStore', () => {
     expect(store.findDefinitionByName('Test Title')).toMatchObject({ capsuleId: 'cap-1' });
   });
 
+  it('replaces an effect preset where it is, without moving it to the end', () => {
+    const store = new ConfigStore({ dataDir: tmpDir, defaultLibraryCandidates: [] });
+    const mk = (id: string, name: string) => ({ id, name, folderPath: 'Plates', source: 'albert' as const, createdAt: 'x', components: [] });
+    store.saveEffectPreset(mk('a', 'A'));
+    store.saveEffectPreset(mk('b', 'B'));
+    store.saveEffectPreset(mk('c', 'C'));
+    const next = store.replaceEffectPreset({ ...mk('b', 'B edited'), folderPath: 'Novos' });
+    expect(next.map((p) => p.id)).toEqual(['a', 'b', 'c']);
+    expect(store.getEffectPresets().find((p) => p.id === 'b')).toMatchObject({ name: 'B edited', folderPath: 'Novos' });
+    expect(store.replaceEffectPreset(mk('z', 'Z')).map((p) => p.id)).toEqual(['a', 'b', 'c', 'z']); // unknown id is added
+  });
+
   describe('plates folder migration (legacy "Albert Stacks")', () => {
     const plate = (id: string, folderPath: string) => ({
       id,

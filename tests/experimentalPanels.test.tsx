@@ -12,7 +12,7 @@ import {
   type WorkspaceModuleId,
 } from '../src/client/workspace/workspaceTree';
 import { buildGlobalMenuEntries } from '../src/client/globalMenu';
-import { getBuiltinWorkspaceCommands } from '../src/client/workspace/workspaceCommands';
+import { getBuiltinWorkspaceCommands, parseWorkspaceCommand } from '../src/client/workspace/workspaceCommands';
 import { useAlbertStore } from '../src/client/state/useAlbertStore';
 import { SettingsModal } from '../src/client/components/SettingsModal';
 
@@ -117,6 +117,17 @@ describe('store: switched-off panels cannot be opened', () => {
     expect(modules()).toEqual(['browse']);
   });
 
+  it('keeps the Plates panel available: it is what replaces plate creation and editing while those panels are off', () => {
+    useAlbertStore.getState().focusOrOpenModuleInWorkspace('plates');
+    expect(modules()).toContain('plates');
+    useAlbertStore.getState().applyBuiltinWorkspacePreset('studio');
+    useAlbertStore.getState().focusOrOpenModuleInWorkspace('plates', { splitRight: true });
+    expect(modules()).toEqual(expect.arrayContaining(['browse', 'curves', 'plates']));
+    expect(parseWorkspaceCommand('split r plates')).toMatchObject({ module: 'plates' });
+    expect(parseWorkspaceCommand('open plates')).toMatchObject({ type: 'open-tab', module: 'plates' });
+    expect(parseWorkspaceCommand('open plate')).toMatchObject({ module: 'plates' });
+  });
+
   it('opens them again once the dev toggle is on', () => {
     useAlbertStore.getState().updateConfig({ experimentalPanels: true });
     useAlbertStore.getState().focusOrOpenModuleInWorkspace('effects');
@@ -157,7 +168,7 @@ describe('menus and commands do not offer the switched-off panels', () => {
     const entries = buildGlobalMenuEntries(ctx(new Set(['effects', 'controls'])));
     expect(ids(entries)).not.toContain('module-effects');
     expect(ids(entries)).not.toContain('module-controls');
-    expect(ids(entries)).toEqual(expect.arrayContaining(['module-browse', 'module-curves', 'module-valet']));
+    expect(ids(entries)).toEqual(expect.arrayContaining(['module-browse', 'module-curves', 'module-valet', 'module-plates']));
     const layouts = layoutIds(entries);
     expect(layouts).not.toContain('layout-effects-controls');
     expect(layouts).not.toContain('layout-controls-curves');

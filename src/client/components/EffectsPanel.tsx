@@ -43,6 +43,7 @@ import { useAlbertStore } from '../state/useAlbertStore';
 import { usePanelState } from '../state/usePanelState';
 import {
   ALBERT_EFFECT_DND_MIME,
+  buildPresetDragPayload,
   clearInternalEffectDrag,
   getActiveInternalEffectDrag,
   setActiveInternalEffectDrag,
@@ -132,22 +133,6 @@ function buildCatalogDragPayload(entries: CatalogEffectEntry[], lang?: AlbertLan
   };
 }
 
-function buildPresetDragPayload(presets: EffectStackPreset[], lang?: AlbertLanguage): EffectDragPayload {
-  const components = presets.flatMap((p) => p.components);
-  const hasAudio = components.some((c) => c.mediaType === 'audio');
-  const hasVideo = components.some((c) => c.mediaType !== 'audio') || !hasAudio;
-  return {
-    payloadKind: 'preset',
-    label:
-      presets.length === 1
-        ? presets[0].name
-        : pickLocale(lang, `${presets.length} presets`, `${presets.length} presets`),
-    hasVideo,
-    hasAudio,
-    components,
-    presets,
-  };
-}
 
 const TRANSITION_EDGE_OPTIONS: ReadonlyArray<{
   id: TransitionPlacement;

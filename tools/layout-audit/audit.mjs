@@ -27,12 +27,14 @@ const SCENARIOS = {
     setup: `st.setState({ etiquetteState: { hasSequence: true, sequenceID: 's1', sequenceName: 'Main Interview Sequence With Long Name', projectPath: 'C:/p/Demo.prproj', selectedAudioClips: 3, selectedClipsLocked: 0, tracks: [1,2,3,4,5,6].map((i) => ({ index: i - 1, name: 'Audio ' + i + ' Dialogue Boom Long', clips: i * 2, muted: i === 3, locked: i === 5, targeted: i === 1 })) } });`,
   },
   'valet-trays': { tab: 'valet', setup: '', post: "[...document.querySelectorAll('button')].find((b) => /Trays/.test(b.textContent || ''))?.click();" },
+  plates: { tab: 'plates', setup: '' },
+  'plates-edit': { tab: 'plates', setup: '', post: "document.querySelector('button[aria-label^=\"Edit \"]')?.click();" },
   'valet-dock': { tab: 'browse', setup: 'st.setState({ config: { ...st.getState().config, valetPinnedBottom: true, valetPinnedHeight: 96 } });' },
 };
 for (const id of ['controls-curves', 'effects-controls', 'effects-curves', 'edit-curves', 'etiquette-folio', 'studio']) {
   SCENARIOS[`preset:${id}`] = { tab: null, setup: `st.getState().applyBuiltinWorkspacePreset('${id}');` };
 }
-const modules = arg('modules', 'browse,effects,controls,curves,edit,etiquette,folio,settings,concierge,valet-editor,folio-note').split(',');
+const modules = arg('modules', 'browse,plates,plates-edit,effects,controls,curves,edit,etiquette,folio,settings,concierge,valet-editor,folio-note').split(',');
 const sizes = arg('sizes', '180x500,240x600,320x700,480x700,720x500,1100x800')
   .split(',')
   .map((s) => s.split('x').map(Number));

@@ -859,6 +859,8 @@ interface AlbertStoreState {
   ) => Promise<boolean>;
   applyEffectStackPreset: (preset: EffectStackPreset) => Promise<void>;
   deleteEffectPreset: (presetId: string) => void;
+  /** Saves an edited plate (name, folder, effect order, removed effects) in place. Returns false when it is not valid. */
+  updateEffectPreset: (preset: EffectStackPreset) => boolean;
   toggleFavoriteEffect: (effectKey: string) => void;
   togglePinnedEffectFolder: (folderPath: string) => void;
   importPrfpsetFile: () => Promise<void>;
@@ -7293,6 +7295,41 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         preset,
       ),
     );
+  },
+
+  updateEffectPreset: (preset) => {
+    const lang = get().config.language;
+    const name = preset.name.trim();
+    const known = get().albertEffectPresets.some((p) => p.id === preset.id);
+    if (!known || !name || preset.components.length === 0) {
+      set({
+        effectsError: pickLocale(
+          lang,
+          'A plate needs a name and at least one effect.',
+          'Um plate precisa de nome e de pelo menos um efeito.',
+        ),
+      });
+      return false;
+    }
+    const next: EffectStackPreset = {
+      ...preset,
+      name,
+      folderPath: preset.folderPath.trim() || PLATES_FOLDER_NAME,
+    };
+    const backend = getBackend();
+    const albertEffectPresets = backend
+      ? backend.cfg.replaceEffectPreset(next)
+      : get().albertEffectPresets.map((p) => (p.id === next.id ? next : p));
+    set({
+      albertEffectPresets,
+      effectsError: null,
+      effectsStatusNote: pickLocale(
+        lang,
+        `Plate "${name}" updated (${next.components.length} effect(s)).`,
+        `Plate "${name}" atualizado (${next.components.length} efeito(s)).`,
+      ),
+    });
+    return true;
   },
 
   deleteEffectPreset: (presetId) => {
