@@ -44,6 +44,26 @@ export function sleepSyncMs(ms: number): void {
   }
 }
 
+/** Renames a file with bounded backoff retries on transient Windows file-lock errors. */
+export function renameSyncWithRetry(fromPath: string, toPath: string): void {
+  const fs = getNodeModule('fs');
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < RENAME_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      fs.renameSync(fromPath, toPath);
+      return;
+    } catch (err) {
+      lastErr = err;
+      const code = (err as { code?: string } | null)?.code;
+      if (!code || !RETRYABLE_FS_CODES.has(code) || attempt === RENAME_MAX_ATTEMPTS - 1) {
+        break;
+      }
+      sleepSyncMs(RENAME_RETRY_BASE_MS * (attempt + 1));
+    }
+  }
+  throw lastErr;
+}
+
 /** Atomically writes UTF-8 text via a unique temp file and Windows-safe rename retries. */
 export function writeAtomicUtf8(targetPath: string, content: string): void {
   const fs = getNodeModule('fs');
@@ -56,21 +76,7 @@ export function writeAtomicUtf8(targetPath: string, content: string): void {
 
   try {
     fs.writeFileSync(tmpPath, content, 'utf8');
-    let lastErr: unknown;
-    for (let attempt = 0; attempt < RENAME_MAX_ATTEMPTS; attempt += 1) {
-      try {
-        fs.renameSync(tmpPath, targetPath);
-        return;
-      } catch (err) {
-        lastErr = err;
-        const code = (err as { code?: string } | null)?.code;
-        if (!code || !RETRYABLE_FS_CODES.has(code) || attempt === RENAME_MAX_ATTEMPTS - 1) {
-          break;
-        }
-        sleepSyncMs(RENAME_RETRY_BASE_MS * (attempt + 1));
-      }
-    }
-    throw lastErr;
+    renameSyncWithRetry(tmpPath, targetPath);
   } catch (err) {
     try {
       if (fs.existsSync(tmpPath)) {

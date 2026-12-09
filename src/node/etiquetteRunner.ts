@@ -22,6 +22,7 @@ import {
   readWavInfo,
   WAV_MAX_RIFF_BYTES,
 } from '../shared/etiquetteWav';
+import { renameSyncWithRetry } from './atomicFs';
 import { getDefaultDataDir } from './configStore';
 import { getNodeBuffer, getNodeModule, getNodeProcess } from './fsBridge';
 
@@ -149,6 +150,7 @@ export function processEtiquetteWavFile(
 ): EtiquetteRunStats {
   const fs = getNodeModule('fs');
   const path = getNodeModule('path');
+  const crypto = getNodeModule('crypto');
   const NodeBuf = getNodeBuffer();
 
   if (options?.cancelToken?.cancelled) throw new EtiquetteCancelledError();
@@ -186,7 +188,7 @@ export function processEtiquetteWavFile(
   );
 
   fs.mkdirSync(path.dirname(outputWavPath), { recursive: true });
-  const tmpOutPath = `${outputWavPath}.${Date.now()}.tmp`;
+  const tmpOutPath = `${outputWavPath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   const header = buildWavHeader24(info.channels, info.sampleRate, estimatedOutDataBytes);
   const fd = fs.openSync(tmpOutPath, 'w');
 
@@ -208,14 +210,7 @@ export function processEtiquetteWavFile(
       fs.writeSync(fd, NodeBuf.from([0]));
     }
     fs.closeSync(fd);
-    if (fs.existsSync(outputWavPath)) {
-      try {
-        fs.unlinkSync(outputWavPath);
-      } catch {
-        // Rename may overwrite directly
-      }
-    }
-    fs.renameSync(tmpOutPath, outputWavPath);
+    renameSyncWithRetry(tmpOutPath, outputWavPath);
   } catch (err) {
     try {
       fs.closeSync(fd);
