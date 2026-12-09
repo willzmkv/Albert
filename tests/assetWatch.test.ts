@@ -4,7 +4,10 @@ import {
   assetNameFor,
   burstSignature,
   classifyAsset,
+  deriveGraphicName,
   findNewClips,
+  isGenericAssetName,
+  uniqueTrayName,
   type WatchedClip,
 } from '../src/shared/assetWatch';
 
@@ -49,12 +52,47 @@ describe('asset watch', () => {
   it('groups the rest by the kind of clips that were captured', () => {
     expect(classifyAsset('Lower Third 4', ['mogrt'], false)).toBe('MOGRT');
     expect(classifyAsset('Click 01', ['audio'], false)).toBe('Áudio');
-    expect(classifyAsset('Film Look', ['adjustment'], true)).toBe('Efeitos');
-    expect(classifyAsset('CRT Texture', ['still'], false)).toBe('Imagem');
+    expect(classifyAsset('Color Grade', ['adjustment'], true)).toBe('Efeitos');
+    expect(classifyAsset('Instagram_Gradient', ['still'], false)).toBe('Imagem');
     expect(classifyAsset('Comp 1', ['nested', 'audio'], false)).toBe('Aninhados');
-    expect(classifyAsset('Grain', ['video'], true)).toBe('Efeitos');
-    expect(classifyAsset('Film 7', ['video', 'audio'], false)).toBe('Vídeo');
+    expect(classifyAsset('Soft Look', ['video'], true)).toBe('Efeitos');
+    expect(classifyAsset('Interview Clip', ['video', 'audio'], false)).toBe('Vídeo');
     expect(classifyAsset('Empty', [], false)).toBe('Outros');
+  });
+
+  it('treats Animation Composer graphics as transitions and film/grain as overlays', () => {
+    expect(classifyAsset('Graphic - Mirror + Wave Warp', ['adjustment', 'mogrt'], true)).toBe('Transições');
+    expect(classifyAsset('Film Short 1 (52ddaad1)', ['mogrt', 'audio'], false)).toBe('Overlays');
+    expect(classifyAsset('Grain Footage 07', ['video'], false)).toBe('Overlays');
+  });
+
+  it('ignores generic clip names when naming an asset (the "Graphic" clip next to the real one)', () => {
+    expect(isGenericAssetName('Graphic')).toBe(true);
+    expect(isGenericAssetName('Graphic 2')).toBe(true);
+    expect(isGenericAssetName('Adjustment Layer')).toBe(true);
+    expect(isGenericAssetName('Film 1 (323c92d5)')).toBe(false);
+    // same start tick on purpose: the generic V1 clip comes first in track order
+    const burst = [
+      clip('g', 'Graphic', 'video', '100'),
+      clip('f', 'Film 1 (323c92d5)', 'video', '100'),
+      clip('s', 'Film Sound 1.wav', 'audio', '100'),
+    ];
+    expect(assetNameFor(burst)).toBe('Film 1 (323c92d5)');
+    expect(assetNameFor([clip('g', 'Graphic', 'video'), clip('h', 'Graphic', 'video')])).toBe('');
+  });
+
+  it('derives a readable name for a graphic from its distinctive effects', () => {
+    expect(deriveGraphicName(['Opacity', 'Motion', 'Vector Motion', 'Text', 'Mirror', 'Mirror', 'Wave Warp', 'Gaussian Blur (Legacy)', 'Shape'])).toBe(
+      'Graphic - Mirror + Wave Warp + Gaussian Blur (Legacy)',
+    );
+    expect(deriveGraphicName(['Opacity', 'Motion'])).toBe('Graphic');
+    expect(deriveGraphicName(['A', 'B', 'C', 'D'])).toBe('Graphic - A + B + C');
+  });
+
+  it('never skips an asset because its name is taken: it gets a numbered suffix', () => {
+    expect(uniqueTrayName('Film 1', [])).toBe('Film 1');
+    expect(uniqueTrayName('Film 1', ['Film 1'])).toBe('Film 1 (2)');
+    expect(uniqueTrayName('Film 1', ['film 1', 'Film 1 (2)'])).toBe('Film 1 (3)');
   });
 
   it('keeps imports in their own flat folder', () => {

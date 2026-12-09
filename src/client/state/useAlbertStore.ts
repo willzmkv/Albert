@@ -116,7 +116,10 @@ import {
   assetNameFor,
   burstSignature,
   classifyAsset,
+  deriveGraphicName,
   findNewClips,
+  isGenericAssetName,
+  uniqueTrayName,
 } from '../../shared/assetWatch';
 import { mergePausedWithDisk, shiftPositionsAfterDiscard, type PausedEffect } from '../../shared/pausedEffects';
 import {
@@ -2268,6 +2271,26 @@ function assetWatchPatch(
   set({ assetWatch: { ...get().assetWatch, ...patch } });
 }
 
+/**
+ * Earlier versions saved some imports as "Graphic" (the generic name of the first clip). Give those a real name
+ * taken from their own clips, so nothing needs to be imported again just to be told apart.
+ */
+function repairGenericTrayNames(get: () => AlbertStoreState): void {
+  for (const tray of get().traysItems) {
+    if (!isGenericAssetName(tray.name)) continue;
+    const named = tray.clips.find((c) => !isGenericAssetName(c.clipName))?.clipName?.trim();
+    const base = named || deriveGraphicName(tray.clips.flatMap((c) => c.effects.map((e) => e.effectName)));
+    if (isGenericAssetName(base) && base === tray.name) continue;
+    const name = uniqueTrayName(
+      base,
+      get()
+        .traysItems.filter((t) => t.id !== tray.id)
+        .map((t) => t.name),
+    );
+    if (name !== tray.name) get().updateTrayItem({ ...tray, name });
+  }
+}
+
 async function assetWatchTick(
   set: (partial: Partial<AlbertStoreState>) => void,
   get: () => AlbertStoreState,
@@ -2303,43 +2326,45 @@ async function assetWatchTick(
     const ids = fresh.map((c) => c.nodeId);
     for (const id of ids) assetWatchKnown.add(id);
     assetWatchLastSig = '';
-    const name = assetNameFor(fresh) || pickLocale(lang, 'Untitled asset', 'Asset sem nome');
-
-    if (get().traysItems.some((t) => t.name === name)) {
-      const skipped = get().assetWatch.skipped + 1;
+    // Never skip an asset because its name is taken (Animation Composer graphics are all called "Graphic"):
+    // capture it, then give it a meaningful, unique name.
+    const named = assetNameFor(fresh);
+    const provisional = named || 'Graphic';
+    await hostApi.selectClipsByNodeIds(ids);
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    const item = await get().captureTrayFromTimeline({ name: provisional });
+    if (!item) {
       assetWatchPatch(set, get, {
-        skipped,
-        lastName: name,
-        message: pickLocale(lang, `"${name}" already saved, skipped.`, `"${name}" já estava salvo, ignorado.`),
+        failed: get().assetWatch.failed + 1,
+        lastName: provisional,
+        message:
+          get().traysError ??
+          pickLocale(lang, `Could not save "${provisional}".`, `Não foi possível salvar "${provisional}".`),
       });
-    } else {
-      await hostApi.selectClipsByNodeIds(ids);
-      await new Promise((resolve) => setTimeout(resolve, 350));
-      const item = await get().captureTrayFromTimeline({ name });
-      if (!item) {
-        assetWatchPatch(set, get, {
-          failed: get().assetWatch.failed + 1,
-          lastName: name,
-          message: get().traysError ?? pickLocale(lang, `Could not save "${name}".`, `Não foi possível salvar "${name}".`),
-        });
-        return; // the clips stay on the timeline so nothing is lost
-      }
-      const group = classifyAsset(
-        item.name,
-        item.clips.map((c) => c.kind),
-        item.clips.some((c) => c.effects.length > 0),
-      );
-      get().updateTrayItem({ ...item, folder: assetFolderFor(group) });
-      assetWatchPatch(set, get, {
-        captured: get().assetWatch.captured + 1,
-        lastName: name,
-        message: pickLocale(
-          lang,
-          `"${name}" saved in ${assetFolderFor(group)}.`,
-          `"${name}" salvo em ${assetFolderFor(group)}.`,
-        ),
-      });
+      return; // the clips stay on the timeline so nothing is lost
     }
+    const base = named || deriveGraphicName(item.clips.flatMap((c) => c.effects.map((e) => e.effectName)));
+    const finalName = uniqueTrayName(
+      base,
+      get()
+        .traysItems.filter((t) => t.id !== item.id)
+        .map((t) => t.name),
+    );
+    const group = classifyAsset(
+      finalName,
+      item.clips.map((c) => c.kind),
+      item.clips.some((c) => c.effects.length > 0),
+    );
+    get().updateTrayItem({ ...item, name: finalName, folder: assetFolderFor(group) });
+    assetWatchPatch(set, get, {
+      captured: get().assetWatch.captured + 1,
+      lastName: finalName,
+      message: pickLocale(
+        lang,
+        `"${finalName}" saved in ${assetFolderFor(group)}.`,
+        `"${finalName}" salvo em ${assetFolderFor(group)}.`,
+      ),
+    });
     if (get().assetWatch.removeAfter) {
       await hostApi.removeClipsByNodeIds(ids);
     }
@@ -8751,6 +8776,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
 
   startAssetWatch: async ({ removeAfter }) => {
     if (!isRunningInCep() || assetWatchTimer) return;
+    repairGenericTrayNames(get);
     const info = await hostApi.listSequenceClips();
     assetWatchSequenceId = info.sequenceId;
     assetWatchKnown = new Set(info.clips.map((c) => c.nodeId));

@@ -23,34 +23,99 @@ export function burstSignature(clips: WatchedClip[]): string {
 }
 
 /**
- * The name of the asset a burst of clips represents. An import usually adds a video clip and its linked audio
- * with the same name; the earliest video clip names it, falling back to the earliest clip of any kind.
+ * Names Premiere gives to clips that carry no information about the asset. Animation Composer transitions, for
+ * example, are inserted as clips named just "Graphic", next to a clip that has the real name.
  */
-export function assetNameFor(clips: WatchedClip[]): string {
-  if (clips.length === 0) return '';
-  const byStart = (a: WatchedClip, b: WatchedClip) => Number(BigInt(a.startTicks) - BigInt(b.startTicks));
-  const safeSort = (list: WatchedClip[]) => [...list].sort((a, b) => {
-    try {
-      return byStart(a, b);
-    } catch {
-      return 0;
-    }
-  });
-  const video = safeSort(clips.filter((c) => c.kind === 'video' && c.name.trim()));
-  const any = safeSort(clips.filter((c) => c.name.trim()));
-  return (video[0] ?? any[0] ?? clips[0]).name.trim();
+const GENERIC_NAME = /^(graphic|adjustment layer|color matte|black video|bars and tone|nested sequence|untitled)\s*(\d+)?$/i;
+
+export function isGenericAssetName(name: string): boolean {
+  const clean = name.trim();
+  return clean === '' || GENERIC_NAME.test(clean);
 }
 
-export type AssetGroup = 'Transições' | 'MOGRT' | 'Efeitos' | 'Vídeo' | 'Áudio' | 'Imagem' | 'Aninhados' | 'Outros';
+function startOf(clip: WatchedClip): bigint {
+  try {
+    return BigInt(clip.startTicks);
+  } catch {
+    return 0n;
+  }
+}
 
-const TRANSITION_NAME = /transition|transi[cç][aã]o|\b(wipe|whip|swipe)\b/i;
+function earliest(clips: WatchedClip[]): WatchedClip | undefined {
+  return [...clips].sort((a, b) => {
+    const diff = startOf(a) - startOf(b);
+    return diff < 0n ? -1 : diff > 0n ? 1 : 0;
+  })[0];
+}
 
 /**
- * Groups an imported asset by what it is. The name wins for transitions (they are often plain clips with
- * effects, indistinguishable from other effect clips by structure), then the structure of the captured clips.
+ * The name of the asset a burst of clips represents: the earliest video clip with a meaningful name, then the
+ * earliest clip of any kind with one. Returns '' when every clip has a generic name (the caller then derives a
+ * name from the content).
+ */
+export function assetNameFor(clips: WatchedClip[]): string {
+  const meaningful = clips.filter((c) => !isGenericAssetName(c.name));
+  const video = earliest(meaningful.filter((c) => c.kind === 'video'));
+  return (video ?? earliest(meaningful))?.name.trim() ?? '';
+}
+
+/** Effects every graphic carries; they say nothing about which transition it is. */
+const COMMON_EFFECTS = new Set([
+  'opacity',
+  'motion',
+  'vector motion',
+  'text',
+  'shape',
+  'time remapping',
+  'volume',
+  'channel volume',
+  'panner',
+]);
+
+/** "Graphic - Mirror + Wave Warp + Gaussian Blur": a readable name for a graphic that has none of its own. */
+export function deriveGraphicName(effectNames: string[]): string {
+  const distinct: string[] = [];
+  for (const raw of effectNames) {
+    const name = raw.trim();
+    if (!name || COMMON_EFFECTS.has(name.toLowerCase()) || distinct.includes(name)) continue;
+    distinct.push(name);
+    if (distinct.length === 3) break;
+  }
+  return distinct.length > 0 ? `Graphic - ${distinct.join(' + ')}` : 'Graphic';
+}
+
+/** Never overwrite or skip an asset because its name is taken: the next one gets " (2)", " (3)", ... */
+export function uniqueTrayName(base: string, existing: string[]): string {
+  const taken = new Set(existing.map((n) => n.trim().toLowerCase()));
+  if (!taken.has(base.trim().toLowerCase())) return base;
+  for (let n = 2; n < 10_000; n += 1) {
+    const candidate = `${base} (${n})`;
+    if (!taken.has(candidate.toLowerCase())) return candidate;
+  }
+  return `${base} (${Date.now()})`;
+}
+
+export type AssetGroup =
+  | 'Transições'
+  | 'Overlays'
+  | 'MOGRT'
+  | 'Efeitos'
+  | 'Vídeo'
+  | 'Áudio'
+  | 'Imagem'
+  | 'Aninhados'
+  | 'Outros';
+
+const TRANSITION_NAME = /transition|transi[cç][aã]o|\b(wipe|whip|swipe)\b/i;
+const OVERLAY_NAME = /\b(film|grain|dust|burn|light leak|leaks?|vhs|crt|glitch|texture|flare)\b/i;
+
+/**
+ * Groups an imported asset by what it is. The name wins first (transitions, and Animation Composer graphics which
+ * are its transitions), then overlay-like names (film, grain, leaks), then the structure of the captured clips.
  */
 export function classifyAsset(name: string, kinds: TrayClipKind[], hasEffects: boolean): AssetGroup {
-  if (TRANSITION_NAME.test(name)) return 'Transições';
+  if (TRANSITION_NAME.test(name) || /^graphic\b/i.test(name.trim())) return 'Transições';
+  if (OVERLAY_NAME.test(name)) return 'Overlays';
   if (kinds.length === 0) return 'Outros';
   if (kinds.includes('mogrt')) return 'MOGRT';
   if (kinds.every((kind) => kind === 'audio')) return 'Áudio';
