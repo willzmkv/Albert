@@ -737,6 +737,184 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
     expect(playerTicks).toBe(String(5 * TICKS_PER_SEC));
   });
 
+  it('replaceSelectedMogrt never deletes selected clip when replacement path is missing and rolls back if importMGT fails (A-03)', () => {
+    const jsxCode = fs.readFileSync(path.resolve('dist/jsx/albert-ppro.jsx'), 'utf8');
+    const TICKS_PER_SEC = 254016000000;
+    const validFiles = new Set<string>(['C:\\Templates\\valid.mogrt']);
+    let importBehavior: 'null' | 'throw' | 'ok' = 'ok';
+    let removedCalls = 0;
+    let clipOnTimeline = true;
+    const undoLog: string[] = [];
+    const addedAudioTracks: number[] = [];
+    const removedAudioTracks: number[] = [];
+
+    const origClip: Record<string, unknown> = {
+      nodeId: 'mgt-orig-1',
+      name: 'Original Title',
+      start: { seconds: 10, ticks: String(10 * TICKS_PER_SEC) },
+      end: { seconds: 14, ticks: String(14 * TICKS_PER_SEC) },
+      components: { numItems: 0 },
+      getMGTComponent: () => ({
+        properties: {
+          numItems: 1,
+          0: {
+            displayName: 'Title',
+            getValue: () => JSON.stringify({ textEditValue: 'Keep Me' }),
+            getColorValue: () => {
+              throw new Error('not color');
+            },
+          },
+        },
+      }),
+      remove: () => {
+        removedCalls += 1;
+        clipOnTimeline = false;
+        undoLog.push('removeClip');
+      },
+    };
+
+    let restoredText = '';
+    const newClip = {
+      nodeId: 'mgt-new-2',
+      name: 'Replacement Title',
+      components: { numItems: 0 },
+      getMGTComponent: () => ({
+        properties: {
+          numItems: 1,
+          0: {
+            displayName: 'Title',
+            setValue: (v: string) => {
+              restoredText = v;
+            },
+            getColorValue: () => {
+              throw new Error('not color');
+            },
+          },
+        },
+      }),
+    };
+
+    const audioTracks: Record<string | number, unknown> & { numTracks: number } = {
+      numTracks: 1,
+      0: { clips: { numItems: 0 } },
+    };
+
+    const seq = {
+      getSelection: () => (clipOnTimeline ? [origClip] : []),
+      setSelection: () => {},
+      videoTracks: {
+        numTracks: 1,
+        0: {
+          clips: {
+            get numItems() {
+              return clipOnTimeline ? 1 : 0;
+            },
+            0: origClip,
+          },
+        },
+      },
+      audioTracks,
+      importMGT: () => {
+        if (importBehavior === 'throw') throw new Error('corrupt mogrt');
+        if (importBehavior === 'null') return null;
+        clipOnTimeline = true;
+        return newClip;
+      },
+    };
+
+    const qeSeq = {
+      addTracks: (_v: number, _vi: number, a: number) => {
+        for (let i = 0; i < a; i++) {
+          const idx = audioTracks.numTracks;
+          audioTracks.numTracks += 1;
+          audioTracks[idx] = { clips: { numItems: 0 } };
+          addedAudioTracks.push(idx);
+          undoLog.push(`addAudio:${idx}`);
+        }
+      },
+      removeAudioTrack: (idx: number) => {
+        removedAudioTracks.push(idx);
+        audioTracks.numTracks = Math.max(1, audioTracks.numTracks - 1);
+        undoLog.push(`removeAudio:${idx}`);
+      },
+    };
+
+    const sandbox: Record<string, unknown> = {
+      $: {},
+      File: function (p: string) {
+        const str = String(p);
+        return {
+          fsName: str,
+          get exists() {
+            return validFiles.has(str);
+          },
+        };
+      },
+      Folder: function () {},
+      Time: function () {
+        return { seconds: 0, ticks: '0' };
+      },
+      app: {
+        enableQE: () => {},
+        addEventListener: () => {},
+        project: { activeSequence: seq },
+      },
+      qe: {
+        project: {
+          getActiveSequence: () => qeSeq,
+          undo: () => {
+            const last = undoLog.pop();
+            if (last === 'removeClip') clipOnTimeline = true;
+          },
+        },
+      },
+    };
+
+    vm.runInNewContext(jsxCode, sandbox);
+    const albert = (sandbox.$ as { albert: Record<string, (arg?: string) => string> }).albert;
+
+    // 1. Missing file must fail BEFORE removing original clip or touching tracks
+    const missingRes = JSON.parse(
+      albert.replaceMogrt(JSON.stringify({ mogrtPath: 'C:\\Templates\\missing.mogrt', keepTexts: true })),
+    );
+    expect(missingRes.error).toBeTruthy();
+    expect(removedCalls).toBe(0);
+    expect(clipOnTimeline).toBe(true);
+    expect(addedAudioTracks).toEqual([]);
+
+    // 2. Existing file where importMGT throws (withAudio: false) must restore original clip and clean scratch audio track
+    importBehavior = 'throw';
+    const throwRes = JSON.parse(
+      albert.replaceMogrt(
+        JSON.stringify({ mogrtPath: 'C:\\Templates\\valid.mogrt', withAudio: false, keepTexts: true }),
+      ),
+    );
+    expect(throwRes.error).toContain('corrupt mogrt');
+    expect(clipOnTimeline).toBe(true);
+    expect(audioTracks.numTracks).toBe(1);
+
+    // 3. Existing file where importMGT returns null (withAudio: true) must also restore original clip
+    importBehavior = 'null';
+    const nullRes = JSON.parse(
+      albert.replaceMogrt(
+        JSON.stringify({ mogrtPath: 'C:\\Templates\\valid.mogrt', withAudio: true, keepTexts: true }),
+      ),
+    );
+    expect(nullRes.error).toBeTruthy();
+    expect(clipOnTimeline).toBe(true);
+
+    // 4. Happy path succeeds and restores saved text
+    importBehavior = 'ok';
+    const okRes = JSON.parse(
+      albert.replaceMogrt(
+        JSON.stringify({ mogrtPath: 'C:\\Templates\\valid.mogrt', withAudio: true, keepTexts: true }),
+      ),
+    );
+    expect(okRes.error).toBeUndefined();
+    expect(okRes.result).toEqual({ ok: true });
+    expect(restoredText).toBe(JSON.stringify({ textEditValue: 'Keep Me' }));
+  });
+
   it('exposes Valet & Trays host endpoints on $.albert in compiled JSX and syncs version 2026-12-09-v46', () => {
     const env = createMockPremiereEnv();
     const initRes = JSON.parse(env.albert.initialize()).result;
