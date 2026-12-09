@@ -1749,7 +1749,335 @@
     return { ok: exported > 0, exported: exported, files: files, errors: errors, warnings: errors };
   }
 
+  // ---- probeApiSurface: read-only map of the Premiere UXP API, used to find out what the host lets a plugin do -------
+  // (e.g. whether transition parameters or effect presets are reachable). Only names and zero-argument getters
+  // (get*/is*/has*) are touched; nothing that creates, sets, adds, moves or removes is ever called.
+  var PROBE_SAFE_CALL = /^(get|is|has)[A-Z0-9]/;
+  var PROBE_UNSAFE_NAME = /(create|set|add|remove|delete|move|clear|insert|overwrite|import|export|save|close|open|undo|redo|execute|lock|start|stop|render|encode)/i;
+
+  function probeOwnNames(obj) {
+    try {
+      return Object.getOwnPropertyNames(obj).filter(function (n) {
+        return n !== 'constructor' && n !== 'prototype' && n !== 'length' && n !== 'name' && n !== 'caller' && n !== 'arguments';
+      });
+    } catch (err) {
+      return [];
+    }
+  }
+
+  function probeChainNames(obj) {
+    var seen = {};
+    var out = [];
+    var cur = null;
+    try {
+      cur = Object.getPrototypeOf(obj);
+    } catch (err) {
+      cur = null;
+    }
+    var depth = 0;
+    while (cur && cur !== Object.prototype && depth < 8) {
+      var names = probeOwnNames(cur);
+      for (var i = 0; i < names.length; i++) {
+        if (!seen[names[i]]) {
+          seen[names[i]] = true;
+          out.push(names[i]);
+        }
+      }
+      try {
+        cur = Object.getPrototypeOf(cur);
+      } catch (err2) {
+        cur = null;
+      }
+      depth++;
+    }
+    var own = probeOwnNames(obj);
+    for (var j = 0; j < own.length; j++) {
+      if (!seen[own[j]]) {
+        seen[own[j]] = true;
+        out.push(own[j]);
+      }
+    }
+    return out;
+  }
+
+  function probeTimeout(promise, ms) {
+    return new Promise(function (resolve) {
+      var done = false;
+      var timer = setTimeout(function () {
+        if (!done) {
+          done = true;
+          resolve({ __timeout: true });
+        }
+      }, ms);
+      Promise.resolve(promise).then(
+        function (v) {
+          if (!done) {
+            done = true;
+            clearTimeout(timer);
+            resolve(v);
+          }
+        },
+        function (e) {
+          if (!done) {
+            done = true;
+            clearTimeout(timer);
+            resolve({ __error: e && e.message ? String(e.message) : String(e) });
+          }
+        }
+      );
+    });
+  }
+
+  function probeTypeName(v) {
+    if (v === null) return 'null';
+    if (v === undefined) return 'undefined';
+    if (Array.isArray(v)) return 'array(' + v.length + ')';
+    var t = typeof v;
+    if (t !== 'object') return t;
+    try {
+      return v.constructor && v.constructor.name ? v.constructor.name : 'object';
+    } catch (err) {
+      return 'object';
+    }
+  }
+
+  // Describes an object: member names, then the value of each safe getter; objects returned are described one level deeper.
+  async function probeDescribe(obj, depth, budget) {
+    var desc = { type: probeTypeName(obj), members: probeChainNames(obj), values: {} };
+    if (depth <= 0 || !obj || typeof obj !== 'object') return desc;
+    for (var i = 0; i < desc.members.length && budget.calls > 0; i++) {
+      var name = desc.members[i];
+      if (!PROBE_SAFE_CALL.test(name) || PROBE_UNSAFE_NAME.test(name)) continue;
+      var fn;
+      try {
+        fn = obj[name];
+      } catch (errGet) {
+        continue;
+      }
+      if (typeof fn !== 'function') continue;
+      budget.calls--;
+      var res = await probeTimeout(Promise.resolve().then(function () { return fn.call(obj); }), 1500);
+      if (res && res.__timeout) {
+        desc.values[name] = '<timeout>';
+      } else if (res && res.__error) {
+        desc.values[name] = '<error ' + res.__error + '>';
+      } else if (res === null || typeof res !== 'object') {
+        desc.values[name] = res === undefined ? '<undefined>' : res;
+      } else if (Array.isArray(res)) {
+        var arr = { type: 'array', length: res.length, items: [] };
+        for (var k = 0; k < Math.min(res.length, 4); k++) {
+          arr.items.push(res[k] && typeof res[k] === 'object' ? await probeDescribe(res[k], depth - 1, budget) : res[k]);
+        }
+        desc.values[name] = arr;
+      } else {
+        desc.values[name] = await probeDescribe(res, depth - 1, budget);
+      }
+    }
+    return desc;
+  }
+
+  async function probeApiSurface(payload) {
+    var ppro = getPremiereApp();
+    if (!ppro) {
+      return { ok: false, code: 'NO_PREMIEREPRO', message: 'Modulo premierepro indisponivel.' };
+    }
+    var report = { ok: true, pluginVersion: PLUGIN_VERSION, appVersion: await resolveActiveAppVersion(), exports: {}, live: {} };
+
+    var keys = probeOwnNames(ppro);
+    for (var i = 0; i < keys.length; i++) {
+      var key = keys[i];
+      var v;
+      try {
+        v = ppro[key];
+      } catch (errKey) {
+        report.exports[key] = { type: 'inaccessible' };
+        continue;
+      }
+      var entry = { type: typeof v };
+      if (typeof v === 'function') {
+        entry.static = probeOwnNames(v);
+        entry.proto = v.prototype ? probeOwnNames(v.prototype) : [];
+      } else if (v && typeof v === 'object') {
+        var inner = probeOwnNames(v);
+        entry.keys = {};
+        for (var j = 0; j < inner.length; j++) {
+          var iv;
+          try {
+            iv = v[inner[j]];
+          } catch (errIn) {
+            continue;
+          }
+          entry.keys[inner[j]] = typeof iv === 'function' ? 'fn' : typeof iv === 'object' && iv !== null ? 'object' : iv;
+        }
+      } else {
+        entry.value = v;
+      }
+      report.exports[key] = entry;
+    }
+
+    // live objects: project -> active sequence -> tracks -> every kind of track item (transitions included)
+    try {
+      var budget = { calls: 400 };
+      var project = await ppro.Project.getActiveProject();
+      report.live.project = await probeDescribe(project, 1, budget);
+      var seq = await project.getActiveSequence();
+      if (seq) {
+        report.live.sequence = await probeDescribe(seq, 1, budget);
+        var vCount = await probeTimeout(Promise.resolve().then(function () { return seq.getVideoTrackCount(); }), 1500);
+        report.live.videoTrackCount = vCount;
+        var itemTypes = ppro.Constants && ppro.Constants.TrackItemType ? ppro.Constants.TrackItemType : {};
+        report.live.trackItemTypeConstants = itemTypes;
+        report.live.tracks = [];
+        for (var t = 0; t < Math.min(Number(vCount) || 0, 3); t++) {
+          var track = await seq.getVideoTrack(t);
+          var trackReport = { index: t, track: await probeDescribe(track, 1, budget), itemsByType: {} };
+          var typeNames = Object.keys(itemTypes);
+          for (var q = 0; q < typeNames.length; q++) {
+            var tv = itemTypes[typeNames[q]];
+            var items = await probeTimeout(Promise.resolve().then(function () { return track.getTrackItems(tv, true); }), 2000);
+            if (!items || items.__error || items.__timeout) {
+              trackReport.itemsByType[typeNames[q]] = items;
+              continue;
+            }
+            var described = [];
+            for (var m = 0; m < Math.min(items.length, 3); m++) {
+              described.push(await probeDescribe(items[m], 5, budget));
+            }
+            trackReport.itemsByType[typeNames[q]] = { count: items.length, described: described };
+          }
+          report.live.tracks.push(trackReport);
+        }
+      } else {
+        report.live.sequence = null;
+      }
+    } catch (errLive) {
+      report.live.error = errLive && errLive.message ? String(errLive.message) : String(errLive);
+    }
+    return report;
+  }
+
+  // ---- probeTransitionWrite: finds out whether a plugin can write the parameters of a transition on the timeline. Narrow on
+  // purpose: it needs {allowWrite:true, sequenceName:<exact name of the active sequence>} (meant for the scratch sequence),
+  // touches only the first parameter of the first transition on video track 1 whose value is a number or boolean, writes
+  // the same value, then a changed one, and always puts the original value back.
+  function probePick(obj, patterns) {
+    var names = probeChainNames(obj);
+    for (var p = 0; p < patterns.length; p++) {
+      for (var i = 0; i < names.length; i++) {
+        if (patterns[p].test(names[i]) && typeof obj[names[i]] === 'function') return names[i];
+      }
+    }
+    return null;
+  }
+
+  async function probeCall(obj, name, args) {
+    var res = await probeTimeout(
+      Promise.resolve().then(function () {
+        return obj[name].apply(obj, args || []);
+      }),
+      3000
+    );
+    if (res && res.__timeout) throw new Error(name + ' timeout');
+    if (res && res.__error) throw new Error(name + ': ' + res.__error);
+    return res;
+  }
+
+  async function probeTransitionWrite(payload) {
+    var ppro = getPremiereApp();
+    var steps = [];
+    var note = function (what, detail) {
+      steps.push(detail === undefined ? what : what + ': ' + (typeof detail === 'string' ? detail : JSON.stringify(detail)));
+    };
+    if (!ppro) return { ok: false, code: 'NO_PREMIEREPRO', message: 'Modulo premierepro indisponivel.' };
+    if (!payload || payload.allowWrite !== true || !payload.sequenceName) {
+      return { ok: false, code: 'WRITE_NOT_ALLOWED', message: 'Precisa de allowWrite:true e sequenceName.' };
+    }
+    try {
+      var project = await ppro.Project.getActiveProject();
+      var seq = await project.getActiveSequence();
+      var seqName = seq && (await probeCall(seq, probePick(seq, [/^getName$/]) || 'getName'));
+      if (!seq || String(seqName) !== String(payload.sequenceName)) {
+        return { ok: false, code: 'WRONG_SEQUENCE', message: 'Sequencia ativa: ' + String(seqName), steps: steps };
+      }
+      var itemTypes = ppro.Constants && ppro.Constants.TrackItemType ? ppro.Constants.TrackItemType : {};
+      var transitionType = itemTypes.TRANSITION !== undefined ? itemTypes.TRANSITION : itemTypes.Transition;
+      note('transitionTypeConstant', transitionType === undefined ? 'missing' : transitionType);
+      var track = await seq.getVideoTrack(0);
+      var items = await probeCall(track, 'getTrackItems', [transitionType, true]);
+      note('transitionCount', items && items.length);
+      if (!items || items.length === 0) return { ok: true, wrote: false, steps: steps };
+      var item = items[0];
+      note('itemMembers', probeChainNames(item));
+
+      var chainName = probePick(item, [/^getComponentChain$/, /^getComponents$/]);
+      note('chainAccessor', chainName || 'none');
+      if (!chainName) return { ok: true, wrote: false, steps: steps };
+      var chain = await probeCall(item, chainName);
+      note('chainMembers', probeChainNames(chain));
+      var countName = probePick(chain, [/^getComponentCount$/, /^getCount$/]);
+      var atName = probePick(chain, [/^getComponentAtIndex$/, /^getComponentAt$/, /^getComponent$/]);
+      note('chainAccessors', { count: countName, at: atName });
+      if (!countName || !atName) return { ok: true, wrote: false, steps: steps };
+      var compCount = Number(await probeCall(chain, countName));
+      note('componentCount', compCount);
+
+      var target = null;
+      for (var c = 0; c < compCount && !target; c++) {
+        var comp = await probeCall(chain, atName, [c]);
+        var pcName = probePick(comp, [/^getParamCount$/]);
+        var pgName = probePick(comp, [/^getParam$/, /^getParamAtIndex$/]);
+        note('component ' + c + ' members', probeChainNames(comp));
+        if (!pcName || !pgName) continue;
+        var pc = Number(await probeCall(comp, pcName));
+        for (var q = 0; q < pc && !target; q++) {
+          var param = await probeCall(comp, pgName, [q]);
+          var current = await probeCall(param, probePick(param, [/^getValue$/, /^getStartValue$/]) || 'getValue');
+          var raw = current && typeof current === 'object' && 'value' in current ? current.value : current;
+          note('param ' + c + '.' + q, { value: raw, members: probeChainNames(param) });
+          if (typeof raw === 'number' || typeof raw === 'boolean') target = { param: param, value: raw };
+        }
+      }
+      if (!target) return { ok: true, wrote: false, steps: steps };
+
+      var param2 = target.param;
+      var keyframeName = probePick(param2, [/^createKeyframe$/]);
+      var actionName = probePick(param2, [/^createSetValueAction$/]);
+      note('writeAccessors', { createKeyframe: keyframeName, createSetValueAction: actionName });
+      if (!keyframeName || !actionName) return { ok: true, wrote: false, steps: steps };
+      var readName = probePick(param2, [/^getValue$/, /^getStartValue$/]);
+      var readBack = async function () {
+        var v = await probeCall(param2, readName);
+        return v && typeof v === 'object' && 'value' in v ? v.value : v;
+      };
+      var writeValue = async function (value, label) {
+        var kf = await probeCall(param2, keyframeName, [value]);
+        var action = await probeCall(param2, actionName, [kf, true]);
+        await runLockedTransaction(
+          project,
+          function (compound) {
+            compound.addAction(action);
+          },
+          'Albert probe: ' + label
+        );
+        return await readBack();
+      };
+      var changed = typeof target.value === 'boolean' ? !target.value : target.value + 1;
+      note('sameValueWrite', await writeValue(target.value, 'same'));
+      note('changedValueWrite', await writeValue(changed, 'changed'));
+      note('revert', await writeValue(target.value, 'revert'));
+      return { ok: true, wrote: true, original: target.value, changed: changed, steps: steps };
+    } catch (err) {
+      return { ok: false, code: 'PROBE_FAILED', message: err && err.message ? String(err.message) : String(err), steps: steps };
+    }
+  }
+
   async function dispatchCommand(commandName, payload) {
+    if (commandName === 'probeTransitionWrite') {
+      return await probeTransitionWrite(payload);
+    }
+    if (commandName === 'probeApiSurface') {
+      return await probeApiSurface(payload);
+    }
     if (commandName === 'exportSequenceFrames') {
       return await exportSequenceFrames(payload);
     }
@@ -2065,6 +2393,8 @@
     module.exports = {
       cloneAdjustmentSequenceClip: cloneAdjustmentSequenceClip,
       dispatchCommand: dispatchCommand,
+      probeApiSurface: probeApiSurface,
+      probeTransitionWrite: probeTransitionWrite,
       toFileUrl: toFileUrl,
       resolveBridgeDirNative: resolveBridgeDirNative
     };
