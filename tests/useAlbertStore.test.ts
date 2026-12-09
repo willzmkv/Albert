@@ -7024,3 +7024,39 @@ describe('useAlbertStore Curves Undo/Redo, Reset at Playhead & Drag Coalescing',
     }
   });
 });
+
+describe('import watch start/stop races (B-06)', () => {
+  it('stop during the initial host call keeps the watch off, and two quick starts create a single timer', async () => {
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(true);
+    const gates: Array<() => void> = [];
+    const listSpy = vi.spyOn(cepBridge.hostApi, 'listSequenceClips').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          gates.push(() => resolve({ sequenceId: 's', clips: [] } as never));
+        }),
+    );
+    const intervalSpy = vi.spyOn(globalThis, 'setInterval');
+    try {
+      const store = useAlbertStore.getState();
+      const first = store.startAssetWatch({ removeAfter: false });
+      store.stopAssetWatch();
+      gates[0]();
+      await first;
+      expect(useAlbertStore.getState().assetWatch.active).toBe(false);
+      expect(intervalSpy).not.toHaveBeenCalled();
+
+      const a = store.startAssetWatch({ removeAfter: false });
+      const b = store.startAssetWatch({ removeAfter: false });
+      gates[1]();
+      gates[2]();
+      await Promise.all([a, b]);
+      expect(intervalSpy).toHaveBeenCalledTimes(1);
+      expect(useAlbertStore.getState().assetWatch.active).toBe(true);
+    } finally {
+      useAlbertStore.getState().stopAssetWatch();
+      intervalSpy.mockRestore();
+      listSpy.mockRestore();
+      cepSpy.mockRestore();
+    }
+  });
+});

@@ -2265,6 +2265,8 @@ const ASSET_WATCH_POLL_MS = 1200;
 /** A burst must stay unchanged this long before it is saved: an import adds its clips one after another. */
 const ASSET_WATCH_SETTLE_MS = 2200;
 let assetWatchTimer: ReturnType<typeof setInterval> | null = null;
+/** Bumped by every start/stop: a start that was awaiting the host when stop (or another start) ran must not go on. */
+let assetWatchSession = 0;
 let assetWatchBusy = false;
 let assetWatchKnown = new Set<string>();
 let assetWatchSequenceId = '';
@@ -8892,9 +8894,11 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   },
 
   startAssetWatch: async ({ removeAfter }) => {
-    if (!isRunningInCep() || assetWatchTimer) return;
+    if (!isRunningInCep() || assetWatchTimer || get().assetWatch.active) return;
+    const session = ++assetWatchSession;
     repairGenericTrayNames(get);
     const info = await hostApi.listSequenceClips();
+    if (session !== assetWatchSession || assetWatchTimer) return;
     assetWatchSequenceId = info.sequenceId;
     assetWatchKnown = new Set(info.clips.map((c) => c.nodeId));
     assetWatchLastSig = '';
@@ -8928,6 +8932,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   },
 
   stopAssetWatch: () => {
+    assetWatchSession += 1;
     if (assetWatchTimer) clearInterval(assetWatchTimer);
     assetWatchTimer = null;
     assetWatchPatch(set, get, { active: false });
