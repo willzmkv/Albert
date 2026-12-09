@@ -4686,6 +4686,104 @@ describe('effectsHost ExtendScript bundle', () => {
     expect(audioClip.components[0].properties[0].getValue()).toBe(4);
   });
 
+  it('detects playhead clips on targeted Premiere TrackCollection using numTracks when numItems is undefined (A-01)', () => {
+    const jsxCode = fs.readFileSync(path.resolve('dist/jsx/albert-ppro.jsx'), 'utf8');
+    const TICKS = 254016000000;
+    const videoClip: Record<string, unknown> = {
+      nodeId: 'v-numtracks-1',
+      name: 'Shot 1.mp4',
+      start: { ticks: '0', seconds: 0 },
+      end: { ticks: String(5 * TICKS), seconds: 5 },
+      inPoint: { ticks: '0', seconds: 0 },
+      outPoint: { ticks: String(5 * TICKS), seconds: 5 },
+      components: Object.assign([], { numItems: 0 }),
+    };
+    const blurTemplate = { matchName: 'AE.ADBE Gaussian Blur 2', name: 'Gaussian Blur' };
+    const qeItem = {
+      start: { ticks: '0', seconds: 0 },
+      numComponents: 0,
+      getComponentAt: () => null,
+      addVideoEffect: () => {
+        const comp = {
+          displayName: 'Gaussian Blur',
+          matchName: 'AE.ADBE Gaussian Blur 2',
+          properties: Object.assign([], { numItems: 0 }),
+        };
+        const comps = videoClip.components as any[];
+        comps.push(comp);
+        (comps as unknown as { numItems: number }).numItems = comps.length;
+      },
+    };
+
+    // Real Premiere TrackCollection exposes .numTracks (NOT .numItems)
+    const videoTracks: Record<string | number, unknown> & { numTracks: number } = {
+      numTracks: 1,
+      0: {
+        isTargeted: () => true,
+        clips: Object.assign([videoClip], { numItems: 1 }),
+      },
+    };
+    const audioTracks: Record<string | number, unknown> & { numTracks: number } = {
+      numTracks: 0,
+    };
+
+    const sandbox: Record<string, unknown> = {
+      $: {},
+      Time: function () {
+        return { ticks: '0', seconds: 0 };
+      },
+      app: {
+        enableQE: () => {},
+        project: {
+          activeSequence: {
+            sequenceID: 'seq-numtracks',
+            getPlayerPosition: () => ({ ticks: String(2 * TICKS), seconds: 2 }),
+            getSettings: () => ({ videoFrameRate: { seconds: 1 / 30 }, videoDisplayFormat: 100 }),
+            getSelection: () => [],
+            videoTracks,
+            audioTracks,
+          },
+        },
+      },
+      qe: {
+        project: {
+          getVideoEffectList: () => ['Gaussian Blur'],
+          getAudioEffectList: () => [],
+          getVideoTransitionList: () => [],
+          getAudioTransitionList: () => [],
+          getVideoEffectByName: (name: string) => (name === 'Gaussian Blur' ? blurTemplate : null),
+          getActiveSequence: () => ({
+            getVideoTrackAt: () => ({ numItems: 1, getItemAt: () => qeItem }),
+          }),
+        },
+      },
+    };
+
+    vm.runInNewContext(jsxCode, sandbox);
+    const albert = (sandbox.$ as { albert: Record<string, (arg?: string) => string> }).albert;
+
+    const targetState = JSON.parse(albert.getConciergeTargetState()).result;
+    expect(targetState).toMatchObject({
+      hasSequence: true,
+      selectedCount: 0,
+      playheadCount: 1,
+      hasTargetedTrack: true,
+      mode: 'playhead',
+    });
+
+    const appliedRes = JSON.parse(
+      albert.applyInstalledEffect(
+        JSON.stringify({
+          effectName: 'Gaussian Blur',
+          effectKind: 'videoEffect',
+          usePlayheadFallback: true,
+        }),
+      ),
+    );
+    expect(appliedRes.error).toBeUndefined();
+    expect(appliedRes.result.appliedCount).toBe(1);
+  });
+
   it('preserves AE.ADBE Capsule without QE lookup, writes string/JSON params, protects Capsule on reorder/remove, and deduplicates pre-existing Transform in applyComponentsToHostClip', () => {
     const TICKS = 254016000000;
     const TPF_30 = Math.round(TICKS / 30);
