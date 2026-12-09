@@ -9443,3 +9443,84 @@ input[type='range'].pm-slider:focus-visible::-webkit-slider-thumb {
   border-width: 1px;
   justify-content: center;
 }
+
+/* Selection is grey everywhere (like Premiere); toggle buttons only tint their icon blue */
+.tree-row.selected,
+.effects-row-card.selected,
+.curves-motion-item.active {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--text-primary);
+}
+
+.chip-btn.active,
+.effects-stack-pill.active,
+.curves-preview-btn.active {
+  background: #474747;
+  border-color: transparent;
+  color: #fff;
+}
+
+.icon-btn.active,
+.effects-icon-btn.active,
+.curves-pane-action-btn.active {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: transparent;
+  color: var(--accent-hover);
+}
+
+/* Modals: a real header (title left, close button right), grey instead of navy, solid blue primary */
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.modal-card .valet-btn-primary {
+  border: none;
+  background: #1473e6;
+  color: #fff;
+}
+
+.modal-card .valet-btn-primary:hover {
+  background: #2680eb;
+}
+
+.modal-card .valet-btn-secondary {
+  border: none;
+  background: #2f2f2f;
+}
+
+.valet-page-tab.active {
+  background: #2f2f2f;
+  border-color: transparent;
+  color: #fff;
+}
+
+.ws-cmd-modal {
+  background: #1f1f1f;
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+.ws-cmd-input-row {
+  background: #181818;
+}
+
+.ws-cmd-item.active,
+.ws-cmd-item:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.concierge-filter-pill.active {
+  background: #474747;
+  border-color: transparent;
+  color: #fff;
+}
+
+.concierge-mark {
+  background: rgba(255, 255, 255, 0.25);
+}
