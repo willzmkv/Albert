@@ -15,12 +15,14 @@ import {
 } from '../../shared/shortcuts';
 import { useAlbertStore } from '../state/useAlbertStore';
 import { useI18n } from '../useI18n';
+import { useDialogBehavior } from '../useDialogBehavior';
 import { PmSelect } from './PremiereMenu';
 
 export const SettingsModal: React.FC = () => {
   const { lang, tx } = useI18n();
   const open = useAlbertStore((s) => s.settingsOpen);
   const setOpen = useAlbertStore((s) => s.setSettingsOpen);
+  const dialogRef = useDialogBehavior(open, () => setOpen(false));
   const config = useAlbertStore((s) => s.config);
   const updateConfig = useAlbertStore((s) => s.updateConfig);
   const addFolder = useAlbertStore((s) => s.addFolder);
@@ -120,6 +122,8 @@ export const SettingsModal: React.FC = () => {
   return (
     <div className="modal-backdrop" onClick={() => setOpen(false)}>
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="modal-card"
         role="dialog"
         aria-modal="true"

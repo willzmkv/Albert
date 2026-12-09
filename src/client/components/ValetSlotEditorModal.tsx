@@ -17,6 +17,7 @@ import {
   renderValetSlotVisual,
 } from './valetIcons';
 import { pickLocale, useI18n } from '../useI18n';
+import { useDialogBehavior } from '../useDialogBehavior';
 import { PmSelect } from './PremiereMenu';
 import {
   ColorPickerBar,
@@ -134,6 +135,7 @@ export const ValetSlotEditorModal: React.FC = () => {
   const traysItems = useAlbertStore((s) => s.traysItems);
   const upsertValetButton = useAlbertStore((s) => s.upsertValetButton);
   const closeValetSlotEditor = useAlbertStore((s) => s.closeValetSlotEditor);
+  const dialogRef = useDialogBehavior(open, () => closeValetSlotEditor());
   const captureSequenceFrameDataUrl = useAlbertStore((s) => s.captureSequenceFrameDataUrl);
 
   const [page, setPage] = useState<ValetModifierPage>('normal');
@@ -338,6 +340,8 @@ export const ValetSlotEditorModal: React.FC = () => {
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"

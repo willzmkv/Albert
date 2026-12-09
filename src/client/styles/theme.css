@@ -9692,3 +9692,9 @@ input[type='range'].pm-slider:focus-visible::-webkit-slider-thumb {
   flex-wrap: wrap;
   row-gap: 0;
 }
+
+/* Dialogs take focus when they open (see useDialogBehavior); the container itself should not draw a focus ring */
+.modal-backdrop:focus,
+.modal-card:focus {
+  outline: none;
+}

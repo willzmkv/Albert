@@ -224,6 +224,13 @@ for (const mod of modules) {
       return true;
     })()`);
     await sleep(350);
+    if (arg('press', '')) {
+      for (const key of arg('press', '').split('+')) {
+        await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, code: key, windowsVirtualKeyCode: key === 'Escape' ? 27 : key === 'Tab' ? 9 : 0 });
+        await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: key === 'Escape' ? 27 : key === 'Tab' ? 9 : 0 });
+        await sleep(120);
+      }
+    }
     if (arg('probe', '')) console.error(`[${mod} ${w}x${h}]`, JSON.stringify(await evaluate(arg('probe', ''))));
     const issues = await evaluate(ANALYZE);
     for (const issue of issues) {
