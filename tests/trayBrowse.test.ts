@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   TRAY_BROWSE_ROOT,
   buildTrayBrowseGroups,
+  trayNeedsPreview,
+  trayTimelineRange,
   isTrayBrowsePath,
   trayBrowseItems,
   trayPosterFrame,
@@ -55,5 +57,39 @@ describe('Browse: native transitions from Trays', () => {
     expect(sanitizeTrayPreview({ frames: ['x'], fps: 999 })).toEqual({ frames: ['x'], fps: 30 });
     expect(sanitizeTrayPreview('nope')).toBeUndefined();
     expect(sanitizeTrayPreview({ frames: Array.from({ length: 40 }, (_, i) => `f${i}`) })?.frames).toHaveLength(24);
+  });
+});
+
+describe('Tray preview range', () => {
+  const clip = (clipName: string, kind: string) => ({ clipName, kind });
+  const t = {
+    ...tray('Film Short 2', 'AC - Overlays'),
+    clips: [clip('Film Short 2 (4a44)', 'mogrt'), clip('Film Short Sound 1.wav', 'audio'), clip('Graphic', 'adjustment')],
+  } as unknown as TrayItem;
+  const generic = (n: string) => /^graphic$/i.test(n);
+
+  it('measures only the tray video clips, ignoring a sound shared with sibling trays', () => {
+    const range = trayTimelineRange(
+      t,
+      [
+        { name: 'Film Short 2 (4a44)', kind: 'video', startTicks: '600', endTicks: '800' },
+        { name: 'Film Short 2 (4a44)', kind: 'video', startTicks: '800', endTicks: '1000' },
+        { name: 'Film Short Sound 1.wav', kind: 'audio', startTicks: '0', endTicks: '9000' },
+        { name: 'Graphic', kind: 'video', startTicks: '0', endTicks: '9000' },
+      ],
+      generic,
+    );
+    expect(range).toEqual({ startTicks: 600, endTicks: 1000 });
+  });
+
+  it('returns null when the clips are no longer on the timeline', () => {
+    expect(trayTimelineRange(t, [{ name: 'Other', kind: 'video', startTicks: 0, endTicks: 5 }], generic)).toBeNull();
+  });
+
+  it('asks for a preview when missing or still a full-size png', () => {
+    expect(trayNeedsPreview(tray('a', 'AC - X'))).toBe(true);
+    expect(trayNeedsPreview(tray('a', 'AC - X', ['C:/p/f00.png']))).toBe(true);
+    expect(trayNeedsPreview(tray('a', 'AC - X', ['C:/p/t00.jpg']))).toBe(false);
+    expect(trayNeedsPreview(tray('a', 'Geral'))).toBe(false);
   });
 });

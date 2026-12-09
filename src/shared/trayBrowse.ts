@@ -49,3 +49,40 @@ export function trayPosterFrame(tray: TrayItem): string | null {
   const frames = tray.preview?.frames ?? [];
   return frames.length > 0 ? frames[Math.floor(frames.length / 2)] : null;
 }
+
+export interface TimelineClipSpan {
+  name: string;
+  kind: string;
+  startTicks: string | number;
+  endTicks: string | number;
+}
+
+/**
+ * Time range of a tray's own clips on the timeline, or null when they are not there. Audio clips are ignored: assets of
+ * one pack share a sound file name, which would stretch the range over every sibling.
+ */
+export function trayTimelineRange(
+  tray: TrayItem,
+  timelineClips: TimelineClipSpan[],
+  isGenericName: (name: string) => boolean,
+): { startTicks: number; endTicks: number } | null {
+  const names = new Set(
+    tray.clips
+      .filter((c) => c.kind !== 'audio')
+      .map((c) => c.clipName.trim())
+      .filter((n) => n && !isGenericName(n)),
+  );
+  const hits = timelineClips.filter((c) => c.kind !== 'audio' && names.has(c.name.trim()));
+  if (hits.length === 0) return null;
+  return {
+    startTicks: Math.min(...hits.map((c) => Number(c.startTicks))),
+    endTicks: Math.max(...hits.map((c) => Number(c.endTicks))),
+  };
+}
+
+/** Imported trays whose preview is missing or is a full-size PNG export (older versions) get (re)generated. */
+export function trayNeedsPreview(tray: TrayItem): boolean {
+  if (!isImportedTray(tray)) return false;
+  const frames = tray.preview?.frames ?? [];
+  return frames.length === 0 || frames.some((f) => /\.png$/i.test(f));
+}

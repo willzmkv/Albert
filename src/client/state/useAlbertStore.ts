@@ -121,7 +121,8 @@ import {
   isGenericAssetName,
   uniqueTrayName,
 } from '../../shared/assetWatch';
-import { isImportedTray } from '../../shared/trayBrowse';
+import { trayNeedsPreview, trayTimelineRange } from '../../shared/trayBrowse';
+import { downscaleFramesToThumbnails } from '../frameThumbnails';
 import { mergePausedWithDisk, shiftPositionsAfterDiscard, type PausedEffect } from '../../shared/pausedEffects';
 import {
   ensureUxpBridgeServer,
@@ -2318,6 +2319,7 @@ async function generateTrayPreview(
   if (frames.length === 0) {
     frames = await exportPreviewFramesViaUxp(dir, startTicks, endTicks);
   }
+  if (frames.length > 0) frames = await downscaleFramesToThumbnails(frames, TRAY_PREVIEW_WIDTH);
   if (frames.length === 0) return false;
   const latest = get().traysItems.find((t) => t.id === trayId);
   if (!latest) return false;
@@ -8871,22 +8873,16 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
 
   generateMissingTrayPreviews: async () => {
     if (!isRunningInCep() || trayPreviewRunning) return;
-    const todo = get().traysItems.filter((t) => isImportedTray(t) && !t.preview);
+    const todo = get().traysItems.filter(trayNeedsPreview);
     if (todo.length === 0) return;
     trayPreviewRunning = true;
     try {
       const seq = await hostApi.listSequenceClips();
       if (!seq.hasSequence) return;
       for (const tray of todo) {
-        const names = new Set(tray.clips.map((c) => c.clipName.trim()).filter((n) => !isGenericAssetName(n)));
-        const hits = seq.clips.filter((c) => names.has(c.name.trim()));
-        if (hits.length === 0) continue; // its clips are no longer on the timeline: nothing to render
-        await generateTrayPreview(
-          get,
-          tray.id,
-          Math.min(...hits.map((c) => Number(c.startTicks))),
-          Math.max(...hits.map((c) => Number(c.endTicks))),
-        );
+        const range = trayTimelineRange(tray, seq.clips, isGenericAssetName);
+        if (!range) continue; // its clips are no longer on the timeline: nothing to render
+        await generateTrayPreview(get, tray.id, range.startTicks, range.endTicks);
       }
     } catch {
       // previews are a convenience; try again next session
