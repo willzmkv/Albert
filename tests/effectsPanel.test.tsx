@@ -104,6 +104,28 @@ describe('EffectsPanel', () => {
     expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('');
   });
 
+  it('shows how many of how many entries a search leaves, so a leftover search is not mistaken for deleted plates', () => {
+    useAlbertStore.setState({
+      albertEffectPresets: [
+        preset('p1', 'Pop In'),
+        preset('p2', 'Glow Plate', { components: [{ displayName: 'S_Glow', matchName: 'S_Glow', mediaType: 'video', anchorType: 1, properties: [] }] }),
+        preset('p3', 'Glow Plate', { components: [{ displayName: 'S_Glow', matchName: 'S_Glow', mediaType: 'video', anchorType: 1, properties: [] }] }),
+      ],
+    } as never);
+    render(<EffectsPanel />);
+    expect(screen.getByText(/Plates \(3\)/)).toBeTruthy();
+    expect(screen.queryByRole('status')).toBeNull();
+    search('s_glow');
+    expect(screen.getByText(/Plates \(2\/3\)/)).toBeTruthy();
+    expect(screen.getByText(/Presets \(2\/3\)/)).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toMatch(/s_glow/);
+    tab(/Plates \(2\/3\)/);
+    expect(screen.getByRole('status').textContent).toMatch(/2 of 3|2 de 3/);
+    fireEvent.click(screen.getByRole('button', { name: /Show all|Mostrar todos/ }));
+    expect(screen.getByText(/Plates \(3\)/)).toBeTruthy();
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
   it('applies an effect on double click with its kind', () => {
     render(<EffectsPanel />);
     search('reverb');

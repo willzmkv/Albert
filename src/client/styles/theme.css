@@ -9698,3 +9698,27 @@ input[type='range'].pm-slider:focus-visible::-webkit-slider-thumb {
 .modal-card:focus {
   outline: none;
 }
+
+/* Effects: reminder that a search is hiding entries (the tab counts alone are easy to misread) */
+.effects-filter-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 4px 10px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: var(--accent-soft);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.effects-filter-note-clear {
+  border: none;
+  background: transparent;
+  color: var(--accent-hover);
+  font-size: 11px;
+  padding: 2px 4px;
+  cursor: pointer;
+  text-decoration: underline;
+}

@@ -817,6 +817,19 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
     return out;
   }, [pinnedEffectFolders, catalogNodesByPath, showVirtualPresets, sortedGroupedPresetsByFolder]);
 
+  // A search (or kind/vendor/folder filter) hides entries; the tab counts say how many of how many so a filter left on
+  // from another tab is never mistaken for deleted items.
+  const countLabel = (shown: number, total: number) => (shown === total ? String(total) : `${shown}/${total}`);
+  const activeSearch = searchQuery.trim();
+  const subViewCounts =
+    subView === 'catalog'
+      ? { shown: filteredCatalog.length, total: allCatalog.length }
+      : subView === 'plates'
+        ? { shown: filteredPlates.length, total: albertEffectPresets.length }
+        : subView === 'presets'
+          ? { shown: filteredPresets.length, total: combinedPresets.length }
+          : null;
+
   return (
     <div className="effects-container">
       <div ref={dragGhostRef} className="effects-drag-ghost" aria-hidden="true" />
@@ -889,7 +902,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
           onClick={() => setSubView('catalog')}
         >
           <Sparkles size={11} />
-          <span>{tx('Effects', 'Efeitos')} ({allCatalog.length})</span>
+          <span>{tx('Effects', 'Efeitos')} ({countLabel(filteredCatalog.length, allCatalog.length)})</span>
         </button>
         <button
           type="button"
@@ -897,7 +910,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
           onClick={() => setSubView('plates')}
         >
           <Bookmark size={11} />
-          <span>Plates ({albertEffectPresets.length})</span>
+          <span>Plates ({countLabel(filteredPlates.length, albertEffectPresets.length)})</span>
         </button>
         <button
           type="button"
@@ -905,7 +918,7 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
           onClick={() => setSubView('presets')}
         >
           <Layers size={11} />
-          <span>Presets ({combinedPresets.length})</span>
+          <span>Presets ({countLabel(filteredPresets.length, combinedPresets.length)})</span>
         </button>
         <button
           type="button"
@@ -919,6 +932,20 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
           <span>Trays ({traysItems.length})</span>
         </button>
       </div>
+
+      {activeSearch && subViewCounts && (
+        <div className="effects-filter-note" role="status">
+          <span>
+            {tx(
+              `Search "${activeSearch}" is showing ${subViewCounts.shown} of ${subViewCounts.total}`,
+              `A busca "${activeSearch}" mostra ${subViewCounts.shown} de ${subViewCounts.total}`,
+            )}
+          </span>
+          <button type="button" className="effects-filter-note-clear" onClick={() => setSearchQuery('')}>
+            {tx('Show all', 'Mostrar todos')}
+          </button>
+        </div>
+      )}
 
       {/* Collapsible Filter Drawer (Hidden by default) */}
       {filterDrawerOpen && subView !== 'trays' && (
