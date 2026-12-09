@@ -22,6 +22,11 @@ const SCENARIOS = {
   'valet-editor': { tab: 'valet', setup: 'st.getState().openValetSlotEditor({});' },
   'folio-note': { tab: 'folio', setup: 'st.setState(FOLIO);' },
   'edit-mogrt': { tab: 'edit', setup: 'st.setState(EDIT);' },
+  'etiquette-seq': {
+    tab: 'etiquette',
+    setup: `st.setState({ etiquetteState: { hasSequence: true, sequenceID: 's1', sequenceName: 'Main Interview Sequence With Long Name', projectPath: 'C:/p/Demo.prproj', selectedAudioClips: 3, selectedClipsLocked: 0, tracks: [1,2,3,4,5,6].map((i) => ({ index: i - 1, name: 'Audio ' + i + ' Dialogue Boom Long', clips: i * 2, muted: i === 3, locked: i === 5, targeted: i === 1 })) } });`,
+  },
+  'valet-trays': { tab: 'valet', setup: '', post: "[...document.querySelectorAll('button')].find((b) => /Trays/.test(b.textContent || ''))?.click();" },
   'valet-dock': { tab: 'browse', setup: 'st.setState({ config: { ...st.getState().config, valetPinnedBottom: true, valetPinnedHeight: 96 } });' },
 };
 for (const id of ['controls-curves', 'effects-controls', 'effects-curves', 'edit-curves', 'etiquette-folio', 'studio']) {
@@ -214,7 +219,7 @@ for (const mod of modules) {
       const EDIT = ${JSON.stringify(EDIT_STATE)};
       window.__baseConfig = window.__baseConfig || st.getState().config;
       st.getState().applyBuiltinWorkspacePreset('single');
-      st.setState({ config: window.__baseConfig });
+      st.setState({ config: { ...window.__baseConfig, language: ${JSON.stringify(arg('lang', 'en'))} } });
       st.getState().setSettingsOpen(false);
       st.getState().setCommandBarOpen(false);
       st.getState().closeValetSlotEditor();
@@ -224,6 +229,10 @@ for (const mod of modules) {
       return true;
     })()`);
     await sleep(350);
+    if (scenario.post) {
+      await evaluate(scenario.post);
+      await sleep(300);
+    }
     if (arg('press', '')) {
       for (const key of arg('press', '').split('+')) {
         await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, code: key, windowsVirtualKeyCode: key === 'Escape' ? 27 : key === 'Tab' ? 9 : 0 });
@@ -244,6 +253,43 @@ for (const mod of modules) {
     }
     report.push({ mod, size: `${w}x${h}`, issues: issues.length });
   }
+}
+
+// ---- keyboard focus scan: Tab through each module and report focusable controls that show no focus indicator ----------
+if (arg('focus-scan', '')) {
+  const steps = Number(arg('focus-scan', '30'));
+  const missing = new Map();
+  for (const mod of modules) {
+    const scenario = SCENARIOS[mod] ?? { tab: mod, setup: '' };
+    await send('Emulation.setDeviceMetricsOverride', { width: 480, height: 700, deviceScaleFactor: 1, mobile: false });
+    await evaluate(`(() => { const st = window.__albert.useAlbertStore; const FOLIO = ${JSON.stringify(FOLIO_STATE)}; const EDIT = ${JSON.stringify(EDIT_STATE)};
+      st.getState().applyBuiltinWorkspacePreset('single'); st.setState(${JSON.stringify(FIXTURE_STATE)}); ${scenario.tab ? `st.getState().setActiveTab(${JSON.stringify(scenario.tab)});` : ''} ${scenario.setup}; document.activeElement && document.activeElement.blur(); return true; })()`);
+    await sleep(400);
+    if (scenario.post) { await evaluate(scenario.post); await sleep(300); }
+    for (let i = 0; i < steps; i++) {
+      await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+      await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+      const info = await evaluate(`(() => {
+        const el = document.activeElement;
+        if (!el || el === document.body) return null;
+        const sig = (n) => { const c = getComputedStyle(n); return [c.outlineStyle, c.outlineWidth, c.outlineColor, c.boxShadow, c.borderTopColor, c.backgroundColor, c.color].join('|'); };
+        const focused = sig(el);
+        const cs = getComputedStyle(el);
+        const hasOutline = cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) > 0;
+        const label = (el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent || '').trim().slice(0, 30);
+        const cls = String(el.className).split(' ').slice(0, 2).join('.');
+        el.blur();
+        const blurred = sig(el);
+        el.focus({ preventScroll: true });
+        return { cls, label, tag: el.tagName.toLowerCase(), indicated: hasOutline || focused !== blurred };
+      })()`);
+      if (info && !info.indicated) missing.set(`${mod}|${info.tag}.${info.cls} "${info.label}"`, true);
+    }
+  }
+  console.log(JSON.stringify({ focusWithoutIndicator: [...missing.keys()] }, null, 2));
+  ws.close();
+  cleanup();
+  process.exit(0);
 }
 
 const byKind = {};
