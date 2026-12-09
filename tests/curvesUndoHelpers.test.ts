@@ -147,12 +147,12 @@ describe('applyCurvesHistoryStateToClipEffects', () => {
 
   it('adds the fallback component when it is missing, and leaves another clip alone', () => {
     const empty = fxState([]);
-    const target = { clipNodeId: 'clip-1', componentIndex: 1, transformExisted: true, params: [] } as never;
+    const target: Record<string, unknown> = { clipNodeId: 'clip-1', componentIndex: 1, transformExisted: true, params: [] };
     const fallback = transform([prop(1)]);
-    expect(applyCurvesHistoryStateToClipEffects(empty, target, 1, fallback)!.components).toHaveLength(1);
-    expect(applyCurvesHistoryStateToClipEffects(empty, target, 1)!.components).toHaveLength(0);
-    expect(applyCurvesHistoryStateToClipEffects(kfClip, { ...target, clipNodeId: 'zzz' }, 1)).toBe(kfClip);
-    expect(applyCurvesHistoryStateToClipEffects(null, target, 1)).toBeNull();
+    expect(applyCurvesHistoryStateToClipEffects(empty, target as never, 1, fallback)!.components).toHaveLength(1);
+    expect(applyCurvesHistoryStateToClipEffects(empty, target as never, 1)!.components).toHaveLength(0);
+    expect(applyCurvesHistoryStateToClipEffects(kfClip, { ...target, clipNodeId: 'zzz' } as never, 1)).toBe(kfClip);
+    expect(applyCurvesHistoryStateToClipEffects(null, target as never, 1)).toBeNull();
   });
 });
 

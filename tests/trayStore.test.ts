@@ -924,6 +924,33 @@ describe('trayStore', () => {
     expect(fs.existsSync(vaultedAe)).toBe(true);
   });
 
+  it('never prunes vault assets while a profile file on disk did not load (its assets would be lost for good)', () => {
+    const generalDataDir = path.join(tmpDir, 'TrayUnloadedProfile');
+    const store = new TrayStore({ generalDataDir });
+    const trayDir = path.join(generalDataDir, 'Trays');
+    store.upsertTrayItem('general', null, null, 'default-trays', makeTrayItem({ id: 'plain', name: 'Plain' }));
+
+    const assetsDir = path.join(trayDir, 'assets');
+    fs.mkdirSync(assetsDir, { recursive: true });
+    const orphanAsset = path.join(assetsDir, 'Held-123456789abc.mogrt');
+    fs.writeFileSync(orphanAsset, 'MOGRT');
+    // id does not match the file name: the profile is skipped on load, but the file is still the user's
+    fs.writeFileSync(
+      path.join(trayDir, 'held-pack.json'),
+      JSON.stringify({
+        id: 'other-id',
+        name: 'Held',
+        host: 'PPRO',
+        updatedAt: '2026-12-06T00:00:00.000Z',
+        items: [makeTrayItem({ id: 'h1', name: 'Held', clips: [makeClip({ id: 'c1', clipName: 'Held', kind: 'mogrt', mogrtPath: orphanAsset })] })],
+      }),
+      'utf8',
+    );
+
+    store.removeTrayItem('general', null, null, 'default-trays', 'plain');
+    expect(fs.existsSync(orphanAsset)).toBe(true);
+  });
+
   it('preserves Tray profiles and vault assets on transient EBUSY io-error without seeding empty defaults or creating .corrupt backups (A-04)', () => {
     const generalDataDir = path.join(tmpDir, 'TrayEbusyData');
     const store = new TrayStore({ generalDataDir });

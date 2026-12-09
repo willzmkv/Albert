@@ -685,6 +685,24 @@ export class TrayStore {
     };
   }
 
+  /**
+   * The vault is pruned against the profiles that loaded. A profile file that is on disk but did not load (invalid or
+   * mismatched content) would have its assets deleted for good, so pruning is skipped while any such file exists.
+   */
+  private allProfileFilesLoaded(trayDir: string, loaded: TrayProfile[]): boolean {
+    try {
+      const fs = getNodeModule('fs');
+      if (!fs.existsSync(trayDir)) return true;
+      const onDisk = fs
+        .readdirSync(trayDir, { withFileTypes: true })
+        .filter((d) => d.isFile() && !d.name.startsWith('.') && d.name.toLowerCase().endsWith('.json'))
+        .filter((d) => isSafeProfileId(d.name.slice(0, -5))).length;
+      return onDisk <= loaded.length;
+    } catch {
+      return false;
+    }
+  }
+
   private listProfilesInternal(
     scope: TrayScope,
     projectPath?: string | null,
@@ -870,7 +888,9 @@ export class TrayStore {
 
     const remainingProfiles = profiles.filter((p) => p.id !== matched.id);
     try {
-      pruneUnreferencedTrayVaultAssets(remainingProfiles, resolveTrayAssetsDir(trayDir));
+      if (this.allProfileFilesLoaded(trayDir, remainingProfiles)) {
+        pruneUnreferencedTrayVaultAssets(remainingProfiles, resolveTrayAssetsDir(trayDir));
+      }
     } catch {
       // Non-fatal cleanup
     }
@@ -951,7 +971,9 @@ export class TrayStore {
     this.writeProfile(trayDir, profile);
     try {
       const allProfiles = this.listProfilesInternal(scope, projectPath, projectName, true);
-      pruneUnreferencedTrayVaultAssets(allProfiles, resolveTrayAssetsDir(trayDir));
+      if (this.allProfileFilesLoaded(trayDir, allProfiles)) {
+        pruneUnreferencedTrayVaultAssets(allProfiles, resolveTrayAssetsDir(trayDir));
+      }
       if (removedItem) pruneTrayPreviewFrames(removedItem, allProfiles);
     } catch {
       // Non-fatal cleanup
