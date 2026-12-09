@@ -7192,3 +7192,37 @@ describe('effect slider queue vs. removal/reset (B-05)', () => {
     }
   });
 });
+
+describe('selection / animated property reads (B-07)', () => {
+  it('a slower older read never overwrites the newer one', async () => {
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(true);
+    const makeSel = (name: string) =>
+      ({
+        hasSequence: true,
+        sequenceId: 's',
+        sequenceName: name,
+        sequenceWidth: 1920,
+        sequenceHeight: 1080,
+        frameRate: 30,
+        totalSelectedClips: 0,
+        editableClips: [],
+        truncatedCount: 0,
+      }) as never;
+    const gates: Array<(v: unknown) => void> = [];
+    const selSpy = vi.spyOn(cepBridge.hostApi, 'getSelectionState').mockImplementation(
+      () => new Promise((resolve) => gates.push(resolve)),
+    );
+    try {
+      const older = useAlbertStore.getState().refreshSelection();
+      const newer = useAlbertStore.getState().refreshSelection();
+      gates[1](makeSel('newer'));
+      await newer;
+      gates[0](makeSel('older'));
+      await older;
+      expect(useAlbertStore.getState().selectionRaw?.sequenceName).toBe('newer');
+    } finally {
+      selSpy.mockRestore();
+      cepSpy.mockRestore();
+    }
+  });
+});

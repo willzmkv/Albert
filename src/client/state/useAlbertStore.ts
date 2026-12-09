@@ -1042,6 +1042,9 @@ let storeBackend: ConfigStore | null = null;
 let previewGen: PreviewGenerator | null = null;
 let activeScanToken = 0;
 let activeClipEffectsRefreshToken = 0;
+/** Latest-call-wins guards: a slower, older host read must not overwrite the state a newer one just wrote. */
+let activeSelectionRefreshToken = 0;
+let activeAnimatedPropsRefreshToken = 0;
 let applyEffectsInFlight = false;
 let clipEffectsRefreshPromise: Promise<void> | null = null;
 let clipEffectsRefreshQueued = false;
@@ -4780,6 +4783,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
 
   refreshSelection: async () => {
     if (!isRunningInCep()) return;
+    const refreshToken = ++activeSelectionRefreshToken;
     try {
       const raw = await hostApi.getSelectionState();
       let defs = get().definitions;
@@ -4862,6 +4866,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       const firstClip = raw.editableClips[0];
       const matchedDef = firstClip ? resolveDefinitionForClip(firstClip, defs) : null;
       const activeTemplateKey = matchedDef?.key ?? firstClip?.clipName ?? null;
+      if (refreshToken !== activeSelectionRefreshToken) return;
       set({ selectionRaw: raw, propertyTree, activeTemplateKey });
     } catch {
       // Ignore transient host polling issues
@@ -5119,6 +5124,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
 
   refreshAnimatedProperties: async () => {
     if (!isRunningInCep()) return;
+    const refreshToken = ++activeAnimatedPropsRefreshToken;
     try {
       const animatedPropsState = await hostApi.getAnimatedProperties();
       if (animatedPropsState.clipNodeId && animatedPropsState.properties.length > 0) {
@@ -5127,6 +5133,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
           enrichAnimatedPropertiesWithUxpKeyframes(animatedPropsState, uxpClips);
         }
       }
+      if (refreshToken !== activeAnimatedPropsRefreshToken) return;
       if (
         get().previewingCurveSegment &&
         previewOriginClipNodeId &&
