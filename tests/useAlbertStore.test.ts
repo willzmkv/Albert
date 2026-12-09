@@ -7086,3 +7086,44 @@ describe('MOGRT Bricks drag end (B-04)', () => {
     expect(await run(true)).toEqual({ dropped: 0, tempLeft: false });
   });
 });
+
+describe('Valet .prfpset slot (B-08)', () => {
+  const preset = {
+    id: 'p1',
+    name: 'Soft glow',
+    sourceFile: 'C:\p\glow.prfpset',
+    components: [{ matchName: 'x' }],
+  } as never;
+  const action = { kind: 'prfpset', presetId: 'p1', presetName: 'Soft glow', presetPath: 'C:\p\glow.prfpset' } as never;
+
+  const run = async (hostRes: unknown) => {
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(false);
+    const applySpy = vi.spyOn(cepBridge.hostApi, 'applyEffectStackPreset').mockResolvedValue(hostRes as never);
+    const prev = useAlbertStore.getState().premiereEffectPresets;
+    useAlbertStore.setState({ premiereEffectPresets: [preset], valetError: null, errorMessage: null, valetStatus: null });
+    try {
+      await useAlbertStore.getState().runValetSlotAction(action, 'Slot');
+      const s = useAlbertStore.getState();
+      return { calls: applySpy.mock.calls.length, error: s.valetError, status: s.valetStatus, applying: s.applyingEffects };
+    } finally {
+      useAlbertStore.setState({ premiereEffectPresets: prev });
+      applySpy.mockRestore();
+      cepSpy.mockRestore();
+    }
+  };
+
+  it('reports an error instead of "executed" when no effect was applied', async () => {
+    const r = await run({ appliedComponents: 0, updatedParams: 0, skippedComponents: ['Lumetri'] });
+    expect(r.calls).toBe(1);
+    expect(r.error).toMatch(/Lumetri/);
+    expect(r.status ?? '').not.toMatch(/executed|executado/);
+    expect(r.applying).toBe(false);
+  });
+
+  it('applies through the guarded runner and reports success', async () => {
+    const r = await run({ appliedComponents: 1, updatedParams: 3, skippedComponents: [] });
+    expect(r.calls).toBe(1);
+    expect(r.error).toBeNull();
+    expect(r.applying).toBe(false);
+  });
+});

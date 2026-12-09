@@ -2538,6 +2538,39 @@ async function executeGuardedEffectsApply(
   }
 }
 
+/** Applies a component stack through the host and turns "nothing applied" into an error, returning the status note. */
+async function applyEffectStackWithReport(
+  get: () => AlbertStoreState,
+  name: string,
+  payload: Parameters<typeof hostApi.applyEffectStackPreset>[0],
+): Promise<string> {
+  const lang = get().config.language;
+  const res = await hostApi.applyEffectStackPreset(payload);
+  if (res.appliedComponents === 0 && res.skippedComponents.length > 0) {
+    throw new Error(
+      pickLocale(
+        lang,
+        `Preset "${name}": no effects applied (${res.skippedComponents.join(', ')}).`,
+        `Preset "${name}": nenhum efeito aplicado (${res.skippedComponents.join(', ')}).`,
+      ),
+    );
+  }
+  const skipMsg =
+    res.skippedComponents.length > 0
+      ? pickLocale(
+          lang,
+          ` | Skipped: ${res.skippedComponents.join(', ')}`,
+          ` | Não aplicados: ${res.skippedComponents.join(', ')}`,
+        )
+      : '';
+  const warnMsg = res.warnings && res.warnings.length > 0 ? ` | ${res.warnings.join(' | ')}` : '';
+  return pickLocale(
+    lang,
+    `Preset "${name}": ${res.appliedComponents} effect(s) applied, ${res.updatedParams} param(s)${skipMsg}${warnMsg}.`,
+    `Preset "${name}": ${res.appliedComponents} efeito(s) aplicado(s), ${res.updatedParams} param(s)${skipMsg}${warnMsg}.`,
+  );
+}
+
 interface CoalescedChannel {
   inFlight: boolean;
   pending: {
@@ -7189,37 +7222,12 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
 
   applyEffectStackPreset: async (preset) => {
     const edge = get().transitionEdge;
-    await executeGuardedEffectsApply(set, get, async () => {
-      const lang = get().config.language;
-      const res = await hostApi.applyEffectStackPreset({
+    await executeGuardedEffectsApply(set, get, () =>
+      applyEffectStackWithReport(get, preset.name, {
         components: preset.components,
         ...(edge !== 'auto' ? { transitionEdge: edge } : {}),
-      });
-      if (res.appliedComponents === 0 && res.skippedComponents.length > 0) {
-        throw new Error(
-          pickLocale(
-            lang,
-            `Preset "${preset.name}": no effects applied (${res.skippedComponents.join(', ')}).`,
-            `Preset "${preset.name}": nenhum efeito aplicado (${res.skippedComponents.join(', ')}).`,
-          ),
-        );
-      }
-      const skipMsg =
-        res.skippedComponents.length > 0
-          ? pickLocale(
-              lang,
-              ` | Skipped: ${res.skippedComponents.join(', ')}`,
-              ` | Não aplicados: ${res.skippedComponents.join(', ')}`,
-            )
-          : '';
-      const warnMsg =
-        res.warnings && res.warnings.length > 0 ? ` | ${res.warnings.join(' | ')}` : '';
-      return pickLocale(
-        lang,
-        `Preset "${preset.name}": ${res.appliedComponents} effect(s) applied, ${res.updatedParams} param(s)${skipMsg}${warnMsg}.`,
-        `Preset "${preset.name}": ${res.appliedComponents} efeito(s) aplicado(s), ${res.updatedParams} param(s)${skipMsg}${warnMsg}.`,
-      );
-    });
+      }),
+    );
   },
 
   deleteEffectPreset: (presetId) => {
@@ -8521,12 +8529,16 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
           );
         }
         const edge = get().transitionEdge;
-        await hostApi.applyEffectStackPreset({
-          components: found.components,
-          ...(edge !== 'auto' ? { transitionEdge: edge } : {}),
-          ...(action.curveMode === 'exact' ? { exactCurve: true } : {}),
-        });
-        void get().refreshClipEffects();
+        const effectsBusy = applyEffectsInFlight || get().applyingEffects;
+        await executeGuardedEffectsApply(set, get, () =>
+          applyEffectStackWithReport(get, found.name, {
+            components: found.components,
+            ...(edge !== 'auto' ? { transitionEdge: edge } : {}),
+            ...(action.curveMode === 'exact' ? { exactCurve: true } : {}),
+          }),
+        );
+        // the guarded runner reports failures through errorMessage (it clears it first, unless it skipped because busy)
+        if (!effectsBusy && get().errorMessage) throw new Error(get().errorMessage as string);
       } else if (action.kind === 'plate') {
         const found = get().albertEffectPresets.find((p) => p.id === action.plateId);
         if (!found) {
