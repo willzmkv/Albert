@@ -1711,23 +1711,37 @@
     var exported = 0;
     var errors = [];
     var files = [];
-    // the file name needs its extension ("File Format is not supported" otherwise); png first, jpg as a fallback
+    // Premiere rejects some path spellings with a numeric error, so the first frame tries each combination of
+    // directory style and extension and the winner is reused for the rest.
+    var winDir = dir.replace(/\//g, '\\');
+    var dirStyles = [winDir, winDir + '\\', dir, dir + '/'];
     var extensions = ['.png', '.jpg'];
+    var working = null;
     for (var i = 0; i < ticks.length; i++) {
       var base = prefix + (i < 10 ? '0' + i : String(i));
       var t = ppro.TickTime.createWithTicks(String(Math.round(Number(ticks[i]))));
+      var combos = [];
+      if (working) {
+        combos.push(working);
+      } else {
+        for (var d = 0; d < dirStyles.length; d++) {
+          for (var e = 0; e < extensions.length; e++) combos.push({ d: dirStyles[d], e: extensions[e] });
+        }
+      }
       var done = false;
-      for (var e = 0; e < extensions.length && !done; e++) {
+      for (var c = 0; c < combos.length && !done; c++) {
+        var combo = combos[c];
         try {
-          var ok = await ppro.Exporter.exportSequenceFrame(seq, t, base + extensions[e], dir, width, height);
+          var ok = await ppro.Exporter.exportSequenceFrame(seq, t, base + combo.e, combo.d, width, height);
           if (ok) {
             done = true;
-            files.push(dir + '/' + base + extensions[e]);
+            working = combo;
+            files.push(dir + '/' + base + combo.e);
           } else {
-            errors.push(base + extensions[e] + ': false');
+            errors.push(base + combo.e + ' @' + combo.d + ': false');
           }
         } catch (errFrame) {
-          errors.push(base + extensions[e] + ': ' + (errFrame && errFrame.message ? errFrame.message : String(errFrame)));
+          errors.push(base + combo.e + ' @' + combo.d + ': ' + (errFrame && errFrame.message ? errFrame.message : String(errFrame)));
         }
       }
       if (done) exported++;
