@@ -2277,6 +2277,33 @@ function assetWatchPatch(
 }
 
 const TRAY_PREVIEW_FRAMES = 12;
+const TRAY_PREVIEW_WIDTH = 320;
+
+/** Premiere 27 exports frames only through UXP (Exporter.exportSequenceFrame); returns the files that exist. */
+async function exportPreviewFramesViaUxp(dir: string, startTicks: number, endTicks: number): Promise<string[]> {
+  try {
+    if (!isNodeAvailable() || !isUxpBridgeConnected()) return [];
+    const fs = getNodeModule('fs');
+    fs.mkdirSync(dir, { recursive: true });
+    const ticks = Array.from({ length: TRAY_PREVIEW_FRAMES }, (_, i) =>
+      String(Math.round(startTicks + ((endTicks - startTicks) * (i + 0.5)) / TRAY_PREVIEW_FRAMES)),
+    );
+    await ensureUxpBridgeServer().catch(() => undefined);
+    const res = await sendUxpBridgeCommand(
+      {
+        type: 'exportSequenceFrames',
+        payload: { dir, prefix: 'f', ticks, width: TRAY_PREVIEW_WIDTH, height: Math.round((TRAY_PREVIEW_WIDTH * 9) / 16) },
+      },
+      { timeoutMs: 60_000 },
+    );
+    if (!res.ok) return [];
+    return ticks
+      .map((_, i) => `${dir}/f${i < 10 ? '0' : ''}${i}.png`)
+      .filter((p) => fs.existsSync(p));
+  } catch {
+    return [];
+  }
+}
 const TRAY_PREVIEW_FPS = 10;
 let trayPreviewRunning = false;
 
@@ -2288,17 +2315,16 @@ async function generateTrayPreview(
   endTicks: number,
 ): Promise<boolean> {
   const dir = `${getDefaultDataDir().replace(/\\/g, '/')}/Trays/previews/${trayId}`;
-  const res = await hostApi.exportFramesAcrossRange({
-    dir,
-    startTicks,
-    endTicks,
-    count: TRAY_PREVIEW_FRAMES,
-    prefix: 'f',
-  });
-  if (!res.ok || res.frames.length === 0) return false;
+  let frames = await exportPreviewFramesViaUxp(dir, startTicks, endTicks);
+  if (frames.length === 0) {
+    // QE exportFramePNG: works on older Premiere builds only
+    const res = await hostApi.exportFramesAcrossRange({ dir, startTicks, endTicks, count: TRAY_PREVIEW_FRAMES, prefix: 'f' });
+    frames = res.ok ? res.frames : [];
+  }
+  if (frames.length === 0) return false;
   const latest = get().traysItems.find((t) => t.id === trayId);
   if (!latest) return false;
-  get().updateTrayItem({ ...latest, preview: { frames: res.frames, fps: TRAY_PREVIEW_FPS } });
+  get().updateTrayItem({ ...latest, preview: { frames, fps: TRAY_PREVIEW_FPS } });
   return true;
 }
 

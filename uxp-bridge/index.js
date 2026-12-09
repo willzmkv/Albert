@@ -1683,7 +1683,51 @@
     };
   }
 
+  /**
+   * Exports PNG frames of the active sequence at the given ticks (Premiere 27 removed the QE exportFramePNG path).
+   * payload: { dir, prefix, ticks: string[], width, height }. Result: { ok, exported: number, errors: string[] };
+   * the caller checks the files on disk.
+   */
+  async function exportSequenceFrames(payload) {
+    var ppro = getPremiereApp();
+    if (!ppro || !ppro.Exporter || typeof ppro.Exporter.exportSequenceFrame !== 'function') {
+      return { ok: false, code: 'UXP_EXPORTER_UNAVAILABLE', message: 'Exporter.exportSequenceFrame indisponivel.' };
+    }
+    var ticks = payload && Array.isArray(payload.ticks) ? payload.ticks : [];
+    var dir = payload && payload.dir ? String(payload.dir).replace(/[\\/]+$/, '') : '';
+    if (!dir || ticks.length === 0) {
+      return { ok: false, code: 'INVALID_PAYLOAD', message: 'dir ou ticks ausentes.' };
+    }
+    var prefix = payload.prefix ? String(payload.prefix) : 'f';
+    var width = Math.max(16, Math.round(Number(payload.width) || 320));
+    var height = Math.max(16, Math.round(Number(payload.height) || 180));
+
+    var project = await ppro.Project.getActiveProject();
+    var seq = project ? await project.getActiveSequence() : null;
+    if (!seq) {
+      return { ok: false, code: 'NO_SEQUENCE', message: 'Nenhuma sequencia ativa no Premiere.' };
+    }
+
+    var exported = 0;
+    var errors = [];
+    for (var i = 0; i < ticks.length; i++) {
+      var name = prefix + (i < 10 ? '0' + i : String(i));
+      try {
+        var t = ppro.TickTime.createWithTicks(String(Math.round(Number(ticks[i]))));
+        var ok = await ppro.Exporter.exportSequenceFrame(seq, t, name, dir, width, height);
+        if (ok) exported++;
+        else errors.push(name + ': false');
+      } catch (errFrame) {
+        errors.push(name + ': ' + (errFrame && errFrame.message ? errFrame.message : String(errFrame)));
+      }
+    }
+    return { ok: exported > 0, exported: exported, errors: errors, warnings: errors };
+  }
+
   async function dispatchCommand(commandName, payload) {
+    if (commandName === 'exportSequenceFrames') {
+      return await exportSequenceFrames(payload);
+    }
     if (commandName === 'cloneAdjustmentSequenceClip') {
       return await cloneAdjustmentSequenceClip(payload);
     }

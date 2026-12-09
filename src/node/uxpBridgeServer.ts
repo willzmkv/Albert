@@ -50,7 +50,7 @@ export interface UxpInspectClipKeyframesPayload {
 
 export interface UxpBridgeCommandRequest {
   id?: string;
-  type: 'cloneAdjustmentSequenceClip' | 'inspectClipKeyframes' | 'ping';
+  type: 'cloneAdjustmentSequenceClip' | 'inspectClipKeyframes' | 'exportSequenceFrames' | 'ping';
   payload: UxpCloneAdjustmentClipPayload | UxpInspectClipKeyframesPayload | Record<string, unknown>;
 }
 
@@ -66,6 +66,7 @@ export interface UxpCloneAdjustmentClipResult {
   isAdjustmentLayer?: boolean;
   warnings?: string[];
   clips?: UxpInspectedClipMeta[];
+  exported?: number;
 }
 
 interface QueuedCommand {
