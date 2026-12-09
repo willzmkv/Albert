@@ -9542,3 +9542,104 @@ input[type='range'].pm-slider:focus-visible::-webkit-slider-thumb {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Narrow-panel fixes (found with tools/layout-audit) */
+/* Effect Controls: value inputs may shrink instead of sliding under the keyframe/reset buttons, and the keyframe lane
+   gives up width first when the panel is narrow so names and values stay readable. */
+.ec-val-input {
+  flex: 0 1 64px;
+  min-width: 30px;
+}
+
+.ec-inline-value {
+  gap: 6px;
+}
+
+@media (max-width: 360px) {
+  .ec-root {
+    --ec-tl-w: clamp(52px, 22%, 140px);
+  }
+
+  .ec-inline-value {
+    gap: 3px;
+  }
+}
+
+@container albert-shell (max-width: 360px) {
+  .ec-root {
+    --ec-tl-w: clamp(52px, 22%, 140px);
+  }
+
+  .ec-inline-value {
+    gap: 3px;
+  }
+}
+
+/* Below ~260px a keyframe lane is too small to use and only steals room from names and values: drop the lane (widen
+   the panel to get it back). */
+@media (max-width: 260px) {
+  .ec-root {
+    --ec-tl-w: 0px;
+  }
+
+  .ec-root .ec-timeline-pane,
+  .ec-root .ec-param-timeline,
+  .ec-root .ec-tl-fill {
+    display: none;
+  }
+}
+
+@container albert-shell (max-width: 260px) {
+  .ec-root {
+    --ec-tl-w: 0px;
+  }
+
+  .ec-root .ec-timeline-pane,
+  .ec-root .ec-param-timeline,
+  .ec-root .ec-tl-fill {
+    display: none;
+  }
+}
+
+/* Browse in short or narrow panels: the asset grid keeps a usable height (the pane scrolls instead of squeezing the grid
+   to nothing), the footer with Insert stays reachable, and the folder tree cannot take the whole panel. */
+.browse-panel .content-pane {
+  overflow-y: auto;
+}
+
+.browse-panel .grid-scroll {
+  flex: 1 0 150px;
+}
+
+.browse-panel .browse-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  flex-wrap: wrap;
+}
+
+.browse-panel .browse-zoom {
+  flex: 1 1 60px;
+  min-width: 60px;
+  max-width: 110px;
+  width: auto;
+}
+
+.browse-panel.browse-narrow .sidebar {
+  max-height: max(88px, min(70%, calc(100% - 300px)));
+}
+
+/* Curves: Preview / Apply stay pinned to the bottom of the scrolling pane instead of disappearing below the fold */
+.curves-scroll-body .curves-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  padding: 8px 0 4px;
+  background: var(--bg-panel);
+}
+
+/* Effects sub tabs: wrap instead of scrolling sideways behind a hidden scrollbar (the last tab was simply invisible) */
+.effects-container:not(.effect-controls-panel) .effects-subtabs {
+  flex-wrap: wrap;
+  row-gap: 0;
+}

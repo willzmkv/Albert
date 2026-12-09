@@ -2195,7 +2195,7 @@ const EffectsFolderHeader: React.FC<EffectsFolderHeaderProps> = ({
       <Folder size={13} className="effects-folder-icon" />
     )}
     <span className="effects-folder-title-wrap">
-      <span className="effects-folder-name">{label}</span>
+      <span className="effects-folder-name" title={label}>{label}</span>
       {parentHint && <span className="effects-folder-parent-tag">{parentHint}</span>}
     </span>
     <button

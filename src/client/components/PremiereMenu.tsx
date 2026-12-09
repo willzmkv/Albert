@@ -386,7 +386,9 @@ export const Dropdown: React.FC<DropdownProps> = ({
           else if (btnRef.current) setAnchor(toAnchor(btnRef.current));
         }}
       >
-        <span className="pm-dropdown-label">{selected?.label ?? placeholder ?? ''}</span>
+        <span className="pm-dropdown-label" title={selected?.label ?? placeholder ?? ''}>
+          {selected?.label ?? placeholder ?? ''}
+        </span>
         <svg className="pm-dropdown-caret" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
           <path d="M1.5 3.2 5 6.8l3.5-3.6" fill="none" stroke="currentColor" strokeWidth="1.6" />
         </svg>

@@ -3294,7 +3294,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
               {/* 4. Middle Contextual Segment Bar */}
             <div className="curves-segment-bar-header">
               <div className="curves-segment-meta">
-                <span className="curves-segment-label">{segmentBarLabel}</span>
+                <span className="curves-segment-label" title={segmentBarLabel}>{segmentBarLabel}</span>
                 {selectedTargetEntries.some((e) => e.row.segments.some((s) => s.isBaked)) && (
                   <span className="curves-segment-baked-badge">{tx('Curve', 'Curva')}</span>
                 )}

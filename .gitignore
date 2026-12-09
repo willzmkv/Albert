@@ -7,3 +7,4 @@ coverage/
 Thumbs.db
 native/bricks-importer/build/
 native/bricks-importer/sdk/
+.layout-audit/

@@ -835,7 +835,7 @@ export const WorkspaceCommandBar: React.FC = () => {
                     ) : (
                       <Wand2 size={11} className="concierge-item-icon" />
                     )}
-                    <span className="ws-cmd-item-label">
+                    <span className="ws-cmd-item-label" title={hit.item.name}>
                       {renderHighlightedText(hit.item.name, hit.highlights)}
                     </span>
                   </span>

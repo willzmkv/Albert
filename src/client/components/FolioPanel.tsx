@@ -382,9 +382,9 @@ export const FolioPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
                             selectFolioNote(note.file);
                           }}
                         >
-                          <div className="folio-note-title">{note.title}</div>
+                          <div className="folio-note-title" title={note.title}>{note.title}</div>
                           {note.preview && (
-                            <div className="folio-note-preview">{note.preview}</div>
+                            <div className="folio-note-preview" title={note.preview}>{note.preview}</div>
                           )}
                           {(note.todoOpenCount > 0 || note.todoDoneCount > 0) && (
                             <div className="folio-note-counts">

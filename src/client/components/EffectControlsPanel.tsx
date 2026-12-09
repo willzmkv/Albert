@@ -1501,7 +1501,10 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
               fx
             </button>
           )}
-          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          <span
+            style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+            title={component.displayName}
+          >
             {component.displayName}
           </span>
           {instanceLabel && <span className="curves-pill">{instanceLabel}</span>}
