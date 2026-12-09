@@ -59,6 +59,10 @@ function findMatchingPropListBounds(xml: string, keyName: string): PropListBound
   return null;
 }
 
+function escapeXmlText(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
 function detectLineEnding(text: string): string {
   return text.includes('\r\n') ? '\r\n' : '\n';
 }
@@ -75,7 +79,7 @@ function buildActivePluginPairXml(index: number, pluginId: string, eol: string):
 function buildPluginListPairXml(acsrfPath: string, pluginId: string, pluginName: string, eol: string): string {
   return [
     '<prop.pair>',
-    `<key>${acsrfPath}</key>`,
+    `<key>${escapeXmlText(acsrfPath)}</key>`,
     '<prop.list>',
     '<prop.pair>',
     '<key>ID</key>',
@@ -207,7 +211,7 @@ export function patchControlSurfaceSettingsXml(
       ? ''
       : nextXml.slice(pluginListBounds.startTagEnd, pluginListBounds.endTagStart);
     const lowerInner = inner.toLowerCase();
-    const hasAlbertPath = lowerInner.includes(`<key>${acsrfPath.toLowerCase()}</key>`);
+    const hasAlbertPath = lowerInner.includes(`<key>${escapeXmlText(acsrfPath).toLowerCase()}</key>`);
     const hasAlbertId = inner.includes(`<ustring>${ALBERT_CONTROL_SURFACE_PLUGIN_ID}</ustring>`);
     if (!hasAlbertPath && !hasAlbertId) {
       const pairXml = buildPluginListPairXml(
@@ -221,7 +225,7 @@ export function patchControlSurfaceSettingsXml(
     } else if (hasAlbertId && !hasAlbertPath) {
       const updatedInner = inner.replace(
         /(<prop\.pair>\s*)<key>[^<]*<\/key>(\s*<prop\.list>(?:(?!<\/prop\.list>)[\s\S])*?<ustring>Albert\.ControlSurface<\/ustring>(?:(?!<\/prop\.list>)[\s\S])*?<\/prop\.list>\s*<\/prop\.pair>)/,
-        `$1<key>${acsrfPath}</key>$2`
+        (_all, head: string, tail: string) => `${head}<key>${escapeXmlText(acsrfPath)}</key>${tail}`
       );
       if (updatedInner !== inner) {
         nextXml = `${nextXml.slice(0, pluginListBounds.startTagEnd)}${updatedInner}${nextXml.slice(
