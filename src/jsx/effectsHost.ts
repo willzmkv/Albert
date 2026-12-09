@@ -5674,8 +5674,15 @@ function getPlayheadClipsOnTargetedTracks(
   var tol = 10000;
 
   function scanTrackList(tracksObj: any, trackType: 'video' | 'audio'): void {
-    if (!tracksObj || typeof tracksObj.numItems !== 'number') return;
-    for (var ti = 0; ti < tracksObj.numItems; ti++) {
+    if (!tracksObj) return;
+    var trackCount = -1;
+    if (typeof tracksObj.numTracks === 'number') {
+      trackCount = tracksObj.numTracks;
+    } else if (typeof tracksObj.numItems === 'number') {
+      trackCount = tracksObj.numItems;
+    }
+    if (trackCount < 0) return;
+    for (var ti = 0; ti < trackCount; ti++) {
       var tr = tracksObj[ti];
       if (!tr) continue;
       var targeted = typeof tr.isTargeted === 'function' ? !!tr.isTargeted() : true;
