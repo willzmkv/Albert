@@ -82,6 +82,10 @@ export const TraysSubView: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
   const importTraysProfileFromFile = useAlbertStore((s) => s.importTraysProfileFromFile);
   const exportTraysProfileToFile = useAlbertStore((s) => s.exportTraysProfileToFile);
   const captureTrayFromTimeline = useAlbertStore((s) => s.captureTrayFromTimeline);
+  const assetWatch = useAlbertStore((s) => s.assetWatch);
+  const startAssetWatch = useAlbertStore((s) => s.startAssetWatch);
+  const stopAssetWatch = useAlbertStore((s) => s.stopAssetWatch);
+  const [watchRemoveAfter, setWatchRemoveAfter] = usePanelState<boolean>('trays.watchRemoveAfter', false);
   const insertTrayItem = useAlbertStore((s) => s.insertTrayItem);
   const updateTrayItem = useAlbertStore((s) => s.updateTrayItem);
   const duplicateTrayItem = useAlbertStore((s) => s.duplicateTrayItem);
@@ -500,6 +504,44 @@ export const TraysSubView: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
               <Archive size={12} />
               <span>{tx('Capture Timeline Selection', 'Capturar Seleção da Timeline')}</span>
             </button>
+          </div>
+
+          <div className="trays-watch-bar">
+            <button
+              type="button"
+              className={assetWatch.active ? 'valet-btn-primary' : 'valet-btn-secondary'}
+              title={tx(
+                'While on, every new clip that appears in the sequence is saved as a Tray named after it, grouped by type. Use it while importing assets one by one.',
+                'Enquanto ligado, cada clipe novo que aparece na sequência é salvo como Tray com o nome dele, agrupado por tipo. Use ao importar assets um a um.',
+              )}
+              onClick={() => (assetWatch.active ? stopAssetWatch() : void startAssetWatch({ removeAfter: watchRemoveAfter }))}
+              {...blockHtml5DragProps}
+            >
+              <Archive size={12} />
+              <span>
+                {assetWatch.active
+                  ? tx('Stop saving imports', 'Parar de salvar importações')
+                  : tx('Save imports automatically', 'Salvar importações automaticamente')}
+              </span>
+            </button>
+            <label className="toggle-label" title={tx('Remove each clip from the timeline after it is saved', 'Remover cada clipe da timeline depois de salvar')}>
+              <input
+                type="checkbox"
+                checked={watchRemoveAfter}
+                disabled={assetWatch.active}
+                onChange={(e) => setWatchRemoveAfter(e.target.checked)}
+              />
+              <span>{tx('Remove after saving', 'Remover após salvar')}</span>
+            </label>
+            {(assetWatch.active || assetWatch.captured > 0 || assetWatch.skipped > 0 || assetWatch.failed > 0) && (
+              <span className="trays-watch-status">
+                {tx(
+                  `${assetWatch.captured} saved · ${assetWatch.skipped} skipped · ${assetWatch.failed} failed`,
+                  `${assetWatch.captured} salvos · ${assetWatch.skipped} ignorados · ${assetWatch.failed} falhas`,
+                )}
+                {assetWatch.message ? ` — ${assetWatch.message}` : ''}
+              </span>
+            )}
           </div>
 
           <div className="trays-filter-bar">

@@ -9524,3 +9524,21 @@ input[type='range'].pm-slider:focus-visible::-webkit-slider-thumb {
 .concierge-mark {
   background: rgba(255, 255, 255, 0.25);
 }
+
+/* Trays: automatic import saving bar */
+.trays-watch-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 4px 0;
+}
+
+.trays-watch-status {
+  flex: 1 1 100%;
+  font-size: 11px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

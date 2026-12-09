@@ -111,6 +111,13 @@ import {
 import { readPausedEffects, readPausedEffectsChecked, writePausedEffects } from '../../node/pausedEffectsStore';
 import { pauseEffect, resumeEffect, type EffectPauseDeps } from '../effectPause';
 import { releaseWhenSettled, withTimeout } from '../withTimeout';
+import {
+  assetFolderFor,
+  assetNameFor,
+  burstSignature,
+  classifyAsset,
+  findNewClips,
+} from '../../shared/assetWatch';
 import { mergePausedWithDisk, shiftPositionsAfterDiscard, type PausedEffect } from '../../shared/pausedEffects';
 import {
   ensureUxpBridgeServer,
@@ -945,6 +952,8 @@ interface AlbertStoreState {
   activeTraysProfileId: string;
   traysItems: TrayItem[];
   traysBusy: boolean;
+  /** Import mode: every new clip that shows up in the sequence is saved as a Tray (see assetWatchTick). */
+  assetWatch: AssetWatchState;
   traysStatus: string | null;
   traysError: string | null;
   traysWarning: string | null;
@@ -998,6 +1007,8 @@ interface AlbertStoreState {
     droppedInsideAlbert?: boolean;
   }) => Promise<void>;
   updateTrayItem: (item: TrayItem) => void;
+  startAssetWatch: (opts: { removeAfter: boolean }) => Promise<void>;
+  stopAssetWatch: () => void;
   duplicateTrayItem: (itemId: string) => void;
   deleteTrayItem: (itemId: string) => void;
   importTraysProfileFromFile: (filePath?: string, rawJson?: string) => Promise<void>;
@@ -2229,6 +2240,116 @@ async function applyCurvesHistorySnapshotToHostAndStore(
   }
 }
 
+export interface AssetWatchState {
+  active: boolean;
+  removeAfter: boolean;
+  captured: number;
+  skipped: number;
+  failed: number;
+  lastName: string | null;
+  message: string | null;
+}
+
+const ASSET_WATCH_POLL_MS = 1200;
+/** A burst must stay unchanged this long before it is saved: an import adds its clips one after another. */
+const ASSET_WATCH_SETTLE_MS = 2200;
+let assetWatchTimer: ReturnType<typeof setInterval> | null = null;
+let assetWatchBusy = false;
+let assetWatchKnown = new Set<string>();
+let assetWatchSequenceId = '';
+let assetWatchLastSig = '';
+let assetWatchLastChange = 0;
+
+function assetWatchPatch(
+  set: (partial: Partial<AlbertStoreState>) => void,
+  get: () => AlbertStoreState,
+  patch: Partial<AssetWatchState>,
+): void {
+  set({ assetWatch: { ...get().assetWatch, ...patch } });
+}
+
+async function assetWatchTick(
+  set: (partial: Partial<AlbertStoreState>) => void,
+  get: () => AlbertStoreState,
+): Promise<void> {
+  if (assetWatchBusy || !get().assetWatch.active) return;
+  if (get().traysBusy || get().applyingEffects) return;
+  assetWatchBusy = true;
+  const lang = get().config.language;
+  try {
+    const seqInfo = await hostApi.listSequenceClips();
+    if (!seqInfo.hasSequence) return;
+    if (seqInfo.sequenceId !== assetWatchSequenceId) {
+      // another sequence became active: what is in it now is the new baseline, not an import
+      assetWatchSequenceId = seqInfo.sequenceId;
+      assetWatchKnown = new Set(seqInfo.clips.map((c) => c.nodeId));
+      assetWatchLastSig = '';
+      return;
+    }
+    const fresh = findNewClips(assetWatchKnown, seqInfo.clips);
+    if (fresh.length === 0) {
+      assetWatchLastSig = '';
+      return;
+    }
+    const signature = burstSignature(fresh);
+    if (signature !== assetWatchLastSig) {
+      assetWatchLastSig = signature;
+      assetWatchLastChange = Date.now();
+      return;
+    }
+    if (Date.now() - assetWatchLastChange < ASSET_WATCH_SETTLE_MS) return;
+
+    // The burst is stable: one asset. Never retry the same clips, whatever happens next.
+    const ids = fresh.map((c) => c.nodeId);
+    for (const id of ids) assetWatchKnown.add(id);
+    assetWatchLastSig = '';
+    const name = assetNameFor(fresh) || pickLocale(lang, 'Untitled asset', 'Asset sem nome');
+
+    if (get().traysItems.some((t) => t.name === name)) {
+      const skipped = get().assetWatch.skipped + 1;
+      assetWatchPatch(set, get, {
+        skipped,
+        lastName: name,
+        message: pickLocale(lang, `"${name}" already saved, skipped.`, `"${name}" já estava salvo, ignorado.`),
+      });
+    } else {
+      await hostApi.selectClipsByNodeIds(ids);
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      const item = await get().captureTrayFromTimeline({ name });
+      if (!item) {
+        assetWatchPatch(set, get, {
+          failed: get().assetWatch.failed + 1,
+          lastName: name,
+          message: get().traysError ?? pickLocale(lang, `Could not save "${name}".`, `Não foi possível salvar "${name}".`),
+        });
+        return; // the clips stay on the timeline so nothing is lost
+      }
+      const group = classifyAsset(
+        item.name,
+        item.clips.map((c) => c.kind),
+        item.clips.some((c) => c.effects.length > 0),
+      );
+      get().updateTrayItem({ ...item, folder: assetFolderFor(group) });
+      assetWatchPatch(set, get, {
+        captured: get().assetWatch.captured + 1,
+        lastName: name,
+        message: pickLocale(
+          lang,
+          `"${name}" saved in ${assetFolderFor(group)}.`,
+          `"${name}" salvo em ${assetFolderFor(group)}.`,
+        ),
+      });
+    }
+    if (get().assetWatch.removeAfter) {
+      await hostApi.removeClipsByNodeIds(ids);
+    }
+  } catch (err) {
+    assetWatchPatch(set, get, { message: err instanceof Error ? err.message : String(err) });
+  } finally {
+    assetWatchBusy = false;
+  }
+}
+
 async function executeGuardedEffectsApply(
   set: (partial: Partial<AlbertStoreState>) => void,
   get: () => AlbertStoreState,
@@ -3275,6 +3396,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   activeTraysProfileId: 'default-trays',
   traysItems: [],
   traysBusy: false,
+  assetWatch: { active: false, removeAfter: false, captured: 0, skipped: 0, failed: 0, lastName: null, message: null },
   traysStatus: null,
   traysError: null,
   traysWarning: null,
@@ -8625,6 +8747,25 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     } finally {
       removeBricksTempFileSafe(tempBricksPath);
     }
+  },
+
+  startAssetWatch: async ({ removeAfter }) => {
+    if (!isRunningInCep() || assetWatchTimer) return;
+    const info = await hostApi.listSequenceClips();
+    assetWatchSequenceId = info.sequenceId;
+    assetWatchKnown = new Set(info.clips.map((c) => c.nodeId));
+    assetWatchLastSig = '';
+    assetWatchBusy = false;
+    set({
+      assetWatch: { active: true, removeAfter, captured: 0, skipped: 0, failed: 0, lastName: null, message: null },
+    });
+    assetWatchTimer = setInterval(() => void assetWatchTick(set, get), ASSET_WATCH_POLL_MS);
+  },
+
+  stopAssetWatch: () => {
+    if (assetWatchTimer) clearInterval(assetWatchTimer);
+    assetWatchTimer = null;
+    assetWatchPatch(set, get, { active: false });
   },
 
   updateTrayItem: (item) => {

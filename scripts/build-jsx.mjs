@@ -20,6 +20,7 @@ const moduleNames = [
   'folioHost',
   'valetToolsHost',
   'traysHost',
+  'assetWatchHost',
   'index',
 ];
 

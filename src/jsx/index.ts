@@ -56,6 +56,11 @@ import {
   getSequenceSnapshotInfoAction,
 } from './valetToolsHost';
 import {
+  listSequenceClipsAction,
+  removeClipsByNodeIdsAction,
+  selectClipsByNodeIdsAction,
+} from './assetWatchHost';
+import {
   captureTraySelectionAction,
   dropBricksTrayAction,
   exportTrayPayloadToFileAction,
@@ -120,7 +125,7 @@ function onProjectChanged(): void {
   }
 }
 
-var ALBERT_HOST_VERSION = '2026-12-08-v45';
+var ALBERT_HOST_VERSION = '2026-12-09-v46';
 
 function enableQeIfPresent(): void {
   try {
@@ -154,6 +159,15 @@ $.albert = {
   }),
   getSelectionState: wrapCall(function () {
     return getSelectionStateAction();
+  }),
+  listSequenceClips: wrapCall(function () {
+    return listSequenceClipsAction();
+  }),
+  selectClipsByNodeIds: wrapCall(function (opts) {
+    return selectClipsByNodeIdsAction(opts);
+  }),
+  removeClipsByNodeIds: wrapCall(function (opts) {
+    return removeClipsByNodeIdsAction(opts);
   }),
   setPropertyValue: wrapCall(function (opts) {
     return setPropertyValueAction(opts);

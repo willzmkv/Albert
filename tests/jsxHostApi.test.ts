@@ -459,10 +459,10 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
     expect(env.getScaleKeys().get(kfRes.result.ticks)).toBe(85);
   });
 
-  it('bumps hostVersion to 2026-12-08-v45 and exposes ensureTransformEffect, removeClipEffectKeyframe, resetClipEffectComponent + concierge/etiquette/folio via $.albert and hostApi', async () => {
+  it('bumps hostVersion to 2026-12-09-v46 and exposes ensureTransformEffect, removeClipEffectKeyframe, resetClipEffectComponent + concierge/etiquette/folio via $.albert and hostApi', async () => {
     const env = createMockPremiereEnv();
     const initRes = JSON.parse(env.albert.initialize()).result;
-    expect(EXPECTED_HOST_VERSION).toBe('2026-12-08-v45');
+    expect(EXPECTED_HOST_VERSION).toBe('2026-12-09-v46');
     expect(initRes.hostVersion).toBe(EXPECTED_HOST_VERSION);
     expect(typeof env.albert.ensureTransformEffect).toBe('function');
     expect(typeof env.albert.removeClipEffectKeyframe).toBe('function');
@@ -737,11 +737,11 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
     expect(playerTicks).toBe(String(5 * TICKS_PER_SEC));
   });
 
-  it('exposes Valet & Trays host endpoints on $.albert in compiled JSX and syncs version 2026-12-08-v45', () => {
+  it('exposes Valet & Trays host endpoints on $.albert in compiled JSX and syncs version 2026-12-09-v46', () => {
     const env = createMockPremiereEnv();
     const initRes = JSON.parse(env.albert.initialize()).result;
-    expect(EXPECTED_HOST_VERSION).toBe('2026-12-08-v45');
-    expect(initRes.hostVersion).toBe('2026-12-08-v45');
+    expect(EXPECTED_HOST_VERSION).toBe('2026-12-09-v46');
+    expect(initRes.hostVersion).toBe('2026-12-09-v46');
 
     expect(typeof env.albert.getSequenceSnapshotInfo).toBe('function');
     expect(typeof env.albert.executeValetTool).toBe('function');

@@ -98,7 +98,7 @@ export function filePathToUrl(filePath: string): string {
   return encodeURI(`file://${normalized}`).replace(/#/g, '%23');
 }
 
-export const EXPECTED_HOST_VERSION = '2026-12-08-v45';
+export const EXPECTED_HOST_VERSION = '2026-12-09-v46';
 
 export interface SequenceSnapshotInfo {
   hasProject: boolean;
@@ -978,8 +978,21 @@ async function callTrayHostWithTempFallback<T>(
   return callJsx<T>(method, payload);
 }
 
+export interface SequenceClipInfo {
+  nodeId: string;
+  name: string;
+  track: string;
+  kind: 'video' | 'audio';
+  startTicks: string;
+  endTicks: string;
+}
+
 export const hostApi = {
   getSelectionState: () => callJsx<RawSelectionState>('getSelectionState'),
+  listSequenceClips: () =>
+    callJsx<{ hasSequence: boolean; sequenceId: string; clips: SequenceClipInfo[] }>('listSequenceClips'),
+  selectClipsByNodeIds: (nodeIds: string[]) => callJsx<{ selected: number }>('selectClipsByNodeIds', { nodeIds }),
+  removeClipsByNodeIds: (nodeIds: string[]) => callJsx<{ removed: number }>('removeClipsByNodeIds', { nodeIds }),
   setPropertyValue: (payload: {
     paramIndex: number;
     paramName?: string;
