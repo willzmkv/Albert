@@ -99,7 +99,7 @@ export function filePathToUrl(filePath: string): string {
   return encodeURI(`file://${normalized}`).replace(/#/g, '%23');
 }
 
-export const EXPECTED_HOST_VERSION = '2026-12-09-v46';
+export const EXPECTED_HOST_VERSION = '2026-12-09-v47';
 
 export interface SequenceSnapshotInfo {
   hasProject: boolean;
