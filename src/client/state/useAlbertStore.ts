@@ -199,6 +199,7 @@ import {
   trashFolioNote as trashFolioNoteFile,
 } from '../../node/folioStore';
 import { buildEnrichedPropertyTree, patchPropertyTreeValue } from './selectionEnricher';
+import { isTransitionPresetWithParams } from '../../shared/effectsUtils';
 import {
   activateTab,
   addTabToGroup,
@@ -2613,6 +2614,7 @@ async function applyEffectStackWithReport(
   get: () => AlbertStoreState,
   name: string,
   payload: Parameters<typeof hostApi.applyEffectStackPreset>[0],
+  preset?: Pick<EffectStackPreset, 'source' | 'components'>,
 ): Promise<string> {
   const lang = get().config.language;
   const res = await hostApi.applyEffectStackPreset(payload);
@@ -2634,10 +2636,20 @@ async function applyEffectStackWithReport(
         )
       : '';
   const warnMsg = res.warnings && res.warnings.length > 0 ? ` | ${res.warnings.join(' | ')}` : '';
+  // Premiere's scripting APIs (ExtendScript DOM/QE and UXP) cannot set a transition's parameters, so a transition saved with a
+  // changed direction/settings goes in with its defaults. Say so instead of leaving it looking like a faithful apply.
+  const transitionMsg =
+    preset && res.appliedComponents > 0 && isTransitionPresetWithParams(preset)
+      ? pickLocale(
+          lang,
+          ' | Transition applied with Premiere defaults: its saved direction/settings cannot be set by script. Apply it from the Premiere Effects panel to keep them.',
+          ' | Transição aplicada com os valores padrão do Premiere: a direção/ajustes salvos não podem ser definidos por script. Aplique pelo painel Effects do Premiere para mantê-los.',
+        )
+      : '';
   return pickLocale(
     lang,
-    `Preset "${name}": ${res.appliedComponents} effect(s) applied, ${res.updatedParams} param(s)${skipMsg}${warnMsg}.`,
-    `Preset "${name}": ${res.appliedComponents} efeito(s) aplicado(s), ${res.updatedParams} param(s)${skipMsg}${warnMsg}.`,
+    `Preset "${name}": ${res.appliedComponents} effect(s) applied, ${res.updatedParams} param(s)${skipMsg}${warnMsg}${transitionMsg}.`,
+    `Preset "${name}": ${res.appliedComponents} efeito(s) aplicado(s), ${res.updatedParams} param(s)${skipMsg}${warnMsg}${transitionMsg}.`,
   );
 }
 
@@ -7261,10 +7273,15 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   applyEffectStackPreset: async (preset) => {
     const edge = get().transitionEdge;
     await executeGuardedEffectsApply(set, get, () =>
-      applyEffectStackWithReport(get, preset.name, {
-        components: preset.components,
-        ...(edge !== 'auto' ? { transitionEdge: edge } : {}),
-      }),
+      applyEffectStackWithReport(
+        get,
+        preset.name,
+        {
+          components: preset.components,
+          ...(edge !== 'auto' ? { transitionEdge: edge } : {}),
+        },
+        preset,
+      ),
     );
   },
 
@@ -8569,11 +8586,16 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         const edge = get().transitionEdge;
         const effectsBusy = applyEffectsInFlight || get().applyingEffects;
         await executeGuardedEffectsApply(set, get, () =>
-          applyEffectStackWithReport(get, found.name, {
-            components: found.components,
-            ...(edge !== 'auto' ? { transitionEdge: edge } : {}),
-            ...(action.curveMode === 'exact' ? { exactCurve: true } : {}),
-          }),
+          applyEffectStackWithReport(
+            get,
+            found.name,
+            {
+              components: found.components,
+              ...(edge !== 'auto' ? { transitionEdge: edge } : {}),
+              ...(action.curveMode === 'exact' ? { exactCurve: true } : {}),
+            },
+            found,
+          ),
         );
         // the guarded runner reports failures through errorMessage (it clears it first, unless it skipped because busy)
         if (!effectsBusy && get().errorMessage) throw new Error(get().errorMessage as string);
