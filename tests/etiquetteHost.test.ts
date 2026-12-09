@@ -500,7 +500,7 @@ describe('etiquetteHost ExtendScript bundle', () => {
     }
   });
 
-  it('calls 7-arg Standard addTracks via enableQE, clamps projItem OutPoint to media duration, and never passes -1 to seq.setInPoint/setOutPoint', () => {
+  it.each(['separate', 'merge'])('calls 7-arg Standard addTracks via enableQE, clamps projItem OutPoint to media duration, never passes -1 to seq.setInPoint/setOutPoint, and keeps the original disabled on the timeline (merge=%s)', (mergeMode) => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'albert-etq-regression-'));
     try {
       const jsxCode = fs.readFileSync(path.resolve('dist/jsx/albert-ppro.jsx'), 'utf8');
@@ -652,7 +652,7 @@ describe('etiquetteHost ExtendScript bundle', () => {
         albert.placeEtiquetteLeveled(
           JSON.stringify({
             mode: 'safe',
-            merge: 'separate',
+            merge: mergeMode,
             placements: [
               {
                 startTicks: '0',
@@ -667,6 +667,8 @@ describe('etiquetteHost ExtendScript bundle', () => {
 
       expect(placeRes.placedCount).toBe(1);
       expect(placeRes.destTrackIndex).toBe(1);
+      // A-06: the original is disabled but stays on the timeline
+      expect(clipA1.disabled).toBe(true);
       // Verify 7-arg addTracks(0, vCount, 1, 1 Standard, aCount=1, 0, 0)
       expect(addTracksCalls).toEqual([[0, 2, 1, 1, 1, 0, 0]]);
       // Clamped OutPoint to actual imported media length (2.9s instead of 3.0s)

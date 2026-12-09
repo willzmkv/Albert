@@ -929,8 +929,8 @@ export function placeEtiquetteLeveledAction(rawArg?: unknown): Record<string, un
     if (mode === 'safe' && typeof span.sourceTrackIndex === 'number') {
       var srcTrack = audioTracks[span.sourceTrackIndex];
       if (srcTrack) {
-        if (merge === 'separate' && etqTrackClipCount(srcTrack) > 0 && typeof srcTrack.setMute === 'function') {
-          // Verify per-clip disabled first when exact span, else leave clean track mute when all spans replaced
+        if (span.sourceTrackIndex !== targetIdx && etqTrackClipCount(srcTrack) > 0) {
+          // Original stays on the timeline but disabled (merge or separate), only where the leveled clip was placed
           if (srcTrack.clips && typeof srcTrack.clips.numItems === 'number') {
             for (var sc = 0; sc < srcTrack.clips.numItems; sc++) {
               var sClip = srcTrack.clips[sc];
