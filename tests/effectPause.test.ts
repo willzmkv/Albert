@@ -41,6 +41,10 @@ interface FakeOpts {
   snapshotOverride?: Partial<EffectPresetComponentSnapshot>;
   failSave?: boolean;
   failRemove?: boolean;
+  /** The host removes the effect and only then reports an error. */
+  failAfterRemoving?: boolean;
+  /** The user selects another clip right after the host removed the effect. */
+  switchClipAfterRemove?: boolean;
   removeIsNoop?: boolean;
   failApply?: boolean;
   applyZero?: boolean;
@@ -111,6 +115,8 @@ function createFake(opts: FakeOpts) {
       calls.push('remove');
       if (opts.failRemove) throw new Error('host refused');
       if (!opts.removeIsNoop) dom.splice(idx, 1);
+      if (opts.switchClipAfterRemove) opts.selectedClip = 'clip-2';
+      if (opts.failAfterRemoving) throw new Error('host crashed after removing');
     },
     async applySnapshot(_clip, components) {
       calls.push('apply');
@@ -239,6 +245,21 @@ describe.each([
       expect(await pauseEffect(f.deps, CLIP, idx, 'AE.Glow')).toMatchObject({ ok: false, code: 'REMOVE_FAILED' });
       expect(f.getSaved()).toHaveLength(0);
       expect(f.domCount()).toBe(5);
+    });
+
+    it('keeps the saved copy when the host removed the effect and then reported an error', async () => {
+      const f = make({ failAfterRemoving: true });
+      const idx = await domIndexOf(f, 'AE.Glow');
+      const res = await pauseEffect(f.deps, CLIP, idx, 'AE.Glow');
+      expect(res.ok).toBe(true);
+      expect(f.getSaved()).toHaveLength(1);
+    });
+
+    it('keeps the saved copy when it cannot tell whether the effect left (another clip got selected)', async () => {
+      const f = make({ switchClipAfterRemove: true });
+      const idx = await domIndexOf(f, 'AE.Glow');
+      expect(await pauseEffect(f.deps, CLIP, idx, 'AE.Glow')).toMatchObject({ ok: false, code: 'REMOVE_UNCERTAIN' });
+      expect(f.getSaved()).toHaveLength(1);
     });
 
     it('rolls back when removal cannot be confirmed (effect would otherwise exist twice)', async () => {
@@ -421,6 +442,15 @@ describe('pure helpers', () => {
     expect(findCreatedComponent(before, after, 'Gaussian', [4])).toBeUndefined();
     // wrong count of components is never confirmed
     expect(findCreatedComponent(before, before, 'Gaussian')).toBeUndefined();
+    // two identical neighbours cannot be told apart by name: nothing is guessed...
+    const twin = [
+      { componentIndex: 0, matchName: 'Opacity' },
+      { componentIndex: 1, matchName: 'Blur' },
+    ];
+    const twinAfter = [...twin, { componentIndex: 2, matchName: 'Blur' }];
+    expect(findCreatedComponent(twin, twinAfter, 'Blur')).toBeUndefined();
+    // ...unless the host reported which index it created
+    expect(findCreatedComponent(twin, twinAfter, 'Blur', [2])?.componentIndex).toBe(2);
   });
 
   it('computeRestoreOrder works on display order and never sorts by DOM index', () => {

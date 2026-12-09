@@ -1090,6 +1090,7 @@ describe('curvesTimelineHelpers', () => {
       splitRatio: 0.8,
       inspectorRatio: 0.26,
       layoutMode: 'split',
+      layoutVersion: 2,
     });
     // old shipped defaults were never customised: upgrade them to the wider timeline defaults
     expect(
@@ -1099,7 +1100,12 @@ describe('curvesTimelineHelpers', () => {
       splitRatio: DEFAULT_CURVES_LAYOUT_PREFS.splitRatio,
       inspectorRatio: DEFAULT_CURVES_LAYOUT_PREFS.inspectorRatio,
       layoutMode: 'stacked',
+      layoutVersion: 2,
     });
+    // once the marker is stored the old default values are a real choice and are never rewritten again
+    expect(
+      normalizeCurvesLayoutPrefs({ splitRatio: 0.54, inspectorRatio: 0.56, layoutVersion: 2 }),
+    ).toMatchObject({ splitRatio: 0.54, inspectorRatio: 0.56, layoutVersion: 2 });
     // a value the user really chose is kept
     expect(normalizeCurvesLayoutPrefs({ splitRatio: 0.54, inspectorRatio: 0.5 }).inspectorRatio).toBe(0.5);
     // the timeline column gets more room than the parameter column by default
@@ -1109,6 +1115,7 @@ describe('curvesTimelineHelpers', () => {
       splitRatio: 0.4,
       inspectorRatio: 0.65,
       layoutMode: 'stacked',
+      layoutVersion: 2,
     });
     expect(clampSplitRatio(0.1)).toBe(0.28);
     expect(clampInspectorRatio(0.95)).toBe(0.76);

@@ -108,10 +108,10 @@ import {
   readControlSurfaceStatus,
   startControlSurfaceHotkeyWatcher,
 } from '../../node/controlSurfaceClient';
-import { readPausedEffects, writePausedEffects } from '../../node/pausedEffectsStore';
+import { readPausedEffects, readPausedEffectsChecked, writePausedEffects } from '../../node/pausedEffectsStore';
 import { pauseEffect, resumeEffect, type EffectPauseDeps } from '../effectPause';
-import { withTimeout } from '../withTimeout';
-import { shiftPositionsAfterDiscard, type PausedEffect } from '../../shared/pausedEffects';
+import { releaseWhenSettled, withTimeout } from '../withTimeout';
+import { mergePausedWithDisk, shiftPositionsAfterDiscard, type PausedEffect } from '../../shared/pausedEffects';
 import {
   ensureUxpBridgeServer,
   isUxpBridgeConnected,
@@ -235,13 +235,15 @@ const CONFIG_STORAGE_KEY = 'albert.config.v1';
 let stopControlSurfaceHotkeyWatcher: (() => void) | null = null;
 
 let pauseEffectBusy = false;
+/** Paused entries the user resumed or discarded in this session: never resurrected from a stale disk read. */
+const resolvedPausedIds = new Set<string>();
 /**
- * True while the current effectsError was produced by a failed clip-effects refresh. A later successful refresh
- * clears only that kind of error: refusals from user actions (lossy pause, unconfirmed restore, apply failures)
+ * The message of the last failed clip-effects refresh. A later successful refresh clears effectsError only when
+ * it still shows exactly that message (so an action error that replaced it is never wiped): refusals from user actions (lossy pause, unconfirmed restore, apply failures)
  * must stay up until dismissed or replaced, even though the panel refreshes every ~600 ms and again right after
  * each action.
  */
-let effectsErrorFromRefresh = false;
+let refreshErrorMessage: string | null = null;
 /** How long a host call may take before the panel stops waiting and releases its lock. */
 const EFFECTS_APPLY_TIMEOUT_MS = 120_000;
 const PAUSE_EFFECT_TIMEOUT_MS = 180_000;
@@ -296,6 +298,12 @@ function describePauseFailure(
         lang,
         `Premiere refused to remove the effect: ${r.detail}`,
         `O Premiere recusou remover o efeito: ${r.detail}`,
+      );
+    case 'REMOVE_UNCERTAIN':
+      return pickLocale(
+        lang,
+        'Could not confirm whether the effect left the clip. Its settings were saved: check the clip, then restore it from the paused row or discard the row.',
+        'Não foi possível confirmar se o efeito saiu do clipe. Os ajustes foram guardados: confira o clipe e restaure pela linha de pausados ou descarte a linha.',
       );
     case 'REMOVE_UNCONFIRMED':
       return pickLocale(
@@ -368,10 +376,15 @@ function buildEffectPauseDeps(
     },
     loadPaused: () => get().pausedEffects,
     savePaused: (items) => {
-      writePausedEffects(items);
-      set({ pausedEffects: items });
+      // Never overwrite entries this panel has not seen (e.g. the file was locked when it started).
+      const disk = readPausedEffectsChecked();
+      if (disk.status === 'io-error') throw new Error('PAUSED_FILE_LOCKED');
+      const merged = mergePausedWithDisk(items, disk.items, resolvedPausedIds);
+      writePausedEffects(merged);
+      set({ pausedEffects: merged });
     },
     forgetPaused: (id) => {
+      resolvedPausedIds.add(id);
       const next = get().pausedEffects.filter((p) => p.id !== id);
       set({ pausedEffects: next });
       writePausedEffects(next);
@@ -2224,9 +2237,11 @@ async function executeGuardedEffectsApply(
   if (applyEffectsInFlight || get().applyingEffects) return;
   applyEffectsInFlight = true;
   set({ applyingEffects: true, errorMessage: null, effectsError: null });
+  let work: Promise<string> | null = null;
   try {
+    work = run();
     const statusNote = await withTimeout(
-      run(),
+      work,
       EFFECTS_APPLY_TIMEOUT_MS,
       pickLocale(
         get().config.language,
@@ -2246,8 +2261,12 @@ async function executeGuardedEffectsApply(
   } catch (err) {
     set({ errorMessage: err instanceof Error ? err.message : String(err) });
   } finally {
-    applyEffectsInFlight = false;
-    set({ applyingEffects: false });
+    const release = () => {
+      applyEffectsInFlight = false;
+      set({ applyingEffects: false });
+    };
+    if (work) releaseWhenSettled(work, release);
+    else release();
   }
 }
 
@@ -5846,7 +5865,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   clearError: () => set({ errorMessage: null, hostInitError: null }),
 
   clearEffectsError: () => {
-    effectsErrorFromRefresh = false;
+    refreshErrorMessage = null;
     set({ effectsError: null });
   },
 
@@ -5975,11 +5994,12 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
             ) {
               void stopPreviewLoop(set, get, { restorePlayhead: false });
             }
-            const clearRefreshError = effectsErrorFromRefresh;
-            effectsErrorFromRefresh = false;
+            const staleRefreshError = refreshErrorMessage;
+            refreshErrorMessage = null;
             set((s) => ({
               clipEffectsState,
-              effectsError: clearRefreshError ? null : s.effectsError,
+              effectsError:
+                staleRefreshError !== null && s.effectsError === staleRefreshError ? null : s.effectsError,
               selectedTransformByClip: syncSelectedTransformForClipState(
                 clipEffectsState,
                 s.selectedTransformByClip,
@@ -5988,8 +6008,8 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
           } catch (err) {
             if (token !== activeClipEffectsRefreshToken) continue;
             if (!opts?.fromPoll) {
-              effectsErrorFromRefresh = true;
-              set({ effectsError: err instanceof Error ? err.message : String(err) });
+              refreshErrorMessage = err instanceof Error ? err.message : String(err);
+              set({ effectsError: refreshErrorMessage });
             }
           }
         } while (clipEffectsRefreshQueued);
@@ -6297,10 +6317,13 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     const lang = get().config.language;
     const fx = get().clipEffectsState;
     const comp = fx?.components.find((c) => c.componentIndex === componentIndex);
+    let work: Promise<unknown> | null = null;
     try {
       set({ effectsError: null });
+      const pausing = pauseEffect(buildEffectPauseDeps(set, get), fx?.clipNodeId, componentIndex, comp?.matchName ?? '');
+      work = pausing;
       const result = await withTimeout(
-        pauseEffect(buildEffectPauseDeps(set, get), fx?.clipNodeId, componentIndex, comp?.matchName ?? ''),
+        pausing,
         PAUSE_EFFECT_TIMEOUT_MS,
         pickLocale(
           lang,
@@ -6324,7 +6347,8 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     } catch (err) {
       set({ effectsError: err instanceof Error ? err.message : String(err) });
     } finally {
-      pauseEffectBusy = false;
+      if (work) releaseWhenSettled(work, () => (pauseEffectBusy = false));
+      else pauseEffectBusy = false;
     }
   },
 
@@ -6334,10 +6358,13 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     if (!entry) return;
     pauseEffectBusy = true;
     const lang = get().config.language;
+    let work: Promise<unknown> | null = null;
     try {
       set({ effectsError: null });
+      const resuming = resumeEffect(buildEffectPauseDeps(set, get), entry);
+      work = resuming;
       const result = await withTimeout(
-        resumeEffect(buildEffectPauseDeps(set, get), entry),
+        resuming,
         PAUSE_EFFECT_TIMEOUT_MS,
         pickLocale(
           lang,
@@ -6374,11 +6401,13 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     } catch (err) {
       set({ effectsError: err instanceof Error ? err.message : String(err) });
     } finally {
-      pauseEffectBusy = false;
+      if (work) releaseWhenSettled(work, () => (pauseEffectBusy = false));
+      else pauseEffectBusy = false;
     }
   },
 
   discardPausedEffect: (pausedId) => {
+    resolvedPausedIds.add(pausedId);
     const next = shiftPositionsAfterDiscard(get().pausedEffects, pausedId);
     try {
       writePausedEffects(next);

@@ -911,7 +911,9 @@ export const ColorPickerField: React.FC<ColorPickerFieldProps> = ({
         );
       }
     } else if (res.status === 'failed' || res.status === 'unsupported') {
-      screenPickBroken = true;
+      // Sticky only when the host truly has no picker; a transient failure (blocked PowerShell, timeout kill,
+      // empty output) falls back to the frame picker for this click and tries the screen picker again next time.
+      if (res.status === 'unsupported' || /not implemented/i.test(res.error)) screenPickBroken = true;
       setScreenNote(
         tx(
           'Screen picker unavailable here; using the video frame picker.',

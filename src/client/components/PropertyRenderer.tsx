@@ -47,10 +47,13 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
   const captureSequenceFrameDataUrl = useAlbertStore((s) => s.captureSequenceFrameDataUrl);
   const fonts = useAlbertStore((s) => s.fonts);
   const selectionRaw = useAlbertStore((s) => s.selectionRaw);
+  const activeTemplateKey = useAlbertStore((s) => s.activeTemplateKey);
+  // node ids are only unique inside one template ("section-controls" exists in every MOGRT)
+  const stateKey = `${activeTemplateKey ?? ''}:${node.id}`;
 
   if (node.kind === 'section' || node.kind === 'group') {
     if (node.children.length === 0) return null;
-    const expanded = !collapsed[node.id];
+    const expanded = !collapsed[stateKey];
     return (
       <div className={`pe-group ${node.kind === 'section' ? 'is-section' : 'is-group'}`}>
         <div
@@ -58,11 +61,11 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
           role="button"
           tabIndex={0}
           aria-expanded={expanded}
-          onClick={() => setCollapsed((prev) => ({ ...prev, [node.id]: expanded }))}
+          onClick={() => setCollapsed((prev) => ({ ...prev, [stateKey]: expanded }))}
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault();
-              setCollapsed((prev) => ({ ...prev, [node.id]: expanded }));
+              setCollapsed((prev) => ({ ...prev, [stateKey]: expanded }));
             }
           }}
         >
@@ -97,14 +100,14 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
       <span className="pe-reset-spacer" />
     );
 
-  const sliderOpen = Boolean(openSliders[node.id]);
+  const sliderOpen = Boolean(openSliders[stateKey]);
   const sliderToggle = (
     <button
       type="button"
       className="pe-twirl"
       aria-expanded={sliderOpen}
       aria-label={tx(`Show slider for ${node.name}`, `Mostrar slider de ${node.name}`)}
-      onClick={() => setOpenSliders((prev) => ({ ...prev, [node.id]: !sliderOpen }))}
+      onClick={() => setOpenSliders((prev) => ({ ...prev, [stateKey]: !sliderOpen }))}
     >
       {sliderOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
     </button>
@@ -379,7 +382,8 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
           <div className="pe-value">
             <ScrubNumber
               value={dur}
-              min={0.1}
+              min={min}
+              max={node.sliderMax}
               step={0.1}
               ariaLabel={node.name}
               onCommit={(d) => updatePropertyValue(node, 'duration', d)}
@@ -421,6 +425,8 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
           <div className="pe-value">
             <ScrubNumber
               value={val}
+              min={node.sliderMin}
+              max={node.sliderMax}
               step={sliderStep(min, max)}
               ariaLabel={node.name}
               onCommit={(v) => updatePropertyValue(node, 'plain', v)}

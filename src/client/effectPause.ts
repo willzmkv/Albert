@@ -56,7 +56,8 @@ export type PauseFailure =
   | { ok: false; code: 'CAPTURE_FAILED'; detail: string }
   | { ok: false; code: 'SAVE_FAILED'; detail: string }
   | { ok: false; code: 'REMOVE_FAILED'; detail: string }
-  | { ok: false; code: 'REMOVE_UNCONFIRMED' };
+  | { ok: false; code: 'REMOVE_UNCONFIRMED' }
+  | { ok: false; code: 'REMOVE_UNCERTAIN' };
 
 export type PauseResult = { ok: true; entry: PausedEffect } | PauseFailure;
 
@@ -120,28 +121,48 @@ export async function pauseEffect(
     return { ok: false, code: 'SAVE_FAILED', detail: errText(e) };
   }
 
-  // 4. Remove; roll the saved copy back if the host refuses.
-  try {
-    await deps.removeComponent(clipNodeId, componentIndex);
-  } catch (e) {
+  // The saved copy is only ever rolled back when the effect is CERTAINLY still on the clip (same clip, same
+  // component count). Any other outcome (host threw after removing, another clip got selected, the state could
+  // not be read) keeps the copy, because deleting it could lose an effect that really left the clip.
+  const stillThere = async (): Promise<boolean | 'unknown'> => {
+    try {
+      const now = await deps.getState();
+      if (now.clipNodeId !== clipNodeId) return 'unknown';
+      if (now.components.length === before.components.length) return true;
+      if (now.components.length === before.components.length - 1) return false;
+      return 'unknown';
+    } catch {
+      return 'unknown';
+    }
+  };
+  const rollbackSavedCopy = () => {
     try {
       deps.savePaused(previous);
     } catch {
       // the entry stays on disk; it is harmless because the effect is still on the clip
     }
-    return { ok: false, code: 'REMOVE_FAILED', detail: errText(e) };
+  };
+
+  // 4. Remove; roll the saved copy back if the host refuses and the effect is certainly still there.
+  try {
+    await deps.removeComponent(clipNodeId, componentIndex);
+  } catch (e) {
+    const present = await stillThere();
+    if (present === true) {
+      rollbackSavedCopy();
+      return { ok: false, code: 'REMOVE_FAILED', detail: errText(e) };
+    }
+    if (present === false) return { ok: true, entry }; // the host removed it and only then reported an error
+    return { ok: false, code: 'REMOVE_UNCERTAIN' };
   }
 
   // 5. Confirm the effect is really gone; otherwise it would exist twice after a resume.
-  const after = await deps.getState();
-  if (after.components.length !== before.components.length - 1) {
-    try {
-      deps.savePaused(previous);
-    } catch {
-      // see above
-    }
+  const present = await stillThere();
+  if (present === true) {
+    rollbackSavedCopy();
     return { ok: false, code: 'REMOVE_UNCONFIRMED' };
   }
+  if (present === 'unknown') return { ok: false, code: 'REMOVE_UNCERTAIN' };
   return { ok: true, entry };
 }
 

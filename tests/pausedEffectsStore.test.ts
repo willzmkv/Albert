@@ -5,9 +5,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   getPausedEffectsPath,
   readPausedEffects,
+  readPausedEffectsChecked,
   writePausedEffects,
 } from '../src/node/pausedEffectsStore';
-import type { PausedEffect } from '../src/shared/pausedEffects';
+import { mergePausedWithDisk, type PausedEffect } from '../src/shared/pausedEffects';
 
 const entry = (id: string): PausedEffect => ({
   id,
@@ -63,5 +64,40 @@ describe('pausedEffectsStore (durable copy of paused effects)', () => {
     const blocker = path.join(dir, 'blocker');
     fs.writeFileSync(blocker, 'a file, not a folder');
     expect(() => writePausedEffects([entry('x')], path.join(blocker, 'sub'))).toThrow();
+  });
+
+  it('keeps a backup of a corrupt file before anything can replace it', () => {
+    const target = getPausedEffectsPath(dir);
+    fs.writeFileSync(target, '{ this is not json');
+    const res = readPausedEffectsChecked(dir);
+    expect(res).toEqual({ items: [], status: 'recovered' });
+    expect(fs.readdirSync(dir).some((f) => f.startsWith('paused-effects.json.corrupt.'))).toBe(true);
+  });
+
+  it('keeps a copy of the file when malformed entries are dropped', () => {
+    writePausedEffects([entry('a')], dir);
+    const target = getPausedEffectsPath(dir);
+    const data = JSON.parse(fs.readFileSync(target, 'utf8'));
+    data.items.push({ id: 'broken' });
+    fs.writeFileSync(target, JSON.stringify(data));
+    const res = readPausedEffectsChecked(dir);
+    expect(res.status).toBe('recovered');
+    expect(res.items.map((e) => e.id)).toEqual(['a']);
+    expect(fs.readdirSync(dir).some((f) => f.startsWith('paused-effects.json.dropped.'))).toBe(true);
+  });
+
+  it('reports a healthy file as ok and a missing one as missing', () => {
+    expect(readPausedEffectsChecked(dir).status).toBe('missing');
+    writePausedEffects([entry('a')], dir);
+    expect(readPausedEffectsChecked(dir)).toMatchObject({ status: 'ok' });
+  });
+});
+
+describe('mergePausedWithDisk', () => {
+  it('keeps entries on disk that the panel never saw, but not the ones the user resolved', () => {
+    const mine = [entry('new')];
+    const disk = [entry('old-1'), entry('old-2'), entry('new')];
+    const merged = mergePausedWithDisk(mine, disk, new Set(['old-2']));
+    expect(merged.map((e) => e.id)).toEqual(['new', 'old-1']);
   });
 });

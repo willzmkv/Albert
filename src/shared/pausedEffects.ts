@@ -178,6 +178,21 @@ export function findCreatedComponent<T extends { componentIndex: number; matchNa
     const rest = afterSorted.filter((_, q) => q !== position).map((x) => x.matchName);
     return rest.length === beforeNames.length && rest.every((name, k) => name === beforeNames[k]);
   });
-  // identical effects next to each other cannot be told apart by name: take the lowest index
-  return candidates[0];
+  // identical effects next to each other cannot be told apart by name: do not guess (the caller keeps the saved
+  // copy and asks the user to check) instead of reordering a pre-existing effect and reporting success
+  return candidates.length === 1 ? candidates[0] : undefined;
+}
+
+/**
+ * What to persist: the in-memory list plus entries that exist on disk but this panel does not know about
+ * (for example it started while the file was locked, or another panel instance saved them), minus those the
+ * user explicitly resumed or discarded in this session.
+ */
+export function mergePausedWithDisk(
+  items: PausedEffect[],
+  disk: PausedEffect[],
+  removedIds: ReadonlySet<string>,
+): PausedEffect[] {
+  const known = new Set(items.map((item) => item.id));
+  return [...items, ...disk.filter((entry) => !known.has(entry.id) && !removedIds.has(entry.id))];
 }

@@ -651,7 +651,11 @@ export interface CurvesLayoutPrefs {
   splitRatio: number;
   inspectorRatio: number;
   layoutMode: CurvesLayoutMode;
+  /** 2 once the wider-timeline defaults were applied; prefs without it may still hold the old defaults. */
+  layoutVersion?: number;
 }
+
+const CURRENT_LAYOUT_VERSION = 2;
 
 /**
  * Effect Controls gets most of the width and, inside it, the timeline gets more than the parameter column,
@@ -662,6 +666,7 @@ export const DEFAULT_CURVES_LAYOUT_PREFS: CurvesLayoutPrefs = {
   splitRatio: 0.64,
   inspectorRatio: 0.36,
   layoutMode: 'split',
+  layoutVersion: CURRENT_LAYOUT_VERSION,
 };
 
 /** The ratios shipped before the wider timeline default; saved prefs that still equal them were never changed by the user. */
@@ -685,6 +690,7 @@ export function normalizeCurvesLayoutPrefs(raw: unknown): CurvesLayoutPrefs {
       splitRatio: DEFAULT_CURVES_LAYOUT_PREFS.splitRatio,
       inspectorRatio: DEFAULT_CURVES_LAYOUT_PREFS.inspectorRatio,
       layoutMode: DEFAULT_CURVES_LAYOUT_PREFS.layoutMode,
+      layoutVersion: CURRENT_LAYOUT_VERSION,
     };
   }
   const obj = raw as Record<string, unknown>;
@@ -711,16 +717,23 @@ export function normalizeCurvesLayoutPrefs(raw: unknown): CurvesLayoutPrefs {
       ? obj.inspectorRatio
       : DEFAULT_CURVES_LAYOUT_PREFS.inspectorRatio,
   );
-  // Saved prefs that still equal the old defaults were never adjusted by the user: upgrade them to the wider timeline.
-  if (splitRatio === LEGACY_DEFAULT_SPLIT_RATIO && inspectorRatio === LEGACY_DEFAULT_INSPECTOR_RATIO) {
+  // Prefs written before the marker that still equal the old defaults were never adjusted by the user: upgrade
+  // them once. The marker is stored with the prefs, so a value the user picks later is never rewritten.
+  const needsMigration = obj.layoutVersion !== CURRENT_LAYOUT_VERSION;
+  if (
+    needsMigration &&
+    splitRatio === LEGACY_DEFAULT_SPLIT_RATIO &&
+    inspectorRatio === LEGACY_DEFAULT_INSPECTOR_RATIO
+  ) {
     return {
       paneOrder,
       splitRatio: DEFAULT_CURVES_LAYOUT_PREFS.splitRatio,
       inspectorRatio: DEFAULT_CURVES_LAYOUT_PREFS.inspectorRatio,
       layoutMode,
+      layoutVersion: CURRENT_LAYOUT_VERSION,
     };
   }
-  return { paneOrder, splitRatio, inspectorRatio, layoutMode };
+  return { paneOrder, splitRatio, inspectorRatio, layoutMode, layoutVersion: CURRENT_LAYOUT_VERSION };
 }
 
 export interface AdaptiveCanvasSizeOptions {

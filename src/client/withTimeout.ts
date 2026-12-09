@@ -25,3 +25,20 @@ export function withTimeout<T>(promise: Promise<T>, ms: number, message: string)
     );
   });
 }
+
+/**
+ * Calls `release` once `work` settles. A timeout stops the panel from WAITING, but the call is still queued in
+ * Premiere, so the guard that prevents a second mutation on the same clip must stay closed until that call is
+ * really over (or `maxMs` passed, as a last resort so a call that never returns cannot lock the panel forever).
+ */
+export function releaseWhenSettled(work: Promise<unknown>, release: () => void, maxMs = 600_000): void {
+  let released = false;
+  const once = () => {
+    if (released) return;
+    released = true;
+    clearTimeout(timer);
+    release();
+  };
+  const timer = setTimeout(once, maxMs);
+  work.then(once, once);
+}

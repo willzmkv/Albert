@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { OperationTimeoutError, withTimeout } from '../src/client/withTimeout';
+import { OperationTimeoutError, releaseWhenSettled, withTimeout } from '../src/client/withTimeout';
 
 describe('withTimeout', () => {
   beforeEach(() => vi.useFakeTimers());
@@ -31,5 +31,36 @@ describe('withTimeout', () => {
     await vi.advanceTimersByTimeAsync(101);
     await assertion;
     expect(() => resolveLate('too late')).not.toThrow();
+  });
+});
+
+describe('releaseWhenSettled', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('releases when the work settles, even if the caller already gave up waiting', async () => {
+    let finish: () => void = () => {};
+    const work = new Promise<void>((resolve) => (finish = resolve));
+    const release = vi.fn();
+    releaseWhenSettled(work, release);
+    await vi.advanceTimersByTimeAsync(300_000); // far past any wait timeout
+    expect(release).not.toHaveBeenCalled(); // the host call is still running: stay locked
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('also releases when the work fails', async () => {
+    const release = vi.fn();
+    releaseWhenSettled(Promise.reject(new Error('boom')), release);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('releases after the last-resort limit when the call never returns, and only once', async () => {
+    const release = vi.fn();
+    releaseWhenSettled(new Promise(() => {}), release, 1000);
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(release).toHaveBeenCalledOnce();
   });
 });
