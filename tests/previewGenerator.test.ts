@@ -1,10 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
-import { PreviewGenerator } from '../src/node/previewGenerator';
+import { PreviewGenerator, runProcess } from '../src/node/previewGenerator';
+import { getNodeModule } from '../src/node/fsBridge';
 import type { AssetItem } from '../src/shared/types';
 
 function findFirstByExt(dir: string, ext: string): string | null {
@@ -309,5 +311,93 @@ describe('PreviewGenerator', () => {
     const cached = gen.getCachedPreview(item);
     expect(cached?.durationSeconds).toBe(3);
     expect(cached?.posterPath).toBeTruthy();
+  });
+
+  it('kills hung ffmpeg/ffprobe child processes on timeout instead of hanging indefinitely (A-10)', async () => {
+    const fakeMp4 = path.join(tmpDir, 'hung.mp4');
+    fs.writeFileSync(fakeMp4, 'stub-mp4', 'utf8');
+    const item: AssetItem = {
+      id: 'hung-vid-1',
+      name: 'hung',
+      fileName: 'hung.mp4',
+      ext: '.mp4',
+      kind: 'video',
+      path: fakeMp4,
+      rootId: 'r',
+      folderPath: tmpDir,
+      relativeFolder: '',
+      sizeBytes: 8,
+      mtimeMs: 1234,
+    };
+
+    const cp = getNodeModule('child_process');
+    const spawnedKills: ReturnType<typeof vi.fn>[] = [];
+    const spawnSpy = vi.spyOn(cp, 'spawn').mockImplementation((() => {
+      const child = new EventEmitter() as EventEmitter & {
+        stdout: EventEmitter;
+        stderr: EventEmitter;
+        killed: boolean;
+        kill: ReturnType<typeof vi.fn>;
+      };
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.killed = false;
+      const killMock = vi.fn(() => {
+        child.killed = true;
+        queueMicrotask(() => {
+          child.emit('close', null);
+        });
+        return true;
+      });
+      child.kill = killMock;
+      spawnedKills.push(killMock);
+      queueMicrotask(() => {
+        child.stderr.emit('data', Buffer.from('hung stderr noise\n'));
+      });
+      return child as unknown as ReturnType<typeof cp.spawn>;
+    }) as typeof cp.spawn);
+
+    vi.useFakeTimers();
+    try {
+      const gen = new PreviewGenerator({
+        cacheDir: path.join(tmpDir, 'cache-hung'),
+        ffmpegPath: 'fake-ffmpeg',
+        ffprobePath: 'fake-ffprobe',
+      });
+      let settled = false;
+      const runPromise = gen.generatePreview(item).then((res) => {
+        settled = true;
+        return res;
+      });
+
+      for (let i = 0; i < 8 && !settled; i++) {
+        await vi.advanceTimersByTimeAsync(65_000);
+      }
+
+      expect(settled).toBe(true);
+      const res = await runPromise;
+      expect(res.posterPath).toBeNull();
+      expect(spawnedKills.length).toBeGreaterThan(0);
+      for (const killMock of spawnedKills) {
+        expect(killMock).toHaveBeenCalled();
+      }
+    } finally {
+      vi.useRealTimers();
+      spawnSpy.mockRestore();
+    }
+  });
+
+  it('runProcess terminates a live sleeping OS child on timeout and bounds stderr output (A-10)', async () => {
+    const startedAt = Date.now();
+    const res = await runProcess(
+      process.execPath,
+      ['-e', 'process.stderr.write("E".repeat(4096)); setInterval(() => {}, 1000);'],
+      { timeoutMs: 150, killGraceMs: 100, maxStderrBytes: 512 },
+    );
+    expect(Date.now() - startedAt).toBeLessThan(3000);
+    expect(res.timedOut).toBe(true);
+    expect(res.code).toBe(-1);
+    expect(res.stderr).toContain('[timed out after 150ms]');
+    expect(Buffer.byteLength(res.stderr, 'utf8')).toBeLessThan(650);
   });
 });
