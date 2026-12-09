@@ -67,6 +67,7 @@ export interface UxpCloneAdjustmentClipResult {
   warnings?: string[];
   clips?: UxpInspectedClipMeta[];
   exported?: number;
+  files?: string[];
 }
 
 interface QueuedCommand {

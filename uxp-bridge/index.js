@@ -1710,18 +1710,29 @@
 
     var exported = 0;
     var errors = [];
+    var files = [];
+    // the file name needs its extension ("File Format is not supported" otherwise); png first, jpg as a fallback
+    var extensions = ['.png', '.jpg'];
     for (var i = 0; i < ticks.length; i++) {
-      var name = prefix + (i < 10 ? '0' + i : String(i));
-      try {
-        var t = ppro.TickTime.createWithTicks(String(Math.round(Number(ticks[i]))));
-        var ok = await ppro.Exporter.exportSequenceFrame(seq, t, name, dir, width, height);
-        if (ok) exported++;
-        else errors.push(name + ': false');
-      } catch (errFrame) {
-        errors.push(name + ': ' + (errFrame && errFrame.message ? errFrame.message : String(errFrame)));
+      var base = prefix + (i < 10 ? '0' + i : String(i));
+      var t = ppro.TickTime.createWithTicks(String(Math.round(Number(ticks[i]))));
+      var done = false;
+      for (var e = 0; e < extensions.length && !done; e++) {
+        try {
+          var ok = await ppro.Exporter.exportSequenceFrame(seq, t, base + extensions[e], dir, width, height);
+          if (ok) {
+            done = true;
+            files.push(dir + '/' + base + extensions[e]);
+          } else {
+            errors.push(base + extensions[e] + ': false');
+          }
+        } catch (errFrame) {
+          errors.push(base + extensions[e] + ': ' + (errFrame && errFrame.message ? errFrame.message : String(errFrame)));
+        }
       }
+      if (done) exported++;
     }
-    return { ok: exported > 0, exported: exported, errors: errors, warnings: errors };
+    return { ok: exported > 0, exported: exported, files: files, errors: errors, warnings: errors };
   }
 
   async function dispatchCommand(commandName, payload) {

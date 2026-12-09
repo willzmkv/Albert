@@ -2296,10 +2296,8 @@ async function exportPreviewFramesViaUxp(dir: string, startTicks: number, endTic
       },
       { timeoutMs: 60_000 },
     );
-    if (!res.ok) return [];
-    return ticks
-      .map((_, i) => `${dir}/f${i < 10 ? '0' : ''}${i}.png`)
-      .filter((p) => fs.existsSync(p));
+    if (!res.ok || !Array.isArray(res.files)) return [];
+    return res.files.filter((p) => fs.existsSync(p));
   } catch {
     return [];
   }
