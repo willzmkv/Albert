@@ -737,6 +737,139 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
     expect(playerTicks).toBe(String(5 * TICKS_PER_SEC));
   });
 
+  it('captureMogrtPreview removes temporary video track and cleans tempClip/selection even when export throws (A-09)', () => {
+    const jsxCode = fs.readFileSync(path.resolve('dist/jsx/albert-ppro.jsx'), 'utf8');
+    const TICKS_PER_SEC = 254016000000;
+    const makeTime = (sec: number) => ({ seconds: sec, ticks: String(Math.round(sec * TICKS_PER_SEC)) });
+
+    let shouldThrowInScale = false;
+    let clipRemovedCount = 0;
+    let restoredSelections: unknown[] = [];
+    const prevClip = { nodeId: 'existing-prev' };
+
+    const tempClip = {
+      nodeId: 'tmp-mogrt',
+      start: makeTime(12),
+      end: makeTime(16),
+      components: {
+        numItems: 1,
+        0: {
+          matchName: 'AE.ADBE Motion',
+          properties: {
+            1: {
+              getValue: () => 50,
+              setValue: () => {
+                if (shouldThrowInScale) throw new Error('scale crash');
+              },
+            },
+          },
+        },
+      },
+      remove: () => {
+        clipRemovedCount += 1;
+      },
+    };
+
+    const videoTracks: Record<string | number, unknown> & { numTracks: number } = {
+      numTracks: 1,
+      0: { clips: { numItems: 0 }, isMuted: () => true },
+    };
+    const audioTracks: Record<string | number, unknown> & { numTracks: number } = {
+      numTracks: 1,
+      0: { clips: { numItems: 0 } },
+    };
+    const removedVideoTrackIndices: number[] = [];
+
+    const seq = {
+      end: String(10 * TICKS_PER_SEC),
+      getPlayerPosition: () => makeTime(5),
+      setPlayerPosition: () => {},
+      getSelection: () => [prevClip],
+      setSelection: (arr: unknown[]) => {
+        restoredSelections.push(arr);
+      },
+      videoTracks,
+      audioTracks,
+      importMGT: () => tempClip,
+    };
+
+    const qeSeq = {
+      CTI: { timecode: '00:00:14:00' },
+      addTracks: (v: number, _vIdx: number, a: number) => {
+        for (let i = 0; i < v; i++) {
+          videoTracks[videoTracks.numTracks] = { clips: { numItems: 0 }, isMuted: () => false };
+          videoTracks.numTracks += 1;
+        }
+        for (let i = 0; i < a; i++) {
+          audioTracks[audioTracks.numTracks] = { clips: { numItems: 0 } };
+          audioTracks.numTracks += 1;
+        }
+      },
+      removeVideoTrack: (idx: number) => {
+        removedVideoTrackIndices.push(idx);
+        videoTracks.numTracks = Math.max(1, videoTracks.numTracks - 1);
+      },
+      removeAudioTrack: () => {
+        audioTracks.numTracks = Math.max(1, audioTracks.numTracks - 1);
+      },
+      exportFramePNG: () => true,
+    };
+
+    const sandbox: Record<string, unknown> = {
+      $: {},
+      File: function (p: string) {
+        return { fsName: p, exists: false, length: 0, parent: { exists: true, create: () => true } };
+      },
+      Folder: function () {
+        return { exists: true, create: () => true };
+      },
+      app: { enableQE: () => {}, addEventListener: () => {}, project: { activeSequence: seq } },
+      qe: { project: { getActiveSequence: () => qeSeq } },
+      Time: function () {
+        return {
+          _s: 0,
+          get seconds() { return this._s; },
+          set seconds(v: number) {
+            this._s = v;
+            this.ticks = String(Math.round(v * TICKS_PER_SEC));
+          },
+          ticks: '0',
+        };
+      },
+      ProjectItemType: { BIN: 2, CLIP: 1, FILE: 4 },
+    };
+
+    vm.runInNewContext(jsxCode, sandbox);
+    const albert = (sandbox.$ as { albert: Record<string, (arg?: string) => string> }).albert;
+
+    // 1. All existing video tracks are muted -> temp V1 is created AND must be removed after capture
+    albert.captureMogrtPreview(
+      JSON.stringify({
+        mogrtPath: 'C:\\Temp\\Title.mogrt',
+        outputPath: 'C:\\Temp\\_AlbertPreviews\\Title.png',
+      }),
+    );
+    expect(removedVideoTrackIndices).toEqual([1]);
+    expect(videoTracks.numTracks).toBe(1);
+    expect(clipRemovedCount).toBe(1);
+
+    // 2. When scale/capture throws mid-capture, tempClip, selection, AND created temp video track must still clean up
+    shouldThrowInScale = true;
+    restoredSelections = [];
+    const errRes = JSON.parse(
+      albert.captureMogrtPreview(
+        JSON.stringify({
+          mogrtPath: 'C:\\Temp\\Title.mogrt',
+          outputPath: 'C:\\Temp\\_AlbertPreviews\\Title.png',
+        }),
+      ),
+    );
+    expect(errRes.error).toContain('scale crash');
+    expect(clipRemovedCount).toBe(2);
+    expect(videoTracks.numTracks).toBe(1);
+    expect(restoredSelections[restoredSelections.length - 1]).toEqual([prevClip]);
+  });
+
   it('replaceSelectedMogrt never deletes selected clip when replacement path is missing and rolls back if importMGT fails (A-03)', () => {
     const jsxCode = fs.readFileSync(path.resolve('dist/jsx/albert-ppro.jsx'), 'utf8');
     const TICKS_PER_SEC = 254016000000;
