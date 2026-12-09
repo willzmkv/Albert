@@ -410,6 +410,59 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
     expect(JSON.parse(realTextJson).textEditValue).toBe('From Preset');
   });
 
+  it('applyPreset ignores Object.prototype keys like toString and constructor (A-11)', () => {
+    const env = createMockPremiereEnv();
+    const writtenProps: Array<{ name: string; value: unknown }> = [];
+    const mgtMock = {
+      properties: {
+        length: 3,
+        0: {
+          displayName: 'toString',
+          getValue: () => 'keep-toString',
+          setValue: (v: unknown) => {
+            writtenProps.push({ name: 'toString', value: v });
+          },
+          getColorValue: () => {
+            throw new Error('not color');
+          },
+        },
+        1: {
+          displayName: 'constructor',
+          getValue: () => 'keep-constructor',
+          setValue: (v: unknown) => {
+            writtenProps.push({ name: 'constructor', value: v });
+          },
+          getColorValue: () => {
+            throw new Error('not color');
+          },
+        },
+        2: {
+          displayName: 'Opacity',
+          getValue: () => 50,
+          setValue: (v: unknown) => {
+            writtenProps.push({ name: 'Opacity', value: v });
+          },
+          getColorValue: () => {
+            throw new Error('not color');
+          },
+        },
+      },
+    };
+    env.setMgtOverride(mgtMock);
+
+    const res = JSON.parse(
+      env.albert.applyPreset(
+        JSON.stringify({
+          valuesByParamName: {
+            Opacity: 85,
+          },
+        }),
+      ),
+    );
+    expect(res.error).toBeUndefined();
+    expect(writtenProps).toEqual([{ name: 'Opacity', value: 85 }]);
+  });
+
   it('inserts MOGRT onto free track, resets scale to 100, and supports transition centering', () => {
     const env = createMockPremiereEnv();
     env.albert.insertMogrt(

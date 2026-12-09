@@ -323,7 +323,12 @@ export function applyPresetAction(opts: {
       try {
         var prop = mgt.properties[p];
         var name = String(prop.displayName || '');
-        if (!(name in opts.valuesByParamName)) continue;
+        if (
+          !opts.valuesByParamName ||
+          !Object.prototype.hasOwnProperty.call(opts.valuesByParamName, name)
+        ) {
+          continue;
+        }
         var val = opts.valuesByParamName[name];
         if (checkIsColor(prop) && Object.prototype.toString.call(val) === '[object Array]') {
           var rgba = color01ToPremiere255(val as number[]);
@@ -334,6 +339,8 @@ export function applyPresetAction(opts: {
           prop.setValue(dropdownToPremiere(Number(val)), true);
         } else if (
           val !== null &&
+          typeof val !== 'undefined' &&
+          typeof val !== 'function' &&
           (typeof val !== 'object' || Object.prototype.toString.call(val) === '[object Array]')
         ) {
           prop.setValue(val, true);
