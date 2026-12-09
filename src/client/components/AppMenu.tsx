@@ -8,6 +8,7 @@ import { buildGlobalMenuEntries } from '../globalMenu';
 import { listenPanelFlyout, setPanelFlyout } from '../hostFlyout';
 import { MenuButton } from './PremiereMenu';
 import { useI18n } from '../useI18n';
+import { disabledModulesFor } from '../../shared/features';
 
 /**
  * Global Albert actions. Inside Premiere they live in the panel flyout (≡ beside the "Albert" tab),
@@ -19,6 +20,7 @@ export const AppMenu: React.FC = () => {
   const workspacePresets = useAlbertStore((s) => s.workspacePresets);
   const commandBarOpen = useAlbertStore((s) => s.commandBarOpen);
   const conciergeShortcutRaw = useAlbertStore((s) => s.config.conciergeShortcut);
+  const experimentalPanels = useAlbertStore((s) => s.config.experimentalPanels);
   const favoritesOnly = useAlbertStore((s) => s.favoritesOnly);
   const scanning = useAlbertStore((s) => s.scanning);
   const editableCount = useAlbertStore((s) => s.selectionRaw?.editableClips.length ?? 0);
@@ -62,6 +64,7 @@ export const AppMenu: React.FC = () => {
       buildGlobalMenuEntries({
         tx,
         openModules,
+        disabledModules: disabledModulesFor({ experimentalPanels }),
         badgeCounts: { edit: editableCount, controls: effectsCompCount, curves: animatedCount },
         paneCount,
         savedLayouts: workspacePresets,
@@ -85,6 +88,7 @@ export const AppMenu: React.FC = () => {
     [
       lang,
       openModules,
+      experimentalPanels,
       editableCount,
       effectsCompCount,
       animatedCount,

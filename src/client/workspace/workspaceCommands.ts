@@ -45,9 +45,22 @@ export interface CommandPaletteSuggestion {
   hint: string;
 }
 
+// built-in commands that open or arrange a panel that can be switched off (see shared/features.ts)
+const COMMANDS_NEEDING: Partial<Record<WorkspaceModuleId, readonly string[]>> = {
+  controls: ['cmd-split-r-controls', 'cmd-split-d-controls', 'cmd-preset-controls-curves', 'cmd-preset-fx-controls', 'cmd-preset-fx-curves'],
+  effects: ['cmd-split-r-effects', 'cmd-preset-fx-controls', 'cmd-preset-fx-curves'],
+};
+
 export function getBuiltinWorkspaceCommands(
   language?: AlbertLanguage,
+  disabledModules?: ReadonlySet<WorkspaceModuleId>,
 ): CommandPaletteSuggestion[] {
+  const hidden = new Set<string>();
+  disabledModules?.forEach((mod) => (COMMANDS_NEEDING[mod] ?? []).forEach((id) => hidden.add(id)));
+  return getAllBuiltinWorkspaceCommands(language).filter((c) => !hidden.has(c.id));
+}
+
+function getAllBuiltinWorkspaceCommands(language?: AlbertLanguage): CommandPaletteSuggestion[] {
   return [
     {
       id: 'cmd-auto-tile',

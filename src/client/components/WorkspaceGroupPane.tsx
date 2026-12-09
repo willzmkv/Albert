@@ -26,6 +26,7 @@ import { FolioPanel } from './FolioPanel';
 import { ValetPanel } from './ValetPanel';
 import { MenuButton, type MenuEntry } from './PremiereMenu';
 import { useI18n } from '../useI18n';
+import { disabledModulesFor } from '../../shared/features';
 
 const blockHtml5DragProps = {
   draggable: false as const,
@@ -94,6 +95,8 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
 }) => {
   const { lang, tx } = useI18n();
   const setWorkspace = useAlbertStore((s) => s.setWorkspace);
+  const experimentalPanels = useAlbertStore((s) => s.config.experimentalPanels);
+  const disabledModules = disabledModulesFor({ experimentalPanels });
   const [paneWidthTier, setPaneWidthTier] = useState<'wide' | 'narrow' | 'compact' | 'tiny'>('wide');
   const groupRef = useRef<HTMLDivElement | null>(null);
 
@@ -123,11 +126,18 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
 
   const resolveCompanionModule = (): WorkspaceModuleId => {
     const cur = activeSpec?.module ?? 'browse';
-    if (cur === 'effects') return 'controls';
-    if (cur === 'controls') return 'curves';
-    if (cur === 'curves') return 'controls';
-    if (cur === 'edit') return 'curves';
-    return 'effects';
+    const wanted: WorkspaceModuleId =
+      cur === 'effects'
+        ? 'controls'
+        : cur === 'controls'
+          ? 'curves'
+          : cur === 'curves'
+            ? 'controls'
+            : cur === 'edit'
+              ? 'curves'
+              : 'effects';
+    if (!disabledModules.has(wanted)) return wanted;
+    return cur === 'curves' ? 'edit' : 'curves';
   };
 
   const handleQuickSplit = (direction: SplitDirection, mod?: WorkspaceModuleId) => {
@@ -203,7 +213,7 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
     prefix: string,
     onPick: (mod: WorkspaceModuleId) => void,
   ): MenuEntry[] =>
-    MODULE_CHOICES.map((m) => ({
+    MODULE_CHOICES.filter((m) => !disabledModules.has(m.id)).map((m) => ({
       id: `${prefix}-${m.id}`,
       label: m.label,
       onSelect: () => onPick(m.id),

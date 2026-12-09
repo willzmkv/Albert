@@ -42,6 +42,7 @@ import {
   type EffectDragPayload,
 } from '../workspace/effectDragBridge';
 import { useI18n } from '../useI18n';
+import { disabledModulesFor } from '../../shared/features';
 
 const FILTER_TABS: ReadonlyArray<{ id: ConciergeFilterMode; labelEn: string; labelPt: string }> = [
   { id: 'all', labelEn: 'All', labelPt: 'Tudo' },
@@ -112,6 +113,7 @@ export const WorkspaceCommandBar: React.FC = () => {
   const recordConciergeUse = useAlbertStore((s) => s.recordConciergeUse);
   const applyingEffects = useAlbertStore((s) => s.applyingEffects);
   const bricksEnabled = useAlbertStore((s) => s.config.bricksEnabled);
+  const experimentalPanels = useAlbertStore((s) => s.config.experimentalPanels);
   const prepareEffectBricksDrag = useAlbertStore((s) => s.prepareEffectBricksDrag);
   const finishEffectBricksDrop = useAlbertStore((s) => s.finishEffectBricksDrop);
   const prepareTrayBricksDrag = useAlbertStore((s) => s.prepareTrayBricksDrag);
@@ -398,6 +400,7 @@ export const WorkspaceCommandBar: React.FC = () => {
           activeValetProfileId,
           traysItems,
           traysScope,
+          disabledModules: disabledModulesFor({ experimentalPanels }),
         }),
       ),
     [
@@ -410,6 +413,7 @@ export const WorkspaceCommandBar: React.FC = () => {
       activeValetProfileId,
       traysItems,
       traysScope,
+      experimentalPanels,
     ],
   );
 

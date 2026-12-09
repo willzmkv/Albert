@@ -16,6 +16,7 @@ import {
 import { useAlbertStore } from '../state/useAlbertStore';
 import { useI18n } from '../useI18n';
 import { useDialogBehavior } from '../useDialogBehavior';
+import { EXPERIMENTAL_PANELS_TOGGLE } from '../../shared/features';
 import { PmSelect } from './PremiereMenu';
 
 export const SettingsModal: React.FC = () => {
@@ -449,6 +450,27 @@ export const SettingsModal: React.FC = () => {
               }}
             />
           </div>
+
+          {EXPERIMENTAL_PANELS_TOGGLE && (
+            <div className="prop-row" style={{ borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: 10 }}>
+              <span className="prop-label" style={{ fontWeight: 600 }}>
+                {tx('Experimental', 'Experimental')}
+              </span>
+              <label className="toggle-label">
+                <input
+                  type="checkbox"
+                  checked={Boolean(config.experimentalPanels)}
+                  onChange={(e) => updateConfig({ experimentalPanels: e.target.checked })}
+                />
+                <span>
+                  {tx(
+                    'Show the Effects and Effect Controls panels (switched off: Premiere scripting cannot apply saved transition presets)',
+                    'Mostrar os painéis Effects e Effect Controls (desligados: o script do Premiere não aplica presets de transição salvos)',
+                  )}
+                </span>
+              </label>
+            </div>
+          )}
 
           <div className="prop-row" style={{ borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: 10 }}>
             <span className="prop-label" style={{ fontWeight: 600 }}>

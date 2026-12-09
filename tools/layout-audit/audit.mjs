@@ -219,7 +219,7 @@ for (const mod of modules) {
       const EDIT = ${JSON.stringify(EDIT_STATE)};
       window.__baseConfig = window.__baseConfig || st.getState().config;
       st.getState().applyBuiltinWorkspacePreset('single');
-      st.setState({ config: { ...window.__baseConfig, language: ${JSON.stringify(arg('lang', 'en'))} } });
+      st.setState({ config: { ...window.__baseConfig, language: ${JSON.stringify(arg('lang', 'en'))}, experimentalPanels: true } });
       st.getState().setSettingsOpen(false);
       st.getState().setCommandBarOpen(false);
       st.getState().closeValetSlotEditor();

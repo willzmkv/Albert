@@ -682,6 +682,49 @@ export function closeTab(
   };
 }
 
+/**
+ * Removes every tab whose module is in `disabled` (panels that are switched off), closing groups that end up empty and
+ * collapsing the splits around them. A layout made only of disabled panels becomes a single Browse pane.
+ */
+export function stripModules(
+  state: WorkspaceLayoutState,
+  disabled: ReadonlySet<WorkspaceModuleId>,
+): WorkspaceLayoutState {
+  if (disabled.size === 0) return state;
+  const doomed = new Set(
+    Object.values(state.tabsById)
+      .filter((tab) => disabled.has(tab.module))
+      .map((tab) => tab.id),
+  );
+  if (doomed.size === 0) return state;
+  if (doomed.size >= Object.keys(state.tabsById).length) return createSinglePaneWorkspace('browse');
+
+  const stripped = mapNode(state.root, (node) => {
+    if (node.kind !== 'group') return node;
+    const tabIds = node.tabIds.filter((id) => !doomed.has(id));
+    if (tabIds.length === node.tabIds.length) return node;
+    return {
+      ...node,
+      tabIds,
+      activeTabId: tabIds.includes(node.activeTabId) ? node.activeTabId : (tabIds[0] ?? ''),
+    };
+  });
+  const pruned = pruneEmptyGroups(stripped);
+  if (!pruned) return createSinglePaneWorkspace('browse');
+
+  const tabsById = { ...state.tabsById };
+  for (const id of doomed) delete tabsById[id];
+  const firstGroupId = getGroupOrder(pruned)[0]?.id ?? '';
+  return {
+    ...state,
+    root: pruned,
+    tabsById,
+    focusedGroupId: findGroup(pruned, state.focusedGroupId) ? state.focusedGroupId : firstGroupId,
+    maximizedGroupId:
+      state.maximizedGroupId && findGroup(pruned, state.maximizedGroupId) ? state.maximizedGroupId : null,
+  };
+}
+
 export function closeGroup(state: WorkspaceLayoutState, groupId: string): WorkspaceLayoutState {
   const groups = getGroupOrder(state.root);
   if (groups.length <= 1) return state;

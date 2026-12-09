@@ -36,6 +36,11 @@ import { createSinglePaneWorkspace, getGroupOrder, getPaneTitleForTab } from '..
 import { getBuiltinWorkspaceCommands } from '../src/client/workspace/workspaceCommands';
 import { buildConciergeCandidates } from '../src/client/workspace/conciergeItems';
 
+// the Effects / Effect Controls panels are off by default (shared/features.ts); these tests cover them, so switch them on
+beforeEach(() => {
+  useAlbertStore.setState((s) => ({ config: { ...s.config, experimentalPanels: true } }));
+});
+
 const prevSuiteLocalAppData = process.env.LOCALAPPDATA;
 let suiteLocalAppDataDir = '';
 
@@ -6410,6 +6415,7 @@ describe('useAlbertStore i18n localization', () => {
 
       useAlbertStore.getState().updateConfig({
         language: 'pt-BR',
+        experimentalPanels: true,
         valetTextMogrtPath: 'D:\\Mogrts\\Custom Title.mogrt',
         valetPinnedBottom: true,
         ffmpegPath: 'C:\\Tools\\ffmpeg.exe',

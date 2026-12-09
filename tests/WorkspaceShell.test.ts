@@ -44,6 +44,11 @@ import {
 } from '../src/client/workspace/effectDragBridge';
 import { hostApi } from '../src/client/cepBridge';
 
+// the Effects / Effect Controls panels are off by default (shared/features.ts); these tests cover them, so switch them on
+beforeEach(() => {
+  useAlbertStore.setState((s) => ({ config: { ...s.config, experimentalPanels: true } }));
+});
+
 const prevWsLocalAppData = process.env.LOCALAPPDATA;
 let wsSuiteAppDataDir = '';
 

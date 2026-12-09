@@ -200,12 +200,14 @@ import {
 } from '../../node/folioStore';
 import { buildEnrichedPropertyTree, patchPropertyTreeValue } from './selectionEnricher';
 import { isTransitionPresetWithParams } from '../../shared/effectsUtils';
+import { disabledModulesFor } from '../../shared/features';
 import {
   activateTab,
   addTabToGroup,
   closeTab,
   createSinglePaneWorkspace,
   createWorkspacePreset,
+  stripModules,
   createWorkspaceTabForState,
   cycleFocusedGroup,
   cycleGroupTab,
@@ -3611,7 +3613,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   inPremiere: false,
 
   activeTab: 'browse',
-  workspace: readPersistedWorkspaceLayout(),
+  workspace: stripModules(readPersistedWorkspaceLayout(), disabledModulesFor(null)),
   workspacePresets: readPersistedWorkspacePresets(),
   browseSidebarWidth: null,
   browseSidebarHeight: null,
@@ -3815,6 +3817,9 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
               selectedFolderPath: get().selectedFolderPath,
             })
           : [];
+
+      // panels that are switched off are never shown; the saved layout on disk is left as it was
+      workspace = stripModules(workspace, disabledModulesFor(config));
 
       set({
         initialized: true,
@@ -4191,7 +4196,10 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   setWorkspace: (updater) => {
     const prev = get().workspace;
     const rawNext = typeof updater === 'function' ? updater(prev) : updater;
-    const next = normalizeWorkspaceState(rawNext, resolveFocusedModule(prev));
+    const next = stripModules(
+      normalizeWorkspaceState(rawNext, resolveFocusedModule(prev)),
+      disabledModulesFor(get().config),
+    );
     if (get().previewingCurveSegment && !isAnyCurvesPaneActive(next)) {
       void stopPreviewLoop(set, get, { restorePlayhead: true });
     }
@@ -4225,6 +4233,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
 
   focusOrOpenModuleInWorkspace: (module, opts) => {
     const state = get();
+    if (disabledModulesFor(state.config).has(module)) return;
     const ws = state.workspace;
     const groups = getGroupOrder(ws.root);
     const focused = findGroup(ws.root, ws.focusedGroupId) ?? groups[0];
@@ -4641,6 +4650,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
           ? { statusMessage: pickLocale(persisted.language, 'Ready', 'Pronto') }
           : {}),
       });
+      if (patch.experimentalPanels !== undefined) get().setWorkspace(get().workspace);
     } catch (err) {
       set({ errorMessage: err instanceof Error ? err.message : String(err) });
     }

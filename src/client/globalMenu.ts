@@ -1,9 +1,17 @@
 import type { MenuEntry } from './components/PremiereMenu';
-import type { WorkspaceModuleId, WorkspacePresetId } from './workspace/workspaceTree';
+import {
+  createWorkspacePreset,
+  getGroupOrder,
+  stripModules,
+  type WorkspaceModuleId,
+  type WorkspacePresetId,
+} from './workspace/workspaceTree';
 
 export interface GlobalMenuContext {
   tx: (en: string, ptBr: string) => string;
   openModules: ReadonlySet<WorkspaceModuleId>;
+  /** Panels that are switched off (see shared/features.ts): neither listed nor used by the layouts offered. */
+  disabledModules?: ReadonlySet<WorkspaceModuleId>;
   badgeCounts: Partial<Record<WorkspaceModuleId, number>>;
   paneCount: number;
   savedLayouts: ReadonlyArray<{ id: string; name: string }>;
@@ -59,7 +67,13 @@ export function buildGlobalMenuEntries(ctx: GlobalMenuContext): MenuEntry[] {
     { id: 'single', label: tx('Single Pane (Browse)', 'Painel Único (Browse)') },
   ];
 
-  const layoutEntries: MenuEntry[] = builtinLayouts.map((l) => ({
+  const disabled = ctx.disabledModules ?? new Set<WorkspaceModuleId>();
+  // a layout is offered while it still has at least two panes once the switched-off panels are removed
+  const offeredLayouts = builtinLayouts.filter(
+    (l) => l.id === 'single' || getGroupOrder(stripModules(createWorkspacePreset(l.id), disabled).root).length >= 2,
+  );
+
+  const layoutEntries: MenuEntry[] = offeredLayouts.map((l) => ({
     id: `layout-${l.id}`,
     label: l.label,
     onSelect: () => actions.applyBuiltinLayout(l.id),
@@ -96,7 +110,7 @@ export function buildGlobalMenuEntries(ctx: GlobalMenuContext): MenuEntry[] {
   );
 
   return [
-    ...MODULES.map((m): MenuEntry => {
+    ...MODULES.filter((m) => !disabled.has(m.id)).map((m): MenuEntry => {
       const count = ctx.badgeCounts[m.id] ?? 0;
       return {
         id: `module-${m.id}`,

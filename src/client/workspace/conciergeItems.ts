@@ -13,6 +13,7 @@ import type {
 } from '../../shared/types';
 import { VALET_TOOLS_META } from '../components/valetIcons';
 import { getBuiltinWorkspaceCommands } from './workspaceCommands';
+import type { WorkspaceModuleId } from './workspaceTree';
 
 export type ConciergeCandidateMeta =
   | {
@@ -54,6 +55,8 @@ export interface BuildConciergeCandidatesInput {
   activeValetProfileId: string;
   traysItems: TrayItem[];
   traysScope: 'general' | 'project';
+  /** Panels that are switched off: their workspace commands are not offered. */
+  disabledModules?: ReadonlySet<WorkspaceModuleId>;
 }
 
 const TOOL_ENGLISH_LABELS: Record<ValetToolId, string> = {
@@ -272,7 +275,7 @@ export function buildConciergeCandidates(
     });
   }
 
-  for (const cmd of getBuiltinWorkspaceCommands(lang)) {
+  for (const cmd of getBuiltinWorkspaceCommands(lang, input.disabledModules)) {
     raw.push({
       id: cmd.id,
       name: cmd.label,

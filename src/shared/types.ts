@@ -236,6 +236,8 @@ export interface AlbertConfig {
   valetTextMogrtPath?: string;
   valetStaggerFrames?: number;
   valetPinnedBottom?: boolean;
+  /** Dev branch only: show the Effects and Effect Controls panels (see shared/features.ts). */
+  experimentalPanels?: boolean;
   valetPinnedHeight?: number;
   pinnedEffectFolders?: string[];
   updater?: UpdaterConfig;
