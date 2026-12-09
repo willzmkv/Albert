@@ -132,6 +132,52 @@ describe('ConfigStore', () => {
     expect(store.findDefinitionByName('Test Title')).toMatchObject({ capsuleId: 'cap-1' });
   });
 
+  describe('plates folder migration (legacy "Albert Stacks")', () => {
+    const plate = (id: string, folderPath: string) => ({
+      id,
+      name: id,
+      folderPath,
+      source: 'albert' as const,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      components: [],
+    });
+
+    it('moves plates saved under the old Albert Stacks folder into Plates and keeps a copy of the file as it was', () => {
+      fs.writeFileSync(
+        path.join(tmpDir, 'effect-presets.json'),
+        JSON.stringify([plate('old-1', 'Albert Stacks'), plate('old-2', ' albert stacks '), plate('new-1', 'Plates'), plate('mine', 'My Folder')]),
+      );
+      const store = new ConfigStore({ dataDir: tmpDir, defaultLibraryCandidates: [] });
+      const loaded = store.getEffectPresets();
+      expect(loaded.map((p) => p.folderPath)).toEqual(['Plates', 'Plates', 'Plates', 'My Folder']);
+      expect(loaded.map((p) => p.id)).toEqual(['old-1', 'old-2', 'new-1', 'mine']);
+      // persisted, so the next load needs no migration
+      const onDisk = JSON.parse(fs.readFileSync(path.join(tmpDir, 'effect-presets.json'), 'utf8'));
+      expect(onDisk.map((p: { folderPath: string }) => p.folderPath)).toEqual(['Plates', 'Plates', 'Plates', 'My Folder']);
+      const backup = JSON.parse(fs.readFileSync(path.join(tmpDir, 'effect-presets.before-plates-folder.json'), 'utf8'));
+      expect(backup.map((p: { folderPath: string }) => p.folderPath)).toEqual(['Albert Stacks', ' albert stacks ', 'Plates', 'My Folder']);
+    });
+
+    it('does not touch the file or overwrite the backup when nothing is in the old folder', () => {
+      const original = JSON.stringify([plate('a', 'Plates'), plate('b', 'Other')]);
+      fs.writeFileSync(path.join(tmpDir, 'effect-presets.json'), original);
+      const store = new ConfigStore({ dataDir: tmpDir, defaultLibraryCandidates: [] });
+      expect(store.getEffectPresets()).toHaveLength(2);
+      expect(fs.readFileSync(path.join(tmpDir, 'effect-presets.json'), 'utf8')).toBe(original);
+      expect(fs.existsSync(path.join(tmpDir, 'effect-presets.before-plates-folder.json'))).toBe(false);
+    });
+
+    it('keeps the first backup if a plate lands in the old folder again later', () => {
+      fs.writeFileSync(path.join(tmpDir, 'effect-presets.json'), JSON.stringify([plate('a', 'Albert Stacks')]));
+      const store = new ConfigStore({ dataDir: tmpDir, defaultLibraryCandidates: [] });
+      store.getEffectPresets();
+      const firstBackup = fs.readFileSync(path.join(tmpDir, 'effect-presets.before-plates-folder.json'), 'utf8');
+      fs.writeFileSync(path.join(tmpDir, 'effect-presets.json'), JSON.stringify([plate('a', 'Plates'), plate('b', 'Albert Stacks')]));
+      expect(store.getEffectPresets().map((p) => p.folderPath)).toEqual(['Plates', 'Plates']);
+      expect(fs.readFileSync(path.join(tmpDir, 'effect-presets.before-plates-folder.json'), 'utf8')).toBe(firstBackup);
+    });
+  });
+
   it('persists expanded folder tree state across reloads', () => {
     const dataDir = path.join(tmpDir, 'data');
     const store = new ConfigStore({

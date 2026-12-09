@@ -7,6 +7,8 @@ import {
 import {
   DEFAULT_UPDATER_ALLOWED_HOSTS,
   DEFAULT_UPDATER_MANIFEST_URL,
+  LEGACY_STACKS_FOLDER_NAME,
+  PLATES_FOLDER_NAME,
   type AlbertConfig,
   type AssetItem,
   type ConciergeUsageMap,
@@ -22,6 +24,10 @@ import {
   type UpdaterConfig,
   type ValetInsertPlacement,
 } from '../shared/types';
+
+function isLegacyStacksFolder(folderPath: unknown): boolean {
+  return String(folderPath ?? '').trim().toLowerCase() === LEGACY_STACKS_FOLDER_NAME.toLowerCase();
+}
 
 export interface CachedLibraryIndex {
   tree: FolderNode[];
@@ -509,7 +515,30 @@ export class ConfigStore {
   }
 
   public getEffectPresets(): EffectStackPreset[] {
-    return this.readJson<EffectStackPreset[]>('effect-presets.json', []);
+    const all = this.readJson<EffectStackPreset[]>('effect-presets.json', []);
+    if (!Array.isArray(all) || !all.some((p) => isLegacyStacksFolder(p?.folderPath))) return all;
+    return this.migrateLegacyStacksFolder();
+  }
+
+  /**
+   * Plates used to be called "Albert Stacks" and their folder was saved under that name. Move them into the Plates
+   * folder once (after keeping a copy of the file as it was), so old and new plates are not split in two folders.
+   */
+  private migrateLegacyStacksFolder(): EffectStackPreset[] {
+    const original = this.readJson<EffectStackPreset[]>('effect-presets.json', [], true);
+    const backupName = 'effect-presets.before-plates-folder.json';
+    if (readJsonResilient(this.filePath(backupName)).status === 'missing') {
+      try {
+        this.writeJson(backupName, original);
+      } catch {
+        // the backup is a courtesy; the migration below only renames a label
+      }
+    }
+    const migrated = original.map((p) =>
+      isLegacyStacksFolder(p?.folderPath) ? { ...p, folderPath: PLATES_FOLDER_NAME } : p,
+    );
+    this.writeJson('effect-presets.json', migrated);
+    return migrated;
   }
 
   public saveEffectPreset(preset: EffectStackPreset): EffectStackPreset[] {

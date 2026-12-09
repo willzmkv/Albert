@@ -10,7 +10,7 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
-    setupFiles: ['tests/jsxCoverageSetup.ts'],
+    setupFiles: ['tests/isolateUserData.ts', 'tests/jsxCoverageSetup.ts'],
     include: ['tests/**/*.test.{ts,tsx}'],
   },
 });
