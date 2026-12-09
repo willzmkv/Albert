@@ -966,7 +966,7 @@ export const ValetSlotEditorModal: React.FC = () => {
                               >
                                 <span>{t.name}</span>
                                 <span className="valet-picker-tag">
-                                  {t.clips.length} {tx('clip(s)', 'clip(s)')}
+                                  {t.clips.length} {tx('clip(s)', 'clipe(s)')}
                                 </span>
                               </button>
                             );

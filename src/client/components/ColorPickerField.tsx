@@ -458,8 +458,19 @@ export const ColorPickerPanel: React.FC<ColorPickerPanelProps> = ({
     img.src = frameInfo.dataUrl;
     return () => {
       cancelled = true;
+      img.onload = null;
+      img.onerror = null;
+      // Free the full-frame bitmap (up to 4K) once the eyedropper is left or the frame changes.
+      const off = offscreenCanvasRef.current;
+      if (off) {
+        off.width = 0;
+        off.height = 0;
+        offscreenCanvasRef.current = null;
+      }
     };
-  }, [frameInfo?.dataUrl, frameInfo?.width, frameInfo?.height, activeMode, tx]);
+    // Width/height only seed the decode; correcting them from the decoded image must not decode the frame again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [frameInfo?.dataUrl, activeMode, tx]);
 
   const sampleAtClientPoint = useCallback(
     (clientX: number, clientY: number, commitColor: boolean) => {

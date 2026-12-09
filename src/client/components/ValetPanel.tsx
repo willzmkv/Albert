@@ -489,7 +489,7 @@ export const ValetPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
                 type="button"
                 className="valet-feedback-close"
                 onClick={clearValetFeedback}
-                aria-label={tx('Close warning', 'Fechar aviso')}
+                aria-label={tx('Close status', 'Fechar status')}
                 title={tx('Close', 'Fechar')}
                 {...blockHtml5DragProps}
               >

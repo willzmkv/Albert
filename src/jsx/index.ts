@@ -126,7 +126,7 @@ function onProjectChanged(): void {
   }
 }
 
-var ALBERT_HOST_VERSION = '2026-12-09-v48';
+var ALBERT_HOST_VERSION = '2026-12-09-v49';
 
 function enableQeIfPresent(): void {
   try {

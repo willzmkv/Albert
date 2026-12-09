@@ -1518,6 +1518,7 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
                 disabled={reorderingDisabled || !canMoveUp}
                 title={tx('Move effect up in Premiere stack', 'Mover efeito para cima na pilha do Premiere')}
                 onClick={onMoveUp}
+                aria-label={tx('Move effect up', 'Mover efeito para cima')}
               >
                 <ArrowUp size={11} />
               </button>
@@ -1527,6 +1528,7 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
                 disabled={reorderingDisabled || !canMoveDown}
                 title={tx('Move effect down in Premiere stack', 'Mover efeito para baixo na pilha do Premiere')}
                 onClick={onMoveDown}
+                aria-label={tx('Move effect down', 'Mover efeito para baixo')}
               >
                 <ArrowDown size={11} />
               </button>

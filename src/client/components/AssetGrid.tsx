@@ -377,6 +377,7 @@ export const AssetGrid: React.FC<AssetGridProps> = ({
           <input
             type="text"
             value={activeSearchQuery}
+            aria-label={tx('Search Browse', 'Buscar no Browse')}
             onChange={(e) => handleSearchChange(e.target.value)}
             placeholder={
               onChangeInlineSearch

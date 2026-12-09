@@ -240,6 +240,8 @@ export const EditPanel: React.FC = () => {
               className="icon-btn"
               style={{ height: 22, padding: '0 4px' }}
               onClick={() => deletePalette(pal.id)}
+              aria-label={tx('Delete palette', 'Excluir paleta')}
+              title={tx('Delete palette', 'Excluir paleta')}
             >
               <Trash2 size={10} />
             </button>
