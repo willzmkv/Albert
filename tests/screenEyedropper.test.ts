@@ -143,7 +143,8 @@ describe('native screen picker helper', () => {
 
   it('builds a script that is DPI aware, freezes the screen, swallows the click and averages 3x3', () => {
     const script = buildScreenPickerScript(45_000);
-    expect(script).toContain('SetProcessDPIAware');
+    expect(script).toContain('SetProcessDpiAwarenessContext');
+    expect(script).toContain('SetProcessDPIAware'); // fallback for older Windows
     expect(script).toContain('CopyFromScreen');
     expect(script).toContain('VirtualScreen');
     expect(script).toContain('TopMost');

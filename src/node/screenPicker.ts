@@ -17,7 +17,7 @@ const PROCESS_GRACE_MS = 8_000;
  * The browser's own EyeDropper does nothing inside CEP (it rejects as "canceled" immediately), so the pick is
  * done natively: a frozen screenshot of every monitor is shown in a borderless topmost form that swallows the
  * click, so Premiere underneath never receives it (a click on the Program Monitor could move the selected
- * clip). The process is DPI aware so coordinates and pixels are physical, and the color is the average of a
+ * clip). The process is per-monitor DPI aware so coordinates and pixels are physical on every monitor, and the color is the average of a
  * 3x3 block so a guide line or scaling artifact does not decide it. Left click picks, right click or Esc cancels.
  */
 export function buildScreenPickerScript(timeoutMs: number = DEFAULT_TIMEOUT_MS): string {
@@ -28,9 +28,14 @@ export function buildScreenPickerScript(timeoutMs: number = DEFAULT_TIMEOUT_MS):
     'Add-Type -TypeDefinition @"',
     'using System;',
     'using System.Runtime.InteropServices;',
-    'public static class AlbertDpi { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); }',
+    'public static class AlbertDpi {',
+    '  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();',
+    '  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);',
+    '}',
     '"@',
-    '[void][AlbertDpi]::SetProcessDPIAware()',
+    '# Per-monitor v2 (-4): physical pixels on every monitor even when their scales differ (150% next to 175%).',
+    '# Older Windows without that API falls back to system awareness.',
+    'try { if (-not [AlbertDpi]::SetProcessDpiAwarenessContext([IntPtr](-4))) { [void][AlbertDpi]::SetProcessDPIAware() } } catch { [void][AlbertDpi]::SetProcessDPIAware() }',
     'Add-Type -AssemblyName System.Windows.Forms,System.Drawing',
     '$vs = [System.Windows.Forms.SystemInformation]::VirtualScreen',
     '$bmp = New-Object System.Drawing.Bitmap($vs.Width, $vs.Height)',
