@@ -90,4 +90,55 @@ describe('libraryScanner', () => {
     expect(res.items.some((i) => i.ext === '.aep' || i.ext === '.txt')).toBe(false);
     expect(res.items.some((i) => i.fileName.toLowerCase().endsWith('.wav.png'))).toBe(false);
   });
+
+  it('matches drive roots, trailing slashes, and mixed separators in filterAssets without leaking sibling prefixes (A-08)', () => {
+    const mk = (id: string, folderPath: string): Parameters<typeof filterAssets>[0][number] => ({
+      id,
+      name: id,
+      fileName: `${id}.mogrt`,
+      ext: '.mogrt',
+      kind: 'mogrt',
+      path: `${folderPath}\\${id}.mogrt`,
+      rootId: 'r',
+      folderPath,
+      relativeFolder: '',
+      sizeBytes: 10,
+      mtimeMs: 1,
+    });
+
+    const items = [
+      mk('d-root', 'D:\\'),
+      mk('d-pack', 'D:\\Pack'),
+      mk('d-sub', 'D:\\Pack\\Sub'),
+      mk('e-pack', 'E:\\Pack'),
+      mk('c-pack', 'C:\\Pack'),
+      mk('c-sub', 'C:\\Pack\\Sub'),
+      mk('c-pack2', 'C:\\Pack2'),
+      mk('posix-sub', '/assets/sub'),
+    ];
+
+    const baseCriteria = {
+      query: '',
+      kind: 'all' as const,
+      favoritesOnly: false,
+      favorites: new Set<string>(),
+    };
+
+    expect(filterAssets(items, { ...baseCriteria, folderPath: 'D:\\' }).map((i) => i.id)).toEqual([
+      'd-root',
+      'd-pack',
+      'd-sub',
+    ]);
+    expect(filterAssets(items, { ...baseCriteria, folderPath: 'C:/Pack/' }).map((i) => i.id)).toEqual([
+      'c-pack',
+      'c-sub',
+    ]);
+    expect(filterAssets(items, { ...baseCriteria, folderPath: 'C:\\Pack\\' }).map((i) => i.id)).toEqual([
+      'c-pack',
+      'c-sub',
+    ]);
+    expect(filterAssets(items, { ...baseCriteria, folderPath: '/' }).map((i) => i.id)).toEqual([
+      'posix-sub',
+    ]);
+  });
 });
