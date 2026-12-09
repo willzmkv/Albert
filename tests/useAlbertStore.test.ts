@@ -7127,3 +7127,33 @@ describe('Valet .prfpset slot (B-08)', () => {
     expect(r.applying).toBe(false);
   });
 });
+
+describe('Albert update download (B-09)', () => {
+  it('drops a previously staged package when the new download fails, and reports success only when staged', async () => {
+    const nodeSpy = vi.spyOn(fsBridge, 'isNodeAvailable').mockReturnValue(true);
+    const dl = vi.spyOn(updaterStore, 'downloadAndStageUpdate');
+    const before = useAlbertStore.getState().updaterState;
+    useAlbertStore.setState({
+      updaterStagedDir: 'C:\old',
+      updaterStagedVersion: '1.0.0',
+      updaterState: { ...before, availableManifest: { version: '9.9.9' } as never },
+    });
+    try {
+      dl.mockRejectedValueOnce(new Error('checksum mismatch'));
+      expect(await useAlbertStore.getState().downloadAndStageAlbertUpdate()).toBe(false);
+      let s = useAlbertStore.getState();
+      expect(s.updaterStagedDir).toBeNull();
+      expect(s.updaterStagedVersion).toBeNull();
+      expect(s.updaterState.lastError).toMatch(/checksum/);
+
+      dl.mockResolvedValueOnce({ stagedDir: 'C:\new', version: '9.9.9' } as never);
+      expect(await useAlbertStore.getState().downloadAndStageAlbertUpdate()).toBe(true);
+      s = useAlbertStore.getState();
+      expect(s.updaterStagedDir).toBe('C:\new');
+    } finally {
+      useAlbertStore.setState({ updaterStagedDir: null, updaterStagedVersion: null, updaterState: before });
+      dl.mockRestore();
+      nodeSpy.mockRestore();
+    }
+  });
+});

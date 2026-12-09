@@ -692,8 +692,9 @@ export const SettingsModal: React.FC = () => {
                     disabled={updaterState.downloading}
                     onClick={() => {
                       void (async () => {
-                        await downloadAndStageAlbertUpdate();
-                        await armAlbertUpdateInstall();
+                        if (await downloadAndStageAlbertUpdate()) {
+                          await armAlbertUpdateInstall();
+                        }
                       })();
                     }}
                   >

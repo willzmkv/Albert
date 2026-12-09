@@ -1030,7 +1030,8 @@ interface AlbertStoreState {
 
   updateUpdaterConfig: (patch: Partial<UpdaterConfig>) => void;
   checkForAlbertUpdates: () => Promise<void>;
-  downloadAndStageAlbertUpdate: () => Promise<void>;
+  /** True when a package is staged and ready to arm; false (with updaterState.lastError) otherwise. */
+  downloadAndStageAlbertUpdate: () => Promise<boolean>;
   armAlbertUpdateInstall: () => Promise<void>;
   installLocalUpdatePackage: (zipPath?: string) => Promise<void>;
   dismissUpdaterBanner: () => void;
@@ -9291,13 +9292,16 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
 
   downloadAndStageAlbertUpdate: async () => {
     const manifest = get().updaterState.availableManifest;
-    if (!manifest || !isNodeAvailable()) return;
+    if (!manifest || !isNodeAvailable()) return false;
     const cfg = get().config.updater ?? {
       manifestUrl: DEFAULT_UPDATER_MANIFEST_URL,
       allowedHosts: [...DEFAULT_UPDATER_ALLOWED_HOSTS],
       autoCheckOnStartup: false,
     };
+    // A package staged earlier must never be armed after this download fails.
     set((s) => ({
+      updaterStagedDir: null,
+      updaterStagedVersion: null,
       updaterState: { ...s.updaterState, downloading: true, lastError: null },
     }));
     try {
@@ -9314,6 +9318,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
           `Atualização v${staged.version} pronta para instalação.`,
         ),
       }));
+      return true;
     } catch (err) {
       set((s) => ({
         updaterState: {
@@ -9322,6 +9327,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
           lastError: err instanceof Error ? err.message : String(err),
         },
       }));
+      return false;
     }
   },
 
