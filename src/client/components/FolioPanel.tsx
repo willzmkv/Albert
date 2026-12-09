@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bold,
   CheckSquare,
@@ -92,6 +92,22 @@ export const FolioPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
     setDraftMd(activeNote?.markdown ?? '');
     setRenaming(false);
   }, [activeNote?.file, activeNote?.markdown]);
+
+  // The debounced save below is cancelled by anything that changes the active note or unmounts the panel within 320 ms of
+  // typing; those paths call flushDraft() first so the last edit is never dropped.
+  const draftRef = useRef(draftMd);
+  const activeNoteRef = useRef(activeNote);
+  draftRef.current = draftMd;
+  activeNoteRef.current = activeNote;
+  const flushDraft = () => {
+    const note = activeNoteRef.current;
+    if (note && draftRef.current !== note.markdown) {
+      saveFolioActiveNote(draftRef.current);
+    }
+  };
+  const flushDraftRef = useRef(flushDraft);
+  flushDraftRef.current = flushDraft;
+  useEffect(() => () => flushDraftRef.current(), []);
 
   // Debounced autosave when editing
   useEffect(() => {
@@ -331,7 +347,10 @@ export const FolioPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
                   className="icon-btn"
                   title={tx('New note', 'Nova nota')}
                   aria-label={tx('New note', 'Nova nota')}
-                  onClick={() => createFolioNote(tx('New note', 'Nova nota'))}
+                  onClick={() => {
+                    flushDraft();
+                    createFolioNote(tx('New note', 'Nova nota'));
+                  }}
                 >
                   <Plus size={12} />
                 </button>
@@ -358,7 +377,10 @@ export const FolioPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
                         <button
                           type="button"
                           className="folio-note-select"
-                          onClick={() => selectFolioNote(note.file)}
+                          onClick={() => {
+                            if (!isActive) flushDraft();
+                            selectFolioNote(note.file);
+                          }}
                         >
                           <div className="folio-note-title">{note.title}</div>
                           {note.preview && (
@@ -533,6 +555,7 @@ export const FolioPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
                       onSubmit={(e) => {
                         e.preventDefault();
                         if (renameValue.trim()) {
+                          flushDraft();
                           renameFolioNote(activeNote.file, renameValue);
                         }
                         setRenaming(false);
