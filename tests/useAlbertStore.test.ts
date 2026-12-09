@@ -7157,3 +7157,38 @@ describe('Albert update download (B-09)', () => {
     }
   });
 });
+
+describe('effect slider queue vs. removal/reset (B-05)', () => {
+  it('a slider tick still queued behind an in-flight one is discarded when the effect is removed', async () => {
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(true);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const sent: number[] = [];
+    const paramSpy = vi.spyOn(cepBridge.hostApi, 'setClipEffectParam').mockImplementation(async (o) => {
+      sent.push(Number(o.value));
+      if (sent.length === 1) await gate;
+      return { ok: true };
+    });
+    const removeSpy = vi.spyOn(cepBridge.hostApi, 'removeClipEffect').mockResolvedValue({ ok: true } as never);
+    const setParam = (value: number) =>
+      useAlbertStore
+        .getState()
+        .setClipEffectParam({ clipNodeId: 'clip:b05', componentIndex: 2, paramIndex: 0, kind: 'number', value });
+    const getFx = vi.spyOn(cepBridge.hostApi, 'getClipEffectsState').mockResolvedValue({ hasSequence: false } as never);
+    try {
+      const first = setParam(10);
+      const second = setParam(20); // queued behind the in-flight tick
+      await useAlbertStore.getState().removeClipEffect(2);
+      release();
+      await Promise.all([first, second]);
+      expect(sent).toEqual([10]);
+    } finally {
+      getFx.mockRestore();
+      paramSpy.mockRestore();
+      removeSpy.mockRestore();
+      cepSpy.mockRestore();
+    }
+  });
+});

@@ -1079,6 +1079,28 @@ function recordInitialBaselines(state: ClipEffectsSelectionState | null | undefi
   }
 }
 
+/** Removing an effect shifts the later component indices: shift their recorded baselines too (or drop all with null). */
+function shiftInitialBaselinesAfterRemoval(clipNodeId: string, removedIndex: number | null): void {
+  const clipMap = initialEffectBaselinesByClip.get(clipNodeId);
+  if (!clipMap) return;
+  if (removedIndex === null) {
+    initialEffectBaselinesByClip.delete(clipNodeId);
+    return;
+  }
+  const next = new Map<string, ClipEffectComponentInfo>();
+  for (const [key, comp] of clipMap.entries()) {
+    const sep = key.indexOf(':');
+    const idx = Number(key.slice(0, sep));
+    if (!Number.isFinite(idx) || idx === removedIndex) continue;
+    if (idx < removedIndex) {
+      next.set(key, comp);
+    } else {
+      next.set(`${idx - 1}${key.slice(sep)}`, { ...comp, componentIndex: idx - 1 });
+    }
+  }
+  initialEffectBaselinesByClip.set(clipNodeId, next);
+}
+
 function getRecordedBaselineComp(
   clipNodeId: string | null | undefined,
   comp: ClipEffectComponentInfo,
@@ -1089,20 +1111,31 @@ function getRecordedBaselineComp(
   return clipMap.get(`${comp.componentIndex}:${comp.matchName || comp.displayName}`);
 }
 
+/**
+ * Cancels what a slider drag still has queued for effect channels (the settled refresh and the next unsent tick), so it
+ * cannot overwrite a reset, removal or history jump that just happened. Without `componentIndex` it covers every
+ * channel (used when component indices shift: remove, reorder).
+ */
 function clearPendingEffectsChannelRefresh(
-  componentIndex: number,
+  componentIndex?: number,
   paramIndex?: number,
 ): void {
   for (const [key, ch] of coalescedChannels.entries()) {
     if (!key.startsWith('fx:')) continue;
+    // key = fx:<clipNodeId>:<componentIndex>:<paramIndex>; the node id may itself contain ':'
     const parts = key.split(':');
-    const cIdx = Number(parts[2]);
-    const pIdx = Number(parts[3]);
-    if (cIdx !== componentIndex) continue;
+    const cIdx = Number(parts[parts.length - 2]);
+    const pIdx = Number(parts[parts.length - 1]);
+    if (componentIndex !== undefined && cIdx !== componentIndex) continue;
     if (paramIndex !== undefined && pIdx !== paramIndex) continue;
     if (ch.refreshTimer) {
       clearTimeout(ch.refreshTimer);
       ch.refreshTimer = null;
+    }
+    if (ch.pending) {
+      const waiters = ch.pending.waiters;
+      ch.pending = null;
+      for (const w of waiters) w.resolve();
     }
   }
 }
@@ -6586,8 +6619,10 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   removeClipEffect: async (componentIndex) => {
     const clipNodeId = get().clipEffectsState?.clipNodeId ?? undefined;
     set({ errorMessage: null });
+    clearPendingEffectsChannelRefresh();
     try {
       const res = await hostApi.removeClipEffect({ clipNodeId, componentIndex });
+      if (clipNodeId) shiftInitialBaselinesAfterRemoval(clipNodeId, componentIndex);
       if (clipNodeId) {
         const prefix = `${clipNodeId}:${componentIndex}:`;
         for (const key of Object.keys(get().curveMetaByClip)) {
@@ -6728,6 +6763,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     if (orderedComponentIndices.length < 2) return;
     const fxState = get().clipEffectsState;
     const clipNodeId = fxState?.clipNodeId ?? undefined;
+    clearPendingEffectsChannelRefresh();
     const cachedInterps: Record<string, Array<{ ticks: string; interp: number }>> = {};
     if (fxState) {
       for (const comp of fxState.components) {
@@ -6749,6 +6785,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         orderedComponentIndices,
         ...(Object.keys(cachedInterps).length > 0 ? { cachedInterps } : {}),
       });
+      if (clipNodeId) shiftInitialBaselinesAfterRemoval(clipNodeId, null);
       return pickLocale(
         get().config.language,
         `Effect order updated in Premiere (${res.reorderedCount} effect(s)).`,
