@@ -99,3 +99,13 @@ describe('asset watch', () => {
     expect(assetFolderFor('Transições')).toBe('AC - Transições');
   });
 });
+
+describe('cleanAssetName', () => {
+  it('drops the resolution and author some packs append', async () => {
+    const { cleanAssetName, assetNameFor } = await import('../src/shared/assetWatch');
+    expect(cleanAssetName('Generated Light Leak 1 (d6af88dd) 3840x2160 by Mister Horse')).toBe('Generated Light Leak 1 (d6af88dd)');
+    expect(cleanAssetName('Film 1 (323c92d5)')).toBe('Film 1 (323c92d5)');
+    expect(cleanAssetName('Clip 1920x1080')).toBe('Clip');
+    expect(assetNameFor([{ nodeId: 'a', name: 'Leak (ab12) 3840x2160 by X', kind: 'video', track: 'V1', startTicks: '0', endTicks: '5' }])).toBe('Leak (ab12)');
+  });
+});

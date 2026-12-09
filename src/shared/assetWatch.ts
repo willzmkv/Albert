@@ -53,10 +53,15 @@ function earliest(clips: WatchedClip[]): WatchedClip | undefined {
  * earliest clip of any kind with one. Returns '' when every clip has a generic name (the caller then derives a
  * name from the content).
  */
+/** Some packs name their clips "Light Leak 1 (d6af88dd) 3840x2160 by Mister Horse": the resolution and author are noise. */
+export function cleanAssetName(name: string): string {
+  return name.replace(/\s+\d{3,4}x\d{3,4}(?:\s+by\s+.+)?$/i, '').trim();
+}
+
 export function assetNameFor(clips: WatchedClip[]): string {
   const meaningful = clips.filter((c) => !isGenericAssetName(c.name));
   const video = earliest(meaningful.filter((c) => c.kind === 'video'));
-  return (video ?? earliest(meaningful))?.name.trim() ?? '';
+  return cleanAssetName((video ?? earliest(meaningful))?.name ?? '');
 }
 
 /** Effects every graphic carries; they say nothing about which transition it is. */

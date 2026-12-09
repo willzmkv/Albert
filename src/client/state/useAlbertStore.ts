@@ -114,6 +114,7 @@ import { releaseWhenSettled, withTimeout } from '../withTimeout';
 import {
   assetFolderFor,
   assetNameFor,
+  cleanAssetName,
   burstSignature,
   classifyAsset,
   deriveGraphicName,
@@ -2349,6 +2350,14 @@ function repairGenericTrayNames(get: () => AlbertStoreState): void {
           .map((t) => t.name),
       );
     }
+    if (imported && cleanAssetName(name) !== name) {
+      name = uniqueTrayName(
+        cleanAssetName(name),
+        get()
+          .traysItems.filter((t) => t.id !== tray.id)
+          .map((t) => t.name),
+      );
+    }
     const folder = imported
       ? assetFolderFor(
           classifyAsset(
@@ -2400,6 +2409,16 @@ async function assetWatchTick(
     // Never skip an asset because its name is taken (Animation Composer graphics are all called "Graphic"):
     // capture it, then give it a meaningful, unique name.
     const named = assetNameFor(fresh);
+    if (named && get().traysItems.some((t) => t.folder.startsWith('AC - ') && t.name.toLowerCase() === named.toLowerCase())) {
+      // the same asset (its name carries a unique hash) was saved before
+      assetWatchPatch(set, get, {
+        skipped: get().assetWatch.skipped + 1,
+        lastName: named,
+        message: pickLocale(lang, `"${named}" was already saved.`, `"${named}" já estava salvo.`),
+      });
+      if (get().assetWatch.removeAfter) await hostApi.removeClipsByNodeIds(ids);
+      return;
+    }
     const provisional = named || 'Graphic';
     await hostApi.selectClipsByNodeIds(ids);
     await new Promise((resolve) => setTimeout(resolve, 350));
