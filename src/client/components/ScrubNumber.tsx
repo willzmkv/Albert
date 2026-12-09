@@ -5,6 +5,7 @@ import {
   formatScrubValue,
   parseTypedNumber,
   scrubbedValue,
+  steppedValue,
 } from '../scrubMath';
 
 interface ScrubNumberProps {
@@ -113,6 +114,19 @@ export const ScrubNumber: React.FC<ScrubNumberProps> = ({
     }
   };
 
+  // A cancelled gesture (focus loss, system interruption) is not a release: put the start value back, never open typing.
+  const onPointerCancel = () => {
+    const d = dragRef.current;
+    dragRef.current = null;
+    if (trailingRef.current) {
+      clearTimeout(trailingRef.current);
+      trailingRef.current = null;
+    }
+    if (!d) return;
+    setDraft(null);
+    if (d.moved) commit(d.startValue);
+  };
+
   const finishTyping = (accept: boolean) => {
     setTyping(false);
     if (!accept) return;
@@ -154,14 +168,14 @@ export const ScrubNumber: React.FC<ScrubNumberProps> = ({
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
-      onPointerCancel={onPointerUp}
+      onPointerCancel={onPointerCancel}
       onKeyDown={(e) => {
         if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
           e.preventDefault();
-          commit(clampToRange(value + step * (e.shiftKey ? 10 : 1), { min, max }));
+          commit(steppedValue(shown, 1, { min, max, step }, e.shiftKey));
         } else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') {
           e.preventDefault();
-          commit(clampToRange(value - step * (e.shiftKey ? 10 : 1), { min, max }));
+          commit(steppedValue(shown, -1, { min, max, step }, e.shiftKey));
         } else if (e.key === 'Enter') {
           setText(formatScrubValue(value, step));
           setTyping(true);

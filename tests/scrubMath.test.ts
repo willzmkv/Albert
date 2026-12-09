@@ -5,6 +5,7 @@ import {
   parseTypedNumber,
   roundToStep,
   scrubbedValue,
+  steppedValue,
 } from '../src/client/scrubMath';
 
 describe('scrubMath', () => {
@@ -47,5 +48,13 @@ describe('scrubMath', () => {
     expect(formatScrubValue(6.5, 0.1)).toBe('6.5');
     expect(formatScrubValue(0.25, 0.05)).toBe('0.25');
     expect(formatScrubValue(Number.NaN, 1)).toBe('');
+  });
+
+  it('nudges from the displayed value, rounded to the step and clamped (B-11)', () => {
+    const range = { min: 0, max: 1, step: 0.1 };
+    expect(steppedValue(0.2, 1, range)).toBe(0.3); // not 0.30000000000000004
+    expect(steppedValue(0.95, 1, range)).toBe(1);
+    expect(steppedValue(0.3, -1, range, true)).toBe(0);
+    expect(steppedValue(5, 1, { step: 1 }, true)).toBe(15);
   });
 });

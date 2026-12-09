@@ -7208,9 +7208,9 @@ describe('selection / animated property reads (B-07)', () => {
         editableClips: [],
         truncatedCount: 0,
       }) as never;
-    const gates: Array<(v: unknown) => void> = [];
+    const gates: Array<(v: never) => void> = [];
     const selSpy = vi.spyOn(cepBridge.hostApi, 'getSelectionState').mockImplementation(
-      () => new Promise((resolve) => gates.push(resolve)),
+      () => new Promise((resolve) => gates.push(resolve as (v: never) => void)),
     );
     try {
       const older = useAlbertStore.getState().refreshSelection();

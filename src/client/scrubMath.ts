@@ -35,6 +35,11 @@ export function scrubbedValue(
   return clampToRange(roundToStep(start + dx * range.step * factor, range.step * (modifiers.fine ? 0.1 : 1)), range);
 }
 
+/** Keyboard nudge from what is on screen (not a stale prop): one step, ten with Shift, rounded and clamped. */
+export function steppedValue(current: number, direction: 1 | -1, range: ScrubRange, shift = false): number {
+  return clampToRange(roundToStep(current + direction * range.step * (shift ? 10 : 1), range.step), range);
+}
+
 /** Parses what the user typed, accepting a decimal comma ("1,5"). Returns null when it is not a number. */
 export function parseTypedNumber(text: string): number | null {
   const cleaned = text.trim().replace(/\s+/g, '').replace(',', '.');
