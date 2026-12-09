@@ -1,5 +1,6 @@
 import { filePathToUrl } from './cepBridge';
 import { getNodeModule } from '../node/fsBridge';
+import { thumbnailPathFor } from '../shared/trayBrowse';
 
 function loadImage(url: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -31,7 +32,7 @@ export async function downscaleFramesToThumbnails(frames: string[], width: numbe
       ctx.drawImage(img, 0, 0, width, height);
       const base64 = canvas.toDataURL('image/jpeg', 0.82).split(',')[1] ?? '';
       if (!base64) continue;
-      const target = frame.replace(/f(\d+)\.png$/i, 't$1.jpg');
+      const target = thumbnailPathFor(frame);
       fs.writeFileSync(target, Buffer.from(base64, 'base64'));
       try {
         fs.unlinkSync(frame);

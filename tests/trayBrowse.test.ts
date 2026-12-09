@@ -4,6 +4,7 @@ import {
   buildTrayBrowseGroups,
   trayNeedsPreview,
   trayTimelineRange,
+  thumbnailPathFor,
   isTrayBrowsePath,
   trayBrowseItems,
   trayPosterFrame,
@@ -91,5 +92,19 @@ describe('Tray preview range', () => {
     expect(trayNeedsPreview(tray('a', 'AC - X', ['C:/p/f00.png']))).toBe(true);
     expect(trayNeedsPreview(tray('a', 'AC - X', ['C:/p/t00.jpg']))).toBe(false);
     expect(trayNeedsPreview(tray('a', 'Geral'))).toBe(false);
+  });
+});
+
+describe('thumbnailPathFor', () => {
+  it('maps fNN.png to tNN.jpg', () => {
+    expect(thumbnailPathFor('C:/p/tray-1/f03.png')).toBe('C:/p/tray-1/t03.jpg');
+    expect(thumbnailPathFor('C:\\p\\tray-1\\f11.PNG')).toBe('C:\\p\\tray-1\\t11.jpg');
+  });
+
+  it('never returns the frame itself (jpg frames, other names)', () => {
+    for (const frame of ['C:/p/f03.jpg', 'C:/p/t03.jpg', 'C:/p/other.png', 'C:/p/other.jpg', 'f00.jpg']) {
+      expect(thumbnailPathFor(frame).toLowerCase()).not.toBe(frame.toLowerCase());
+      expect(thumbnailPathFor(frame)).toMatch(/\.jpg$/);
+    }
   });
 });

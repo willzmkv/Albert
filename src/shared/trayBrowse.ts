@@ -86,3 +86,17 @@ export function trayNeedsPreview(tray: TrayItem): boolean {
   const frames = tray.preview?.frames ?? [];
   return frames.length === 0 || frames.some((f) => /\.png$/i.test(f));
 }
+
+/**
+ * Where the thumbnail of an exported preview frame goes: `f03.png` -> `t03.jpg`. Always a different path from the
+ * frame itself, so the cleanup that deletes the full-size frame can never delete the thumbnail just written (a `.jpg`
+ * frame, or a name that is not `fNN`, would otherwise map onto itself).
+ */
+export function thumbnailPathFor(frame: string): string {
+  const stem = frame.replace(/\.[^./\\]+$/, '');
+  const isFrameName = /(^|[/\\])f\d+$/i.test(stem);
+  const base = isFrameName ? stem.replace(/f(\d+)$/i, 't$1') : stem + '-thumb';
+  let target = base + '.jpg';
+  if (target.toLowerCase() === frame.toLowerCase()) target = stem + '-thumb.jpg';
+  return target;
+}
