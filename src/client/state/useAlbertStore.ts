@@ -2279,7 +2279,7 @@ function assetWatchPatch(
 const TRAY_PREVIEW_FRAMES = 12;
 const TRAY_PREVIEW_WIDTH = 320;
 
-/** Premiere 27 exports frames only through UXP (Exporter.exportSequenceFrame); returns the files that exist. */
+/** Fallback exporter through the UXP bridge (Exporter.exportSequenceFrame); returns the files that exist. */
 async function exportPreviewFramesViaUxp(dir: string, startTicks: number, endTicks: number): Promise<string[]> {
   try {
     if (!isNodeAvailable() || !isUxpBridgeConnected()) return [];
@@ -2313,11 +2313,10 @@ async function generateTrayPreview(
   endTicks: number,
 ): Promise<boolean> {
   const dir = `${getDefaultDataDir().replace(/\\/g, '/')}/Trays/previews/${trayId}`;
-  let frames = await exportPreviewFramesViaUxp(dir, startTicks, endTicks);
+  const res = await hostApi.exportFramesAcrossRange({ dir, startTicks, endTicks, count: TRAY_PREVIEW_FRAMES, prefix: 'f' });
+  let frames = res.ok ? res.frames : [];
   if (frames.length === 0) {
-    // QE exportFramePNG: works on older Premiere builds only
-    const res = await hostApi.exportFramesAcrossRange({ dir, startTicks, endTicks, count: TRAY_PREVIEW_FRAMES, prefix: 'f' });
-    frames = res.ok ? res.frames : [];
+    frames = await exportPreviewFramesViaUxp(dir, startTicks, endTicks);
   }
   if (frames.length === 0) return false;
   const latest = get().traysItems.find((t) => t.id === trayId);

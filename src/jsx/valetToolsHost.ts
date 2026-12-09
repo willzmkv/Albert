@@ -27,6 +27,7 @@ import { isTrackIntervalFree, type ClipInterval } from './trackUtils';
 declare var app: any;
 declare var qe: any;
 declare var File: any;
+declare var $: any;
 
 var VALET_TICKS_PER_SEC = 254016000000;
 var TRACK_EPS_SEC = 1e-9;
@@ -965,8 +966,14 @@ function ensureFolderForFile(targetFilePath: string): void {
   } catch (eDir) {}
 }
 
+/** Premiere on Windows rejects forward slashes in exportFramePNG ("Unknown error exception"); it wants backslashes. */
+function toNativeExportPath(p: string): string {
+  var isWindows = typeof $ !== 'undefined' && $ && typeof $.os === 'string' && $.os.indexOf('Windows') >= 0;
+  return isWindows ? p.replace(/\//g, '\\') : p;
+}
+
 function exportFramePngAtTimecode(qeSeq: any, tc: string, outputPath: string): boolean {
-  var baseNoPng = outputPath.replace(/\.png$/i, '');
+  var baseNoPng = toNativeExportPath(outputPath.replace(/\.png$/i, ''));
   var exportedOk = false;
   try {
     var expRet1 = qeSeq.exportFramePNG(tc, baseNoPng);
@@ -975,7 +982,7 @@ function exportFramePngAtTimecode(qeSeq: any, tc: string, outputPath: string): b
 
   if (!exportedOk) {
     try {
-      var expRet2 = qeSeq.exportFramePNG(tc, outputPath);
+      var expRet2 = qeSeq.exportFramePNG(tc, toNativeExportPath(outputPath));
       exportedOk = typeof File === 'undefined' ? expRet2 !== false : finalizeExportedPng(outputPath, outputPath + '.png');
     } catch (eExp2) {}
   }
