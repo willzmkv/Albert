@@ -1794,14 +1794,47 @@
     return null;
   }
 
+  /**
+   * fetch that gives up after `ms`: when the panel's local server restarts, a request on the dead connection never
+   * settles and would freeze the heartbeat/queue loops for good.
+   */
+  function fetchWithTimeout(url, opts, ms) {
+    return new Promise(function (resolve, reject) {
+      var done = false;
+      var timer = setTimeout(function () {
+        if (done) return;
+        done = true;
+        reject(new Error('fetch timeout'));
+      }, ms);
+      fetch(url, opts).then(
+        function (resp) {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve(resp);
+        },
+        function (err) {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          reject(err);
+        }
+      );
+    });
+  }
+
   async function postEndpointJson(ep, routePath, bodyObj) {
     var headers = { 'Content-Type': 'application/json' };
     if (ep.token) headers['x-albert-token'] = ep.token;
-    return await fetch('http://localhost:' + ep.port + routePath, {
-      method: 'POST',
-      headers: headers,
-      body: JSON.stringify(bodyObj)
-    });
+    return await fetchWithTimeout(
+      'http://localhost:' + ep.port + routePath,
+      {
+        method: 'POST',
+        headers: headers,
+        body: JSON.stringify(bodyObj)
+      },
+      5000
+    );
   }
 
   async function sendHeartbeats(lfs, storage, bridgeDir, bridgeFolder) {
@@ -1935,9 +1968,10 @@
       try {
         var headers = {};
         if (ep.token) headers['x-albert-token'] = ep.token;
-        var resp = await fetch(
+        var resp = await fetchWithTimeout(
           'http://localhost:' + ep.port + '/poll?timeoutMs=' + POLL_TIMEOUT_MS,
-          { method: 'GET', headers: headers }
+          { method: 'GET', headers: headers },
+          POLL_TIMEOUT_MS + 5000
         );
         clearEndpointHttpFailure();
         if (resp && resp.status === 200) {
