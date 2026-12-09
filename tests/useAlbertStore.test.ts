@@ -7060,3 +7060,29 @@ describe('import watch start/stop races (B-06)', () => {
     }
   });
 });
+
+describe('MOGRT Bricks drag end (B-04)', () => {
+  const item = { id: 'm1', kind: 'mogrt', name: 'Title', path: 'C:\t\Title.mogrt' } as never;
+
+  const run = async (droppedInsideAlbert: boolean) => {
+    const cepSpy = vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(false);
+    const dropSpy = vi.spyOn(cepBridge.hostApi, 'dropBricks').mockResolvedValue({ clipNodeId: null } as never);
+    const tmp = path.join(suiteLocalAppDataDir, `drag-${droppedInsideAlbert}.albertbricks`);
+    fs.writeFileSync(tmp, 'x');
+    try {
+      await useAlbertStore.getState().finishBricksDrop(item, { tempBricksPath: tmp, droppedInsideAlbert });
+      return { dropped: dropSpy.mock.calls.length, tempLeft: fs.existsSync(tmp) };
+    } finally {
+      dropSpy.mockRestore();
+      cepSpy.mockRestore();
+    }
+  };
+
+  it('places the MOGRT and removes the temp .albertbricks after a drop on the timeline', async () => {
+    expect(await run(false)).toEqual({ dropped: 1, tempLeft: false });
+  });
+
+  it('places nothing but still removes the temp file when dropped back onto Albert', async () => {
+    expect(await run(true)).toEqual({ dropped: 0, tempLeft: false });
+  });
+});

@@ -632,7 +632,10 @@ interface AlbertStoreState {
   captureMogrtCardPreview: (item: AssetItem) => Promise<void>;
   insertAsset: (item: AssetItem, replaceSelected?: boolean) => Promise<void>;
   prepareBricksDrag: (item: AssetItem) => string | null;
-  finishBricksDrop: (item: AssetItem) => Promise<void>;
+  finishBricksDrop: (
+    item: AssetItem,
+    opts?: { tempBricksPath?: string | null; droppedInsideAlbert?: boolean },
+  ) => Promise<void>;
 
   refreshSelection: () => Promise<void>;
   updatePropertyValue: (
@@ -4667,9 +4670,10 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     });
   },
 
-  finishBricksDrop: async (item) => {
+  finishBricksDrop: async (item, opts) => {
     const { config } = get();
     try {
+      if (opts?.droppedInsideAlbert) return; // dropped back onto Albert, not on the timeline: nothing to place
       const dropRes = await hostApi.dropBricks({
         mogrtPath: item.path,
         withAudio: config.includeAudioOnInsert,
@@ -4702,6 +4706,8 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       }
     } catch (err) {
       set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    } finally {
+      if (opts?.tempBricksPath) removeBricksTempFileSafe(opts.tempBricksPath);
     }
   },
 

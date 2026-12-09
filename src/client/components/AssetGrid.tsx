@@ -86,6 +86,23 @@ const AssetCard: React.FC<{ item: AssetItem; selected: boolean; onSelect: (id: s
 
   const canDrag = item.kind !== 'mogrt' || bricksEnabled;
 
+  const bricksDragRef = useRef<{ tempBricksPath: string; droppedInsideAlbert: boolean } | null>(null);
+
+  useEffect(() => {
+    const handleDocumentDrop = () => {
+      if (bricksDragRef.current) bricksDragRef.current.droppedInsideAlbert = true;
+    };
+    document.addEventListener('drop', handleDocumentDrop, true);
+    return () => {
+      document.removeEventListener('drop', handleDocumentDrop, true);
+      // Unmounted mid-drag: still drop the temp .albertbricks file, never place anything.
+      const pending = bricksDragRef.current;
+      bricksDragRef.current = null;
+      if (pending) finishBricksDrop(item, { tempBricksPath: pending.tempBricksPath, droppedInsideAlbert: true }).catch(() => {});
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const handleDragStart = (e: React.DragEvent) => {
     e.stopPropagation();
     if (item.kind === 'mogrt') {
@@ -94,6 +111,7 @@ const AssetCard: React.FC<{ item: AssetItem; selected: boolean; onSelect: (id: s
         e.preventDefault();
         return;
       }
+      bricksDragRef.current = { tempBricksPath: bricksPath, droppedInsideAlbert: false };
       e.dataTransfer.setData('com.adobe.cep.dnd.file.0', bricksPath);
     } else {
       e.dataTransfer.setData('com.adobe.cep.dnd.file.0', item.path);
@@ -102,8 +120,13 @@ const AssetCard: React.FC<{ item: AssetItem; selected: boolean; onSelect: (id: s
   };
 
   const handleDragEnd = () => {
-    if (item.kind === 'mogrt' && bricksEnabled) {
-      finishBricksDrop(item).catch(() => {});
+    const drag = bricksDragRef.current;
+    bricksDragRef.current = null;
+    if (item.kind === 'mogrt' && (bricksEnabled || drag)) {
+      finishBricksDrop(item, {
+        tempBricksPath: drag?.tempBricksPath ?? null,
+        droppedInsideAlbert: drag?.droppedInsideAlbert ?? false,
+      }).catch(() => {});
     }
   };
 

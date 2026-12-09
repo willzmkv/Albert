@@ -138,6 +138,34 @@ export const WorkspaceCommandBar: React.FC = () => {
     itemId: string;
   } | null>(null);
 
+  // A tray dropped back onto Albert itself is not a drop on the timeline: mark it so dragend does not call dropBricksTray,
+  // and never leave the temp .albertbricks behind if the bar unmounts mid-drag.
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const handleDocumentDrop = () => {
+      if (activeTrayDragRef.current) {
+        activeTrayDragRef.current.droppedInsideAlbert = true;
+      }
+    };
+    document.addEventListener('drop', handleDocumentDrop, true);
+    return () => {
+      document.removeEventListener('drop', handleDocumentDrop, true);
+      if (dragPassthroughRafRef.current && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(dragPassthroughRafRef.current);
+        dragPassthroughRafRef.current = null;
+      }
+      const pending = activeTrayDragRef.current;
+      activeTrayDragRef.current = null;
+      if (pending) {
+        void finishTrayBricksDrop({
+          tray: pending.tray,
+          tempBricksPath: pending.tempBricksPath,
+          droppedInsideAlbert: true,
+        }).catch(() => {});
+      }
+    };
+  }, [finishTrayBricksDrop]);
+
   const measureWorkspaceViewport = () => {
     const hostEl =
       typeof document !== 'undefined'
