@@ -28,7 +28,7 @@ function resolveImgSrc(notebookDir: string | null, rawSrc: string): string {
   if (!notebookDir) return s;
   const normBase = notebookDir.replace(/\\/g, '/').replace(/\/+$/, '');
   const cleanRel = s.replace(/\\/g, '/').replace(/^\/+/, '');
-  return `file:///${normBase}/${cleanRel}`;
+  return encodeURI(`file:///${normBase}/${cleanRel}`).replace(/#/g, '%23');
 }
 
 interface AutoWrapBlockTextareaProps {
@@ -121,6 +121,18 @@ export const FolioRichEditor: React.FC<FolioRichEditorProps> = ({
   const editorRootRef = useRef<HTMLDivElement | null>(null);
   const blockRefs = useRef<Map<number, HTMLTextAreaElement>>(new Map());
   const doc = React.useMemo(() => markdownToDoc(markdown), [markdown]);
+  // Image import awaits the disk: read the document/focus as they are when it finishes, not as they were at the drop.
+  const docRef = useRef(doc);
+  const focusedBlockRef = useRef(focusedBlock);
+  const mountedRef = useRef(true);
+  docRef.current = doc;
+  focusedBlockRef.current = focusedBlock;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // Trigger textarea re-measure whenever container width changes (splits, window resize, sidebar toggle)
   useEffect(() => {
@@ -346,14 +358,15 @@ export const FolioRichEditor: React.FC<FolioRichEditorProps> = ({
         reader.onload = async () => {
           if (typeof reader.result !== 'string') return;
           const relPath = await onImportImageSrc(reader.result, file.name.replace(/\.[^.]+$/, ''));
-          if (relPath) {
-            const blocks = doc.blocks.slice();
-            blocks.splice(focusedBlock + 1, 0, {
+          if (relPath && mountedRef.current) {
+            const latestDoc = docRef.current;
+            const blocks = latestDoc.blocks.slice();
+            blocks.splice(Math.min(focusedBlockRef.current + 1, blocks.length), 0, {
               type: 'p',
               inline: [{ t: 'img', src: relPath, alt: file.name }],
               line: blocks.length,
             });
-            onChangeMarkdown(docToMarkdown({ ...doc, blocks }));
+            onChangeMarkdown(docToMarkdown({ ...latestDoc, blocks }));
           }
         };
         reader.readAsDataURL(file);
