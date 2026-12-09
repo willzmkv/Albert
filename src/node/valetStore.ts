@@ -6,7 +6,7 @@ import type {
   ValetSlotAction,
   ValetToolId,
 } from '../shared/types';
-import { backupCorruptFile, isPlainObject, isSafeRecordKey, readJsonSafe, writeAtomicJson } from './atomicFs';
+import { backupCorruptFile, isPlainObject, isSafeRecordKey, readJsonResilient, writeAtomicJson } from './atomicFs';
 import { getDefaultDataDir } from './configStore';
 import { getNodeModule } from './fsBridge';
 
@@ -626,6 +626,7 @@ export interface ValetStoreOptions {
 /** Manages Valet profiles, button pinning, ordering, and profile import/export on disk. */
 export class ValetStore {
   public readonly dataDir: string;
+  private lastGoodProfiles: ValetProfile[] | null = null;
 
   constructor(options: ValetStoreOptions = {}) {
     this.dataDir = options.dataDir ?? getDefaultDataDir();
@@ -636,36 +637,64 @@ export class ValetStore {
     return path.join(this.dataDir, VALET_PROFILES_FILE);
   }
 
-  public loadProfiles(): ValetProfile[] {
-    const fs = getNodeModule('fs');
+  private loadProfilesInternal(forMutation: boolean): ValetProfile[] {
     const file = this.filePath();
-    if (!fs.existsSync(file)) {
+    const res = readJsonResilient(file);
+
+    if (res.status === 'missing') {
       const defaults = createDefaultValetProfiles();
       writeAtomicJson(file, defaults);
+      this.lastGoodProfiles = cloneProfiles(defaults);
       return cloneProfiles(defaults);
     }
 
-    const raw = readJsonSafe(file);
-    if (raw === undefined) {
-      backupCorruptFile(file);
+    if (res.status === 'io-error') {
+      if (forMutation) {
+        throw res.error instanceof Error
+          ? res.error
+          : new Error('Could not read valet-profiles.json');
+      }
+      return this.lastGoodProfiles
+        ? cloneProfiles(this.lastGoodProfiles)
+        : cloneProfiles(createDefaultValetProfiles());
     }
-    const sanitized = sanitizeProfileList(raw);
+
+    if (res.status === 'corrupt') {
+      backupCorruptFile(file);
+      const defaults = createDefaultValetProfiles();
+      writeAtomicJson(file, defaults);
+      this.lastGoodProfiles = cloneProfiles(defaults);
+      return cloneProfiles(defaults);
+    }
+
+    const sanitized = sanitizeProfileList(res.data);
     if (sanitized.length === 0) {
-      if (raw !== undefined && !Array.isArray(raw)) {
+      if (!(Array.isArray(res.data) && res.data.length === 0)) {
         backupCorruptFile(file);
       }
       const defaults = createDefaultValetProfiles();
       writeAtomicJson(file, defaults);
+      this.lastGoodProfiles = cloneProfiles(defaults);
       return cloneProfiles(defaults);
     }
 
+    this.lastGoodProfiles = cloneProfiles(sanitized);
     return cloneProfiles(sanitized);
+  }
+
+  public loadProfiles(): ValetProfile[] {
+    return this.loadProfilesInternal(false);
+  }
+
+  private loadProfilesForMutation(): ValetProfile[] {
+    return this.loadProfilesInternal(true);
   }
 
   public saveProfiles(profiles: ValetProfile[]): ValetProfile[] {
     const sanitized = sanitizeProfileList(profiles);
     const next = sanitized.length > 0 ? sanitized : createDefaultValetProfiles();
     writeAtomicJson(this.filePath(), next);
+    this.lastGoodProfiles = cloneProfiles(next);
     return cloneProfiles(next);
   }
 
@@ -692,7 +721,7 @@ export class ValetStore {
       throw new Error('Nome do perfil do Valet nao pode ser vazio.');
     }
 
-    const profiles = this.loadProfiles();
+    const profiles = this.loadProfilesForMutation();
     const source = opts?.copyFromProfileId
       ? this.findProfileById(profiles, opts.copyFromProfileId)
       : undefined;
@@ -726,7 +755,7 @@ export class ValetStore {
       throw new Error('Perfil do Valet invalido.');
     }
 
-    const profiles = this.loadProfiles();
+    const profiles = this.loadProfilesForMutation();
     const idx = this.findProfileIndexById(profiles, sanitized.id);
     if (idx >= 0) {
       profiles[idx] = { ...sanitized, id: profiles[idx].id };
@@ -739,7 +768,7 @@ export class ValetStore {
   }
 
   public deleteProfile(profileId: string): ValetProfile[] {
-    const profiles = this.loadProfiles();
+    const profiles = this.loadProfilesForMutation();
     const matched = this.findProfileById(profiles, profileId);
     if (!matched) {
       throw new Error(`Perfil do Valet nao encontrado: ${profileId}`);
@@ -753,7 +782,7 @@ export class ValetStore {
   }
 
   public upsertButton(profileId: string, button: ValetButtonDef): ValetProfile {
-    const profiles = this.loadProfiles();
+    const profiles = this.loadProfilesForMutation();
     const profile = this.findProfileById(profiles, profileId);
     if (!profile) {
       throw new Error(`Perfil do Valet nao encontrado: ${profileId}`);
@@ -781,7 +810,7 @@ export class ValetStore {
   }
 
   public removeButton(profileId: string, buttonId: string): ValetProfile {
-    const profiles = this.loadProfiles();
+    const profiles = this.loadProfilesForMutation();
     const profile = this.findProfileById(profiles, profileId);
     if (!profile) {
       throw new Error(`Perfil do Valet nao encontrado: ${profileId}`);
@@ -795,7 +824,7 @@ export class ValetStore {
   }
 
   public reorderButtons(profileId: string, orderedIds: string[]): ValetProfile {
-    const profiles = this.loadProfiles();
+    const profiles = this.loadProfilesForMutation();
     const profile = this.findProfileById(profiles, profileId);
     if (!profile) {
       throw new Error(`Perfil do Valet nao encontrado: ${profileId}`);
@@ -931,7 +960,7 @@ export class ValetStore {
       throw new Error('Nenhum botao valido encontrado no perfil Valet importado.');
     }
 
-    const profiles = this.loadProfiles();
+    const profiles = this.loadProfilesForMutation();
     const existingIdx = explicitTargetId
       ? this.findProfileIndexById(profiles, explicitTargetId)
       : -1;

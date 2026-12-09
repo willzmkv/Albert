@@ -807,4 +807,57 @@ describe('ConfigStore', () => {
     }).getUiState();
     expect(reloaded).toEqual(partial);
   });
+
+  it('refuses mutating secondary stores on transient EBUSY io-error instead of overwriting user data (A-04)', () => {
+    const dataDir = path.join(tmpDir, 'data-ebusy-mutators');
+    const store = new ConfigStore({
+      dataDir,
+      defaultLibraryCandidates: [],
+    });
+
+    store.toggleFavorite('existing-fav');
+    store.saveEffectPreset({
+      id: 'fx-1',
+      name: 'Look',
+      folderPath: 'Custom',
+      source: 'albert',
+      components: [],
+      createdAt: '2026-12-09T00:00:00.000Z',
+    });
+    store.updateUiState({ browseSidebarWidth: 360 });
+
+    const favPath = path.join(dataDir, 'favorites.json');
+    const fxPath = path.join(dataDir, 'effect-presets.json');
+    const uiPath = path.join(dataDir, 'ui-state.json');
+    const favBefore = fs.readFileSync(favPath, 'utf8');
+    const fxBefore = fs.readFileSync(fxPath, 'utf8');
+    const uiBefore = fs.readFileSync(uiPath, 'utf8');
+
+    const realReadFileSync = fs.readFileSync.bind(fs);
+    const readSpy = vi.spyOn(fs, 'readFileSync').mockImplementation((...args) => {
+      const target = String(args[0]);
+      if (target === favPath || target === fxPath || target === uiPath) {
+        const err = new Error('EBUSY: resource busy or locked') as NodeJS.ErrnoException;
+        err.code = 'EBUSY';
+        throw err;
+      }
+      return realReadFileSync(...args);
+    });
+
+    try {
+      expect(() => store.toggleFavorite('new-fav')).toThrow();
+      expect(() => store.deleteEffectPreset('fx-1')).toThrow();
+      expect(() => store.updateUiState({ browseSidebarHeight: 240 })).toThrow();
+      expect(fs.readdirSync(dataDir).some((f) => f.includes('.corrupt.'))).toBe(false);
+    } finally {
+      readSpy.mockRestore();
+    }
+
+    expect(fs.readFileSync(favPath, 'utf8')).toBe(favBefore);
+    expect(fs.readFileSync(fxPath, 'utf8')).toBe(fxBefore);
+    expect(fs.readFileSync(uiPath, 'utf8')).toBe(uiBefore);
+    expect(store.getFavorites()).toEqual(['existing-fav']);
+    expect(store.getEffectPresets().map((p) => p.id)).toEqual(['fx-1']);
+    expect(store.getUiState().browseSidebarWidth).toBe(360);
+  });
 });

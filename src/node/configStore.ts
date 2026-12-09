@@ -353,6 +353,7 @@ export class ConfigStore {
   public readonly dataDir: string;
   private readonly candidates: CandidateLibrary[];
   private lastGoodConfig: AlbertConfig | null = null;
+  private lastGoodJsonByFile = new Map<string, unknown>();
 
   constructor(options: ConfigStoreOptions = {}) {
     this.dataDir = options.dataDir ?? getDefaultDataDir();
@@ -458,7 +459,7 @@ export class ConfigStore {
   }
 
   public toggleFavorite(itemId: string): string[] {
-    const current = new Set(this.getFavorites());
+    const current = new Set(this.readJson<string[]>('favorites.json', [], true));
     if (current.has(itemId)) {
       current.delete(itemId);
     } else {
@@ -478,14 +479,14 @@ export class ConfigStore {
   }
 
   public savePreset(preset: PresetRecord): PresetRecord[] {
-    const all = this.getAllPresets().filter((p) => p.id !== preset.id);
+    const all = this.readJson<PresetRecord[]>('presets.json', [], true).filter((p) => p.id !== preset.id);
     all.push(preset);
     this.writeJson('presets.json', all);
     return all;
   }
 
   public deletePreset(presetId: string): PresetRecord[] {
-    const next = this.getAllPresets().filter((p) => p.id !== presetId);
+    const next = this.readJson<PresetRecord[]>('presets.json', [], true).filter((p) => p.id !== presetId);
     this.writeJson('presets.json', next);
     return next;
   }
@@ -495,14 +496,14 @@ export class ConfigStore {
   }
 
   public savePalette(palette: PaletteRecord): PaletteRecord[] {
-    const all = this.getPalettes().filter((p) => p.id !== palette.id);
+    const all = this.readJson<PaletteRecord[]>('palettes.json', [], true).filter((p) => p.id !== palette.id);
     all.push(palette);
     this.writeJson('palettes.json', all);
     return all;
   }
 
   public deletePalette(paletteId: string): PaletteRecord[] {
-    const next = this.getPalettes().filter((p) => p.id !== paletteId);
+    const next = this.readJson<PaletteRecord[]>('palettes.json', [], true).filter((p) => p.id !== paletteId);
     this.writeJson('palettes.json', next);
     return next;
   }
@@ -512,43 +513,51 @@ export class ConfigStore {
   }
 
   public saveEffectPreset(preset: EffectStackPreset): EffectStackPreset[] {
-    const all = this.getEffectPresets().filter((p) => p.id !== preset.id);
+    const all = this.readJson<EffectStackPreset[]>('effect-presets.json', [], true).filter((p) => p.id !== preset.id);
     all.push(preset);
     this.writeJson('effect-presets.json', all);
     return all;
   }
 
   public deleteEffectPreset(presetId: string): EffectStackPreset[] {
-    const next = this.getEffectPresets().filter((p) => p.id !== presetId);
+    const next = this.readJson<EffectStackPreset[]>('effect-presets.json', [], true).filter((p) => p.id !== presetId);
     this.writeJson('effect-presets.json', next);
     return next;
   }
 
-  public getCurvePresets(): SavedCurvePreset[] {
-    const raw = this.readJson<unknown>('curve-presets.json', []);
+  private readCurvePresets(forMutation = false): SavedCurvePreset[] {
+    const raw = this.readJson<unknown>('curve-presets.json', [], forMutation);
     if (!Array.isArray(raw)) return [];
     return raw.filter(isValidSavedCurvePreset);
+  }
+
+  public getCurvePresets(): SavedCurvePreset[] {
+    return this.readCurvePresets(false);
   }
 
   public saveCurvePreset(preset: SavedCurvePreset): SavedCurvePreset[] {
     if (!isValidSavedCurvePreset(preset)) {
       return this.getCurvePresets();
     }
-    const all = this.getCurvePresets().filter((p) => p.id !== preset.id);
+    const all = this.readCurvePresets(true).filter((p) => p.id !== preset.id);
     all.push(preset);
     this.writeJson('curve-presets.json', all);
     return all;
   }
 
   public deleteCurvePreset(presetId: string): SavedCurvePreset[] {
-    const next = this.getCurvePresets().filter((p) => p.id !== presetId);
+    const next = this.readCurvePresets(true).filter((p) => p.id !== presetId);
     this.writeJson('curve-presets.json', next);
     return next;
   }
 
-  public getCurveSegmentMetaMap(): Record<string, CurveSegmentMetaRecord> {
-    const raw = this.readJson<unknown>('curve-meta.json', {});
+  private readCurveSegmentMetaMap(forMutation = false): Record<string, CurveSegmentMetaRecord> {
+    const raw = this.readJson<unknown>('curve-meta.json', {}, forMutation);
     return sanitizeCurveSegmentMetaMap(raw);
+  }
+
+  public getCurveSegmentMetaMap(): Record<string, CurveSegmentMetaRecord> {
+    return this.readCurveSegmentMetaMap(false);
   }
 
   public saveCurveSegmentMetaMap(
@@ -565,7 +574,7 @@ export class ConfigStore {
     if (!isValidCurveSegmentMetaRecord(record) || !isSafeRecordKey(record.key)) {
       return this.getCurveSegmentMetaMap();
     }
-    const map = this.getCurveSegmentMetaMap();
+    const map = this.readCurveSegmentMetaMap(true);
     map[record.key] = record;
     return this.saveCurveSegmentMetaMap(map);
   }
@@ -574,7 +583,7 @@ export class ConfigStore {
     if (!isSafeRecordKey(key)) {
       return this.getCurveSegmentMetaMap();
     }
-    const map = this.getCurveSegmentMetaMap();
+    const map = this.readCurveSegmentMetaMap(true);
     delete map[key];
     return this.saveCurveSegmentMetaMap(map);
   }
@@ -584,7 +593,7 @@ export class ConfigStore {
   }
 
   public toggleFavoriteEffect(effectKey: string): string[] {
-    const current = new Set(this.getFavoriteEffects());
+    const current = new Set(this.readJson<string[]>('favorite-effects.json', [], true));
     if (current.has(effectKey)) current.delete(effectKey);
     else current.add(effectKey);
     const next = [...current];
@@ -592,8 +601,8 @@ export class ConfigStore {
     return next;
   }
 
-  public getConciergeUsage(): ConciergeUsageMap {
-    const raw = this.readJson<unknown>('concierge-usage.json', {});
+  private readConciergeUsageMap(forMutation = false): ConciergeUsageMap {
+    const raw = this.readJson<unknown>('concierge-usage.json', {}, forMutation);
     if (!isPlainObject(raw)) return {};
     const out: ConciergeUsageMap = {};
     for (const [key, entry] of Object.entries(raw)) {
@@ -611,9 +620,13 @@ export class ConfigStore {
     return out;
   }
 
+  public getConciergeUsage(): ConciergeUsageMap {
+    return this.readConciergeUsageMap(false);
+  }
+
   public recordConciergeUsage(itemId: string, nowMs = Date.now()): ConciergeUsageMap {
     if (!isSafeRecordKey(itemId)) return this.getConciergeUsage();
-    const map = this.getConciergeUsage();
+    const map = this.readConciergeUsageMap(true);
     const prev = map[itemId];
     map[itemId] = {
       count: (prev?.count ?? 0) + 1,
@@ -681,7 +694,7 @@ export class ConfigStore {
   }
 
   public updateUiState(patch: Partial<AlbertUiState>): AlbertUiState {
-    const current = this.getUiState();
+    const current = sanitizeUiState(this.readJson<unknown>('ui-state.json', {}, true));
     const next: AlbertUiState = { ...current };
     if (patch.workspaceLayout !== undefined) next.workspaceLayout = patch.workspaceLayout;
     if (patch.workspacePresets !== undefined) next.workspacePresets = patch.workspacePresets;
@@ -717,7 +730,7 @@ export class ConfigStore {
   }
 
   public cacheDefinitions(defs: MogrtDefinition[]): Record<string, MogrtDefinition> {
-    const map = this.getDefinitionsMap();
+    const map = this.readJson<Record<string, MogrtDefinition>>('definitions.json', {}, true);
     for (const def of defs) {
       map[def.key] = def;
       if (def.capsuleId) {
@@ -831,21 +844,32 @@ export class ConfigStore {
     return sanitized;
   }
 
-  private readJson<T>(name: string, fallback: T): T {
+  private readJson<T>(name: string, fallback: T, throwOnIoError = false): T {
     const file = this.filePath(name);
     const res = readJsonResilient(file);
-    if (res.status === 'missing' || res.status === 'io-error') {
+    if (res.status === 'missing') {
       return fallback;
+    }
+    if (res.status === 'io-error') {
+      if (throwOnIoError) {
+        throw res.error instanceof Error ? res.error : new Error(`Could not read ${name}`);
+      }
+      return this.lastGoodJsonByFile.has(name)
+        ? (this.lastGoodJsonByFile.get(name) as T)
+        : fallback;
     }
     if (res.status === 'corrupt') {
       this.backupCorruptFile(file);
+      this.lastGoodJsonByFile.delete(name);
       return fallback;
     }
+    this.lastGoodJsonByFile.set(name, res.data);
     return res.data as T;
   }
 
   private writeJson(name: string, data: unknown): void {
     this.ensureDir(this.dataDir);
     writeAtomicJson(this.filePath(name), data, true);
+    this.lastGoodJsonByFile.set(name, data);
   }
 }

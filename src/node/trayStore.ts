@@ -12,7 +12,7 @@ import type {
   TrayProfile,
 } from '../shared/types';
 import { deduplicateLinkedTrayClips } from '../shared/traysLayout';
-import { backupCorruptFile, isPlainObject, isSafeRecordKey, readJsonSafe, sleepSyncMs, writeAtomicJson } from './atomicFs';
+import { backupCorruptFile, isPlainObject, isSafeRecordKey, readJsonResilient, sleepSyncMs, writeAtomicJson } from './atomicFs';
 import { getDefaultDataDir } from './configStore';
 import { getNodeModule } from './fsBridge';
 import { pruneTrayPreviewFrames } from './trayPreviewVault';
@@ -633,6 +633,7 @@ export interface TrayStoreOptions {
 /** Portable per-profile storage manager for General (`%LOCALAPPDATA%/Albert/Trays`) and Project Trays. */
 export class TrayStore {
   public readonly generalDataDir?: string;
+  private lastGoodProfilesByDir = new Map<string, Map<string, TrayProfile>>();
 
   constructor(opts: TrayStoreOptions = {}) {
     this.generalDataDir = opts.generalDataDir;
@@ -666,6 +667,12 @@ export class TrayStore {
   private writeProfile(trayDir: string, profile: TrayProfile): void {
     const filePath = this.resolveProfilePath(trayDir, profile.id);
     writeAtomicJson(filePath, profile);
+    let dirMap = this.lastGoodProfilesByDir.get(trayDir);
+    if (!dirMap) {
+      dirMap = new Map<string, TrayProfile>();
+      this.lastGoodProfilesByDir.set(trayDir, dirMap);
+    }
+    dirMap.set(profile.id.toLowerCase(), cloneTrayProfile(profile));
   }
 
   private createSeedProfile(scope: TrayScope): TrayProfile {
@@ -678,11 +685,11 @@ export class TrayStore {
     };
   }
 
-  /** Lists all valid Tray profiles for the given scope, seeding a default profile when empty. */
-  public listProfiles(
+  private listProfilesInternal(
     scope: TrayScope,
     projectPath?: string | null,
     projectName?: string | null,
+    throwOnIoError = false,
   ): TrayProfile[] {
     const trayDir = resolveTrayDirectory(scope, projectPath, projectName, this.generalDataDir);
     if (!trayDir) {
@@ -692,6 +699,8 @@ export class TrayStore {
     const fs = getNodeModule('fs');
     const path = getNodeModule('path');
     const profiles: TrayProfile[] = [];
+    const cachedDirMap = this.lastGoodProfilesByDir.get(trayDir);
+    let sawIoError = false;
 
     if (fs.existsSync(trayDir)) {
       const entries = fs
@@ -704,12 +713,27 @@ export class TrayStore {
         const stem = entry.name.slice(0, -5);
         if (!isSafeProfileId(stem)) continue;
         const fullEntryPath = path.join(trayDir, entry.name);
-        const raw = readJsonSafe(fullEntryPath);
-        if (raw === undefined) {
+        const res = readJsonResilient(fullEntryPath);
+        if (res.status === 'missing') continue;
+        if (res.status === 'io-error') {
+          sawIoError = true;
+          if (throwOnIoError) {
+            throw res.error instanceof Error
+              ? res.error
+              : new Error(`Could not read tray profile: ${entry.name}`);
+          }
+          const cached = cachedDirMap?.get(stem.toLowerCase());
+          if (cached && !seenLowerIds.has(cached.id.toLowerCase())) {
+            seenLowerIds.add(cached.id.toLowerCase());
+            profiles.push(cloneTrayProfile(cached));
+          }
+          continue;
+        }
+        if (res.status === 'corrupt') {
           backupCorruptFile(fullEntryPath);
           continue;
         }
-        const profile = sanitizeTrayProfile(raw);
+        const profile = sanitizeTrayProfile(res.data);
         if (!profile || profile.id.toLowerCase() !== stem.toLowerCase()) continue;
         const lowerId = profile.id.toLowerCase();
         if (seenLowerIds.has(lowerId)) continue;
@@ -718,7 +742,7 @@ export class TrayStore {
       }
     }
 
-    if (profiles.length === 0) {
+    if (profiles.length === 0 && !sawIoError) {
       const seeded = this.createSeedProfile(scope);
       this.writeProfile(trayDir, seeded);
       return [cloneTrayProfile(seeded)];
@@ -745,7 +769,24 @@ export class TrayStore {
       return migrated.profile;
     });
 
+    if (!sawIoError) {
+      const nextMap = new Map<string, TrayProfile>();
+      for (const p of migratedProfiles) {
+        nextMap.set(p.id.toLowerCase(), cloneTrayProfile(p));
+      }
+      this.lastGoodProfilesByDir.set(trayDir, nextMap);
+    }
+
     return migratedProfiles.map(cloneTrayProfile);
+  }
+
+  /** Lists all valid Tray profiles for the given scope, seeding a default profile when empty. */
+  public listProfiles(
+    scope: TrayScope,
+    projectPath?: string | null,
+    projectName?: string | null,
+  ): TrayProfile[] {
+    return this.listProfilesInternal(scope, projectPath, projectName, false);
   }
 
   private findProfileById(profiles: TrayProfile[], profileId: string): TrayProfile | undefined {
@@ -782,7 +823,7 @@ export class TrayStore {
       throw new Error('Nome do perfil de Trays não pode ser vazio.');
     }
 
-    const profiles = this.listProfiles(scope, projectPath, projectName);
+    const profiles = this.listProfilesInternal(scope, projectPath, projectName, true);
     const source = opts?.copyFromProfileId
       ? this.findProfileById(profiles, opts.copyFromProfileId)
       : undefined;
@@ -811,7 +852,7 @@ export class TrayStore {
   ): TrayProfile[] {
     const trayDir = this.resolveWritableDir(scope, projectPath, projectName);
     this.resolveProfilePath(trayDir, profileId);
-    const profiles = this.listProfiles(scope, projectPath, projectName);
+    const profiles = this.listProfilesInternal(scope, projectPath, projectName, true);
     const matched = this.findProfileById(profiles, profileId);
 
     if (!matched) {
@@ -845,7 +886,7 @@ export class TrayStore {
   ): { trayDir: string; profile: TrayProfile } {
     const trayDir = this.resolveWritableDir(scope, projectPath, projectName);
     this.resolveProfilePath(trayDir, profileId);
-    const profiles = this.listProfiles(scope, projectPath, projectName);
+    const profiles = this.listProfilesInternal(scope, projectPath, projectName, true);
     const profile = this.findProfileById(profiles, profileId);
     if (!profile) {
       throw new Error(`Perfil de Trays não encontrado: ${profileId}`);
@@ -909,7 +950,7 @@ export class TrayStore {
 
     this.writeProfile(trayDir, profile);
     try {
-      const allProfiles = this.listProfiles(scope, projectPath, projectName);
+      const allProfiles = this.listProfilesInternal(scope, projectPath, projectName, true);
       pruneUnreferencedTrayVaultAssets(allProfiles, resolveTrayAssetsDir(trayDir));
       if (removedItem) pruneTrayPreviewFrames(removedItem, allProfiles);
     } catch {
@@ -1117,7 +1158,7 @@ export class TrayStore {
       throw new Error('Nenhum item válido encontrado no perfil de Trays importado.');
     }
 
-    const profiles = this.listProfiles(scope, projectPath, projectName);
+    const profiles = this.listProfilesInternal(scope, projectPath, projectName, true);
     const assignedId =
       explicitTargetId ??
       makeUniqueId(slugifyId(assignedName), profiles.map((p) => p.id), true);

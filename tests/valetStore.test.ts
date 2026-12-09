@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -678,5 +678,40 @@ describe('ValetStore', () => {
         }),
       ),
     ).toThrow(/Nenhum botao valido/i);
+  });
+
+  it('preserves valet-profiles.json on transient EBUSY read error and backs up invalid non-empty arrays before recovery (A-04)', () => {
+    const dataDir = path.join(tmpDir, 'data-valet-ebusy');
+    const store = new ValetStore({ dataDir });
+    store.createProfile('Custom Valet');
+    const jsonPath = path.join(dataDir, 'valet-profiles.json');
+    const beforeRaw = fs.readFileSync(jsonPath, 'utf8');
+
+    const realReadFileSync = fs.readFileSync.bind(fs);
+    const readSpy = vi.spyOn(fs, 'readFileSync').mockImplementation((...args) => {
+      if (String(args[0]) === jsonPath) {
+        const err = new Error('EBUSY: locked') as NodeJS.ErrnoException;
+        err.code = 'EBUSY';
+        throw err;
+      }
+      return realReadFileSync(...args);
+    });
+
+    try {
+      const duringLock = store.loadProfiles();
+      expect(duringLock.some((p) => p.name === 'Custom Valet')).toBe(true);
+      expect(() => store.createProfile('Should Fail Safely')).toThrow();
+      expect(fs.readdirSync(dataDir).some((f) => f.includes('.corrupt.'))).toBe(false);
+    } finally {
+      readSpy.mockRestore();
+    }
+
+    expect(fs.readFileSync(jsonPath, 'utf8')).toBe(beforeRaw);
+
+    // Non-empty array with invalid profile objects must be backed up before restoring defaults
+    fs.writeFileSync(jsonPath, JSON.stringify([{ invalid: true }]), 'utf8');
+    const recovered = store.loadProfiles();
+    expect(recovered[0].id).toBe('default-albert');
+    expect(fs.readdirSync(dataDir).some((f) => f.startsWith('valet-profiles.json.corrupt.'))).toBe(true);
   });
 });
