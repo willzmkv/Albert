@@ -1011,6 +1011,8 @@ interface AlbertStoreState {
   }) => Promise<void>;
   updateTrayItem: (item: TrayItem) => void;
   startAssetWatch: (opts: { removeAfter: boolean }) => Promise<void>;
+  /** Renames generic "Graphic" trays and moves imported ("AC - ...") trays into the folder their type belongs to. */
+  repairAssetTrays: () => void;
   stopAssetWatch: () => void;
   duplicateTrayItem: (itemId: string) => void;
   deleteTrayItem: (itemId: string) => void;
@@ -2272,22 +2274,34 @@ function assetWatchPatch(
 }
 
 /**
- * Earlier versions saved some imports as "Graphic" (the generic name of the first clip). Give those a real name
- * taken from their own clips, so nothing needs to be imported again just to be told apart.
+ * Earlier versions saved some imports as "Graphic" (the generic name of the first clip) and filed everything with
+ * a MOGRT clip under "AC - MOGRT". Give those a real name taken from their own clips and the folder of their
+ * type, so nothing needs to be imported again just to be told apart. Only touches imported ("AC - ...") trays.
  */
 function repairGenericTrayNames(get: () => AlbertStoreState): void {
   for (const tray of get().traysItems) {
-    if (!isGenericAssetName(tray.name)) continue;
-    const named = tray.clips.find((c) => !isGenericAssetName(c.clipName))?.clipName?.trim();
-    const base = named || deriveGraphicName(tray.clips.flatMap((c) => c.effects.map((e) => e.effectName)));
-    if (isGenericAssetName(base) && base === tray.name) continue;
-    const name = uniqueTrayName(
-      base,
-      get()
-        .traysItems.filter((t) => t.id !== tray.id)
-        .map((t) => t.name),
-    );
-    if (name !== tray.name) get().updateTrayItem({ ...tray, name });
+    const imported = tray.folder.startsWith('AC - ');
+    let name = tray.name;
+    if (isGenericAssetName(tray.name)) {
+      const named = tray.clips.find((c) => !isGenericAssetName(c.clipName))?.clipName?.trim();
+      const base = named || deriveGraphicName(tray.clips.flatMap((c) => c.effects.map((e) => e.effectName)));
+      name = uniqueTrayName(
+        base,
+        get()
+          .traysItems.filter((t) => t.id !== tray.id)
+          .map((t) => t.name),
+      );
+    }
+    const folder = imported
+      ? assetFolderFor(
+          classifyAsset(
+            name,
+            tray.clips.map((c) => c.kind),
+            tray.clips.some((c) => c.effects.length > 0),
+          ),
+        )
+      : tray.folder;
+    if (name !== tray.name || folder !== tray.folder) get().updateTrayItem({ ...tray, name, folder });
   }
 }
 
@@ -8787,6 +8801,8 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     });
     assetWatchTimer = setInterval(() => void assetWatchTick(set, get), ASSET_WATCH_POLL_MS);
   },
+
+  repairAssetTrays: () => repairGenericTrayNames(get),
 
   stopAssetWatch: () => {
     if (assetWatchTimer) clearInterval(assetWatchTimer);

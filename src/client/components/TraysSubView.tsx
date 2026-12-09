@@ -85,6 +85,14 @@ export const TraysSubView: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
   const assetWatch = useAlbertStore((s) => s.assetWatch);
   const startAssetWatch = useAlbertStore((s) => s.startAssetWatch);
   const stopAssetWatch = useAlbertStore((s) => s.stopAssetWatch);
+  const repairAssetTrays = useAlbertStore((s) => s.repairAssetTrays);
+  const repairedOnceRef = useRef(false);
+  // Once per panel session, after the trays are loaded: fix names and folders of earlier imports.
+  useEffect(() => {
+    if (repairedOnceRef.current || items.length === 0) return;
+    repairedOnceRef.current = true;
+    repairAssetTrays();
+  }, [items.length, repairAssetTrays]);
   const [watchRemoveAfter, setWatchRemoveAfter] = usePanelState<boolean>('trays.watchRemoveAfter', false);
   const insertTrayItem = useAlbertStore((s) => s.insertTrayItem);
   const updateTrayItem = useAlbertStore((s) => s.updateTrayItem);
