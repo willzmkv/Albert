@@ -26,6 +26,7 @@ import type {
   ValetInsertPlacement,
   ValetToolId,
 } from '../shared/types';
+import { trackHostCall } from './hostActivity';
 import { getNodeModule, isNodeAvailable } from '../node/fsBridge';
 import { normalizeAlbertLanguage, pickLocale } from '../shared/i18n';
 import { cepPathToFs } from '../shared/cepPaths';
@@ -420,7 +421,11 @@ function evalJsxOnce<T = unknown>(method: string, params?: unknown): Promise<{ r
   });
 }
 
-export async function callJsx<T = unknown>(method: string, params?: unknown): Promise<T> {
+export function callJsx<T = unknown>(method: string, params?: unknown): Promise<T> {
+  return trackHostCall(method, () => callJsxUntracked<T>(method, params));
+}
+
+async function callJsxUntracked<T = unknown>(method: string, params?: unknown): Promise<T> {
   const cep = getCep();
   if (!cep) {
     return Promise.reject(

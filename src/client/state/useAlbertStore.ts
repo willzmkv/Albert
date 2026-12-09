@@ -124,6 +124,7 @@ import {
 } from '../../shared/assetWatch';
 import { trayNeedsPreview, trayTimelineRange } from '../../shared/trayBrowse';
 import { downscaleFramesToThumbnails } from '../frameThumbnails';
+import { albertCreatedClipsSince } from '../hostActivity';
 import { mergePausedWithDisk, shiftPositionsAfterDiscard, type PausedEffect } from '../../shared/pausedEffects';
 import {
   ensureUxpBridgeServer,
@@ -2268,6 +2269,7 @@ let assetWatchBusy = false;
 let assetWatchKnown = new Set<string>();
 let assetWatchSequenceId = '';
 let assetWatchLastSig = '';
+let assetWatchBurstStart = 0;
 let assetWatchLastChange = 0;
 
 function assetWatchPatch(
@@ -2396,6 +2398,7 @@ async function assetWatchTick(
     }
     const signature = burstSignature(fresh);
     if (signature !== assetWatchLastSig) {
+      if (assetWatchLastSig === '') assetWatchBurstStart = Date.now();
       assetWatchLastSig = signature;
       assetWatchLastChange = Date.now();
       return;
@@ -2406,6 +2409,9 @@ async function assetWatchTick(
     const ids = fresh.map((c) => c.nodeId);
     for (const id of ids) assetWatchKnown.add(id);
     assetWatchLastSig = '';
+    if (albertCreatedClipsSince(assetWatchBurstStart - 2500)) {
+      return; // Albert itself inserted these (Browse, Trays, Valet...): not an import, and certainly not to be removed
+    }
     // Never skip an asset because its name is taken (Animation Composer graphics are all called "Graphic"):
     // capture it, then give it a meaningful, unique name.
     const named = assetNameFor(fresh);

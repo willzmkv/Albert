@@ -136,3 +136,28 @@ export function classifyAsset(name: string, kinds: TrayClipKind[], hasEffects: b
 export function assetFolderFor(group: AssetGroup): string {
   return `AC - ${group}`;
 }
+
+/**
+ * Host actions that can put new clips on the timeline. The import watch must not mistake what Albert itself inserts for
+ * something the user imported from another panel: it would save it again and, with "remove after saving", delete it.
+ */
+export const CLIP_CREATING_HOST_ACTIONS: readonly string[] = [
+  'insertMogrt',
+  'replaceMogrt',
+  'insertMedia',
+  'dropBricks',
+  'dropBricksEffect',
+  'dropBricksTray',
+  'insertTraySelection',
+  'executeValetTool',
+  'placeEtiquetteLeveled',
+  'renderEtiquetteTracks',
+  'finalizeTrayAdjustmentTarget',
+  'selectTrayAdjustmentTarget',
+  'undo',
+  'redo',
+];
+
+export function isClipCreatingHostAction(name: string): boolean {
+  return CLIP_CREATING_HOST_ACTIONS.indexOf(name) >= 0;
+}
