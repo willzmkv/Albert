@@ -94,7 +94,7 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
 }) => {
   const { lang, tx } = useI18n();
   const setWorkspace = useAlbertStore((s) => s.setWorkspace);
-  const [paneWidthTier, setPaneWidthTier] = useState<'wide' | 'narrow' | 'compact'>('wide');
+  const [paneWidthTier, setPaneWidthTier] = useState<'wide' | 'narrow' | 'compact' | 'tiny'>('wide');
   const groupRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -107,8 +107,8 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
     if (!el) return;
     const syncTier = () => {
       const w = el.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 640);
-      const next: 'wide' | 'narrow' | 'compact' =
-        w < 310 ? 'compact' : w < 440 ? 'narrow' : 'wide';
+      const next: 'wide' | 'narrow' | 'compact' | 'tiny' =
+        w < 220 ? 'tiny' : w < 310 ? 'compact' : w < 440 ? 'narrow' : 'wide';
       setPaneWidthTier((prev) => (prev === next ? prev : next));
     };
     syncTier();
@@ -290,6 +290,7 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
     isSwapSource ? 'is-swap-source' : '',
     paneWidthTier === 'narrow' ? 'ws-pane-narrow' : '',
     paneWidthTier === 'compact' ? 'ws-pane-narrow ws-pane-compact' : '',
+    paneWidthTier === 'tiny' ? 'ws-pane-narrow ws-pane-compact ws-pane-tiny' : '',
   ]
     .filter(Boolean)
     .join(' ');

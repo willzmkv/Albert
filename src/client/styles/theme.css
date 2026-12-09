@@ -9545,7 +9545,8 @@ input[type='range'].pm-slider:focus-visible::-webkit-slider-thumb {
 
 /* Narrow-panel fixes (found with tools/layout-audit) */
 /* Effect Controls: value inputs may shrink instead of sliding under the keyframe/reset buttons, and the keyframe lane
-   gives up width first when the panel is narrow so names and values stay readable. */
+   gives up width first when the pane is narrow so names and values stay readable. Pane width (not the window) decides:
+   a split pane can be narrow inside a wide window. Tiers come from WorkspaceGroupPane: narrow < 440px, compact < 310px. */
 .ec-val-input {
   flex: 0 1 64px;
   min-width: 30px;
@@ -9555,50 +9556,66 @@ input[type='range'].pm-slider:focus-visible::-webkit-slider-thumb {
   gap: 6px;
 }
 
-@media (max-width: 360px) {
-  .ec-root {
-    --ec-tl-w: clamp(52px, 22%, 140px);
-  }
-
-  .ec-inline-value {
-    gap: 3px;
-  }
+.ws-group.ws-pane-narrow .ec-root {
+  --ec-tl-w: clamp(64px, 26%, 160px);
 }
 
-@container albert-shell (max-width: 360px) {
-  .ec-root {
-    --ec-tl-w: clamp(52px, 22%, 140px);
-  }
-
-  .ec-inline-value {
-    gap: 3px;
-  }
+.ws-group.ws-pane-narrow .ec-inline-value {
+  gap: 3px;
 }
 
-/* Below ~260px a keyframe lane is too small to use and only steals room from names and values: drop the lane (widen
-   the panel to get it back). */
-@media (max-width: 260px) {
-  .ec-root {
-    --ec-tl-w: 0px;
-  }
-
-  .ec-root .ec-timeline-pane,
-  .ec-root .ec-param-timeline,
-  .ec-root .ec-tl-fill {
-    display: none;
-  }
+/* Under ~310px a keyframe lane is too small to use and only steals room from names and values: drop it (widen the
+   pane to get it back). */
+.ws-group.ws-pane-compact .ec-root {
+  --ec-tl-w: 0px;
 }
 
-@container albert-shell (max-width: 260px) {
-  .ec-root {
-    --ec-tl-w: 0px;
-  }
+.ws-group.ws-pane-compact .ec-root .ec-timeline-pane,
+.ws-group.ws-pane-compact .ec-root .ec-param-timeline,
+.ws-group.ws-pane-compact .ec-root .ec-tl-fill {
+  display: none;
+}
 
-  .ec-root .ec-timeline-pane,
-  .ec-root .ec-param-timeline,
-  .ec-root .ec-tl-fill {
-    display: none;
-  }
+/* Tiny panes (< 220px): the value drops under the parameter name instead of fighting it for the same line, and the
+   secondary buttons only show while the row is hovered or focused. */
+.ws-group.ws-pane-tiny .ec-root .ec-param-head {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+
+.ws-group.ws-pane-tiny .ec-root .ec-param-name {
+  flex: 1 1 60px;
+}
+
+.ws-group.ws-pane-tiny .ec-root .ec-inline-value {
+  flex: 1 1 100%;
+  padding: 0 0 2px 38px;
+}
+
+.ws-group.ws-pane-tiny .ec-root .ec-reset-btn,
+.ws-group.ws-pane-tiny .ec-root .ec-kf-add-btn {
+  opacity: 0;
+}
+
+.ws-group.ws-pane-tiny .ec-root .ec-param-row:hover .ec-reset-btn,
+.ws-group.ws-pane-tiny .ec-root .ec-param-row:hover .ec-kf-add-btn,
+.ws-group.ws-pane-tiny .ec-root .ec-param-row:focus-within .ec-reset-btn,
+.ws-group.ws-pane-tiny .ec-root .ec-param-row:focus-within .ec-kf-add-btn {
+  opacity: 1;
+}
+
+/* Effect header: the action buttons wrap under the name instead of squeezing it to one letter */
+.ws-group.ws-pane-tiny .ec-root .ec-gh-left {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+
+.ws-group.ws-pane-tiny .ec-root .ec-gh-left > :first-child {
+  flex: 1 1 100% !important; /* the card sets flex inline */
+}
+
+.ws-group.ws-pane-tiny .ec-root .ec-gh-actions {
+  padding: 0 0 3px 22px;
 }
 
 /* Browse in short or narrow panels: the asset grid keeps a usable height (the pane scrolls instead of squeezing the grid

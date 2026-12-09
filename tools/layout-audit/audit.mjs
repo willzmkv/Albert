@@ -21,7 +21,11 @@ const SCENARIOS = {
   concierge: { tab: 'browse', setup: "st.getState().openConcierge('concierge');" },
   'valet-editor': { tab: 'valet', setup: 'st.getState().openValetSlotEditor({});' },
   'folio-note': { tab: 'folio', setup: 'st.setState(FOLIO);' },
+  'valet-dock': { tab: 'browse', setup: 'st.setState({ config: { ...st.getState().config, valetPinnedBottom: true, valetPinnedHeight: 96 } });' },
 };
+for (const id of ['controls-curves', 'effects-controls', 'effects-curves', 'edit-curves', 'etiquette-folio', 'studio']) {
+  SCENARIOS[`preset:${id}`] = { tab: null, setup: `st.getState().applyBuiltinWorkspacePreset('${id}');` };
+}
 const modules = arg('modules', 'browse,effects,controls,curves,edit,etiquette,folio,settings,concierge,valet-editor,folio-note').split(',');
 const sizes = arg('sizes', '180x500,240x600,320x700,480x700,720x500,1100x800')
   .split(',')
@@ -206,11 +210,14 @@ for (const mod of modules) {
     await evaluate(`(() => {
       const st = window.__albert.useAlbertStore;
       const FOLIO = ${JSON.stringify(FOLIO_STATE)};
+      window.__baseConfig = window.__baseConfig || st.getState().config;
+      st.getState().applyBuiltinWorkspacePreset('single');
+      st.setState({ config: window.__baseConfig });
       st.getState().setSettingsOpen(false);
       st.getState().setCommandBarOpen(false);
       st.getState().closeValetSlotEditor();
       st.setState(${JSON.stringify(FIXTURE_STATE)});
-      st.getState().setActiveTab(${JSON.stringify(scenario.tab)});
+      ${scenario.tab ? `st.getState().setActiveTab(${JSON.stringify(scenario.tab)});` : ''}
       ${scenario.setup}
       return true;
     })()`);
@@ -224,7 +231,7 @@ for (const mod of modules) {
     }
     if (withShots) {
       const shot = await send('Page.captureScreenshot', { format: 'png' });
-      fs.writeFileSync(path.join(shotsDir, `${mod}-${w}x${h}.png`), Buffer.from(shot.data, 'base64'));
+      fs.writeFileSync(path.join(shotsDir, `${mod.replace(/[^a-z0-9-]/gi, "-")}-${w}x${h}.png`), Buffer.from(shot.data, 'base64'));
     }
     report.push({ mod, size: `${w}x${h}`, issues: issues.length });
   }

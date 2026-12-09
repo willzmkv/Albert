@@ -1512,7 +1512,7 @@ const EffectComponentCard: React.FC<EffectComponentCardProps> = ({
             <span className="curves-pill ec-intrinsic-pill">{tx('Intrinsic', 'Nativo')}</span>
           )}
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+        <div className="ec-gh-actions" style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
           {canReorder && (
             <div className="ec-reorder-group" onClick={(e) => e.stopPropagation()}>
               <button
