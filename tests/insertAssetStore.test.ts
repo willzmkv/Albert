@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as cepBridge from '../src/client/cepBridge';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import * as configStore from '../src/node/configStore';
+import * as fsBridge from '../src/node/fsBridge';
+import { PreviewGenerator } from '../src/node/previewGenerator';
 import { useAlbertStore } from '../src/client/state/useAlbertStore';
 
 describe('insertAsset (store action)', () => {
@@ -82,5 +88,87 @@ describe('insertAsset (store action)', () => {
     expect(useAlbertStore.getState().errorMessage).toBe('Nenhuma sequência aberta');
     await useAlbertStore.getState().insertAsset(item());
     expect(useAlbertStore.getState().errorMessage).toBeNull();
+  });
+
+  describe('poster capture after placing a MOGRT', () => {
+    const poster = { posterPath: 'C:\cache\poster.png' } as never;
+    let capture: ReturnType<typeof vi.fn>;
+    let finalize: ReturnType<typeof vi.fn>;
+    let tmp: string;
+
+    beforeEach(() => {
+      tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'albert-poster-'));
+      const spies: Array<{ mockRestore: () => void }> = [
+        vi.spyOn(cepBridge, 'isRunningInCep').mockReturnValue(true),
+        vi.spyOn(fsBridge, 'isNodeAvailable').mockReturnValue(true),
+        vi.spyOn(configStore, 'getDefaultDataDir').mockReturnValue(tmp),
+        vi.spyOn(PreviewGenerator.prototype, 'getMogrtCaptureTargetPath').mockReturnValue('C:\cache\target.png'),
+      ];
+      finalize = vi.fn(async () => poster);
+      spies.push(vi.spyOn(PreviewGenerator.prototype, 'finalizeCapturedMogrtPoster').mockImplementation(finalize as never));
+      capture = vi.fn(async () => ({ ok: true }));
+      spies.push(vi.spyOn(cepBridge.hostApi, 'captureClipPreviewFrame').mockImplementation(capture as never));
+      spies.push(vi.spyOn(cepBridge.hostApi, 'dropBricks').mockResolvedValue({ clipNodeId: 'dropped-1' } as never));
+      restore.push(() => {
+        spies.forEach((sp) => sp.mockRestore());
+        fs.rmSync(tmp, { recursive: true, force: true });
+      });
+      useAlbertStore.setState({ previews: {} });
+    });
+
+    const settle = () => vi.waitFor(() => expect(capture).toHaveBeenCalled());
+
+    it('captures a frame of the inserted clip and stores it as the poster', async () => {
+      mocks();
+      await useAlbertStore.getState().insertAsset(item());
+      await settle();
+      await vi.waitFor(() => expect(useAlbertStore.getState().previews['a1']).toBe(poster));
+      expect(capture.mock.calls[0][0]).toEqual({ clipNodeId: 'n1', outputPath: 'C:\cache\target.png', sampleRatio: 0.45 });
+      expect(capture).toHaveBeenCalledTimes(1); // the first sample was good enough
+    });
+
+    it('tries the second sample point when the first capture fails, and gives up quietly when none decode', async () => {
+      mocks();
+      capture.mockResolvedValueOnce({ ok: false });
+      await useAlbertStore.getState().insertAsset(item());
+      await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(2));
+      expect(capture.mock.calls[1][0].sampleRatio).toBe(0.72);
+      await vi.waitFor(() => expect(useAlbertStore.getState().previews['a1']).toBe(poster));
+
+      useAlbertStore.setState({ previews: {} });
+      capture.mockClear();
+      finalize.mockResolvedValue(null);
+      await useAlbertStore.getState().insertAsset(item());
+      await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(2));
+      await new Promise((r) => setTimeout(r, 10));
+      expect(useAlbertStore.getState().previews['a1']).toBeUndefined();
+      expect(useAlbertStore.getState().errorMessage).toBeNull();
+    });
+
+    it('never turns a capture exception into an insertion error', async () => {
+      mocks();
+      capture.mockRejectedValue(new Error('host busy'));
+      await useAlbertStore.getState().insertAsset(item());
+      await settle();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(useAlbertStore.getState().errorMessage).toBeNull();
+    });
+
+    it('does not capture when the MOGRT already has a poster or is not a MOGRT', async () => {
+      mocks();
+      useAlbertStore.setState({ previews: { a1: poster } as never });
+      await useAlbertStore.getState().insertAsset(item());
+      await useAlbertStore.getState().insertAsset(item({ id: 'v9', kind: 'video', path: 'C:\m\c.mp4' }));
+      await new Promise((r) => setTimeout(r, 10));
+      expect(capture).not.toHaveBeenCalled();
+    });
+
+    it('also captures from the clip created by a Bricks drop onto the timeline', async () => {
+      mocks();
+      await useAlbertStore.getState().finishBricksDrop(item(), { droppedInsideAlbert: false, tempBricksPath: null });
+      await settle();
+      expect(capture.mock.calls[0][0].clipNodeId).toBe('dropped-1');
+      await vi.waitFor(() => expect(useAlbertStore.getState().previews['a1']).toBe(poster));
+    });
   });
 });

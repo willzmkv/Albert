@@ -1038,6 +1038,39 @@ interface AlbertStoreState {
   refreshPendingUpdaterStatus: () => void;
 }
 
+/**
+ * Grabs a poster for a MOGRT from the clip that was just placed on the timeline (two sample points, first one that
+ * decodes wins). Opportunistic and fire-and-forget: a failure here must never fail the insertion that triggered it.
+ */
+function captureMogrtPosterInBackground(
+  item: AssetItem,
+  clipNodeId: string | null | undefined,
+  onPoster: (poster: NonNullable<Awaited<ReturnType<PreviewGenerator['finalizeCapturedMogrtPoster']>>>) => void,
+): void {
+  const backend = getBackend();
+  if (!backend || !isRunningInCep()) return;
+  void (async () => {
+    try {
+      const targetPng = backend.prev.getMogrtCaptureTargetPath(item);
+      for (const ratio of [0.45, 0.72]) {
+        const cap = await hostApi.captureClipPreviewFrame({
+          clipNodeId: clipNodeId ?? undefined,
+          outputPath: targetPng,
+          sampleRatio: ratio,
+        });
+        if (!cap.ok) continue;
+        const finalized = await backend.prev.finalizeCapturedMogrtPoster(item, targetPng);
+        if (finalized) {
+          onPoster(finalized);
+          break;
+        }
+      }
+    } catch {
+      // intentionally ignored
+    }
+  })();
+}
+
 let storeBackend: ConfigStore | null = null;
 let previewGen: PreviewGenerator | null = null;
 let activeScanToken = 0;
@@ -4698,29 +4731,9 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       }
       await get().refreshSelection();
       if (item.kind === 'mogrt' && !get().previews[item.id]?.posterPath) {
-        const backend = getBackend();
-        if (backend && isRunningInCep()) {
-          void (async () => {
-            try {
-              const targetPng = backend.prev.getMogrtCaptureTargetPath(item);
-              for (const ratio of [0.45, 0.72]) {
-                const cap = await hostApi.captureClipPreviewFrame({
-                  clipNodeId: insertedClipId ?? undefined,
-                  outputPath: targetPng,
-                  sampleRatio: ratio,
-                });
-                if (!cap.ok) continue;
-                const finalized = await backend.prev.finalizeCapturedMogrtPoster(item, targetPng);
-                if (finalized) {
-                  set((s) => ({ previews: { ...s.previews, [item.id]: finalized } }));
-                  break;
-                }
-              }
-            } catch {
-              // Auto-capture is opportunistic; never fail asset insertion
-            }
-          })();
-        }
+        captureMogrtPosterInBackground(item, insertedClipId, (poster) =>
+          set((s) => ({ previews: { ...s.previews, [item.id]: poster } })),
+        );
       }
     } catch (err) {
       set({ errorMessage: err instanceof Error ? err.message : String(err) });
@@ -4750,29 +4763,9 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
       });
       await get().refreshSelection();
       if (item.kind === 'mogrt' && !get().previews[item.id]?.posterPath) {
-        const backend = getBackend();
-        if (backend && isRunningInCep()) {
-          void (async () => {
-            try {
-              const targetPng = backend.prev.getMogrtCaptureTargetPath(item);
-              for (const ratio of [0.45, 0.72]) {
-                const cap = await hostApi.captureClipPreviewFrame({
-                  clipNodeId: dropRes?.clipNodeId ?? undefined,
-                  outputPath: targetPng,
-                  sampleRatio: ratio,
-                });
-                if (!cap.ok) continue;
-                const finalized = await backend.prev.finalizeCapturedMogrtPoster(item, targetPng);
-                if (finalized) {
-                  set((s) => ({ previews: { ...s.previews, [item.id]: finalized } }));
-                  break;
-                }
-              }
-            } catch {
-              // opportunistic capture
-            }
-          })();
-        }
+        captureMogrtPosterInBackground(item, dropRes?.clipNodeId ?? null, (poster) =>
+          set((s) => ({ previews: { ...s.previews, [item.id]: poster } })),
+        );
       }
     } catch (err) {
       set({ errorMessage: err instanceof Error ? err.message : String(err) });
