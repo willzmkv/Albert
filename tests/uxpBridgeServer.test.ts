@@ -693,3 +693,24 @@ describe('uxpBridgeServer', () => {
     expect(selRes.clips[0].components[0].params[1].keyframes.map((k) => k.interp)).toEqual([0, 0]);
   });
 });
+
+describe('normalizeBridgeResult (exportSequenceFrames)', () => {
+  it('keeps the exported count and the file list returned by the plugin', async () => {
+    const { normalizeBridgeResult } = await import('../src/node/uxpBridgeServer');
+    const res = normalizeBridgeResult('id1', {
+      ok: true,
+      exported: 2,
+      files: ['C:/p/f00.png', '', 5, 'C:/p/f01.png'],
+      errors: ['ignored'],
+    });
+    expect(res).toMatchObject({ id: 'id1', ok: true, exported: 2, files: ['C:/p/f00.png', 'C:/p/f01.png'] });
+  });
+
+  it('drops a malformed exported count and a non-array file list', async () => {
+    const { normalizeBridgeResult } = await import('../src/node/uxpBridgeServer');
+    const res = normalizeBridgeResult('id2', { ok: false, exported: -1, files: 'nope' });
+    expect(res.exported).toBeUndefined();
+    expect(res.files).toBeUndefined();
+  });
+});
+

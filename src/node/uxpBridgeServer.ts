@@ -238,7 +238,7 @@ function dispatchCommandToPollWaiter(state: ActiveBridgeServerState, cmd: Queued
   return false;
 }
 
-function normalizeBridgeResult(
+export function normalizeBridgeResult(
   id: string,
   raw: Record<string, unknown>,
 ): UxpCloneAdjustmentClipResult {
@@ -262,6 +262,12 @@ function normalizeBridgeResult(
   }
   if (Array.isArray(raw.clips)) {
     result.clips = raw.clips.filter((c): c is UxpInspectedClipMeta => isPlainObject(c));
+  }
+  if (typeof raw.exported === 'number' && Number.isFinite(raw.exported) && raw.exported >= 0) {
+    result.exported = raw.exported;
+  }
+  if (Array.isArray(raw.files)) {
+    result.files = raw.files.filter((f): f is string => typeof f === 'string' && f.length > 0);
   }
   return result;
 }
