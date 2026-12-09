@@ -1,5 +1,6 @@
 import type { AssetItem, PreviewAssets } from '../shared/types';
 import { getNodeBuffer, getNodeModule, getNodeProcess } from './fsBridge';
+import { writeAtomicJson } from './atomicFs';
 import { extractMogrtThumbnails } from './mogrtParser';
 
 export const PREVIEW_SCHEMA_VERSION = 3;
@@ -25,24 +26,127 @@ function resolveBinary(explicit: string | undefined, binaryName: string): string
   return binaryName;
 }
 
-function runProcess(bin: string, args: string[]): Promise<{ code: number; stdout: Buffer; stderr: string }> {
+export const DEFAULT_PREVIEW_PROCESS_TIMEOUT_MS = 45_000;
+const PROCESS_KILL_GRACE_MS = 1_500;
+const MAX_PREVIEW_STDERR_BYTES = 256 * 1024;
+const MAX_PREVIEW_STDOUT_BYTES = 64 * 1024 * 1024;
+
+export interface RunPreviewProcessOptions {
+  timeoutMs?: number;
+  killGraceMs?: number;
+  maxStderrBytes?: number;
+  maxStdoutBytes?: number;
+}
+
+function pushBoundedChunk(
+  chunks: Buffer[],
+  totalBytes: number,
+  chunk: Buffer,
+  maxBytes: number,
+): number {
+  if (totalBytes >= maxBytes || chunk.length === 0) return totalBytes;
+  const remaining = maxBytes - totalBytes;
+  if (chunk.length <= remaining) {
+    chunks.push(chunk);
+    return totalBytes + chunk.length;
+  }
+  chunks.push(chunk.subarray(0, remaining));
+  return maxBytes;
+}
+
+export function runProcess(
+  bin: string,
+  args: string[],
+  options: RunPreviewProcessOptions = {},
+): Promise<{ code: number; stdout: Buffer; stderr: string; timedOut?: boolean }> {
   const cp = getNodeModule('child_process');
+  const timeoutMs = Math.max(10, options.timeoutMs ?? DEFAULT_PREVIEW_PROCESS_TIMEOUT_MS);
+  const killGraceMs = Math.max(10, options.killGraceMs ?? PROCESS_KILL_GRACE_MS);
+  const maxStderrBytes = Math.max(256, options.maxStderrBytes ?? MAX_PREVIEW_STDERR_BYTES);
+  const maxStdoutBytes = Math.max(1024, options.maxStdoutBytes ?? MAX_PREVIEW_STDOUT_BYTES);
+
   return new Promise((resolve, reject) => {
     const child = cp.spawn(bin, args, { windowsHide: true });
     const NodeBuffer = getNodeBuffer();
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let settled = false;
+    let timedOut = false;
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+    let hardResolveHandle: ReturnType<typeof setTimeout> | null = null;
 
-    child.stdout.on('data', (chunk: Buffer) => stdoutChunks.push(chunk));
-    child.stderr.on('data', (chunk: Buffer) => stderrChunks.push(chunk));
-    child.on('error', (err: Error) => reject(err));
-    child.on('close', (code: number | null) => {
+    const clearTimers = () => {
+      if (timeoutHandle !== null) {
+        clearTimeout(timeoutHandle);
+        timeoutHandle = null;
+      }
+      if (hardResolveHandle !== null) {
+        clearTimeout(hardResolveHandle);
+        hardResolveHandle = null;
+      }
+    };
+
+    const finishResolve = (code: number | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimers();
+      const stderrText = NodeBuffer.concat(stderrChunks).toString('utf8');
       resolve({
-        code: code ?? -1,
+        code: timedOut ? -1 : (code ?? -1),
         stdout: NodeBuffer.concat(stdoutChunks),
-        stderr: NodeBuffer.concat(stderrChunks).toString('utf8'),
+        stderr: timedOut
+          ? `[timed out after ${timeoutMs}ms]${stderrText ? ` ${stderrText}` : ''}`
+          : stderrText,
+        ...(timedOut ? { timedOut: true } : {}),
       });
+    };
+
+    const finishReject = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimers();
+      reject(err);
+    };
+
+    timeoutHandle = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      try {
+        if (!child.killed) {
+          child.kill();
+        }
+      } catch {
+        // Ignore termination failure; grace fallback still settles promise.
+      }
+      try {
+        child.stdout?.destroy?.();
+        child.stderr?.destroy?.();
+      } catch {
+        // Ignore stream teardown errors on already-exiting child.
+      }
+      hardResolveHandle = setTimeout(() => {
+        try {
+          if (!child.killed) {
+            child.kill('SIGKILL');
+          }
+        } catch {
+          // Best-effort hard kill.
+        }
+        finishResolve(-1);
+      }, killGraceMs);
+      hardResolveHandle.unref?.();
+    }, timeoutMs);
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      stdoutBytes = pushBoundedChunk(stdoutChunks, stdoutBytes, chunk, maxStdoutBytes);
     });
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderrBytes = pushBoundedChunk(stderrChunks, stderrBytes, chunk, maxStderrBytes);
+    });
+    child.on('error', (err: Error) => finishReject(err));
+    child.on('close', (code: number | null) => finishResolve(code));
   });
 }
 
@@ -185,7 +289,7 @@ export class PreviewGenerator {
     const path = getNodeModule('path');
     const itemDir = this.getItemCacheDir(item);
     fs.mkdirSync(itemDir, { recursive: true });
-    fs.writeFileSync(path.join(itemDir, 'meta.json'), JSON.stringify(result), 'utf8');
+    writeAtomicJson(path.join(itemDir, 'meta.json'), result, false);
     return result;
   }
 
@@ -595,7 +699,7 @@ export class PreviewGenerator {
     }
 
     result.schemaVersion = PREVIEW_SCHEMA_VERSION;
-    fs.writeFileSync(path.join(itemDir, 'meta.json'), JSON.stringify(result), 'utf8');
+    writeAtomicJson(path.join(itemDir, 'meta.json'), result, false);
     return result;
   }
 
