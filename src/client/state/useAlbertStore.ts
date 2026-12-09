@@ -2282,8 +2282,11 @@ function repairGenericTrayNames(get: () => AlbertStoreState): void {
   for (const tray of get().traysItems) {
     const imported = tray.folder.startsWith('AC - ');
     let name = tray.name;
-    if (isGenericAssetName(tray.name)) {
-      const named = tray.clips.find((c) => !isGenericAssetName(c.clipName))?.clipName?.trim();
+    // the name of the video clip wins; an audio clip's name only when nothing else has one
+    const meaningful = tray.clips.filter((c) => !isGenericAssetName(c.clipName));
+    const named = (meaningful.find((c) => !c.isAudio) ?? meaningful[0])?.clipName?.trim();
+    const savedAsAudioName = Boolean(named) && tray.clips.some((c) => c.isAudio && c.clipName.trim() === tray.name);
+    if (isGenericAssetName(tray.name) || (savedAsAudioName && named !== tray.name)) {
       const base = named || deriveGraphicName(tray.clips.flatMap((c) => c.effects.map((e) => e.effectName)));
       name = uniqueTrayName(
         base,
