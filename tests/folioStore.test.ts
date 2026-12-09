@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createFolioNote,
   importFolioImageFromUrlOrData,
@@ -116,5 +116,106 @@ describe('folioStore', () => {
     expect(toggledBom.todoDoneCount).toBe(1);
     expect(readFolioNote(nbDir, 'BomTask.md').markdown).toBe('- [x] Line zero task\n');
     expect(fs.readdirSync(nbDir).some((f) => f.includes('versao de fora'))).toBe(false);
+  });
+
+  it('rejects path traversal on note/trash filenames across read, save, rename, trash, restore, and task toggle (A-07)', () => {
+    const nbDir = path.join(tmpDir, 'Folio', 'Traversal');
+    const created = createFolioNote(nbDir, 'SafeNote', '# Safe\n- [ ] Task\n');
+    const secretOutside = path.join(tmpDir, 'outside-secret.md');
+    fs.writeFileSync(secretOutside, '# Secret Outside\n- [ ] Secret Task\n', 'utf8');
+
+    expect(() => readFolioNote(nbDir, '../outside-secret.md')).toThrow();
+    expect(() => readFolioNote(nbDir, '..\\outside-secret.md')).toThrow();
+    expect(() => readFolioNote(nbDir, 'sub/note.md')).toThrow();
+    expect(() => saveFolioNote(nbDir, '../escaped.md', '# Escaped')).toThrow();
+    expect(() => renameFolioNote(nbDir, '../outside-secret.md', 'Renamed')).toThrow();
+    expect(() => trashFolioNote(nbDir, '../outside-secret.md')).toThrow();
+    expect(() => restoreFolioNote(nbDir, '../../outside-secret.md', 'safe.md')).toThrow();
+    const trashedStub = path.join(nbDir, '.lixeira', 'safe-trashed.md');
+    fs.writeFileSync(trashedStub, '# Trashed\n', 'utf8');
+    expect(() => restoreFolioNote(nbDir, 'safe-trashed.md', '../escaped.md')).toThrow();
+    expect(fs.existsSync(trashedStub)).toBe(true);
+    expect(() => toggleFolioTaskInFile(nbDir, '../outside-secret.md', 0, true)).toThrow();
+
+    // Outside file must remain completely untouched, and normal notes continue working.
+    expect(fs.readFileSync(secretOutside, 'utf8')).toBe('# Secret Outside\n- [ ] Secret Task\n');
+    expect(readFolioNote(nbDir, created.file).file).toBe(created.file);
+  });
+
+  it('aborts oversized image downloads via Content-Length or streaming byte cap before buffering full payload (A-07)', async () => {
+    const nbDir = path.join(tmpDir, 'Folio', 'ImgLimit');
+    const origFetch = globalThis.fetch;
+
+    try {
+      // 1. Oversized Content-Length header must reject without pulling body stream or arrayBuffer
+      let getReaderCalled = false;
+      let arrayBufferCalled = false;
+      const cancelSpy = vi.fn(async () => {});
+      globalThis.fetch = vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          'content-type': 'image/png',
+          'content-length': String(30 * 1024 * 1024),
+        }),
+        body: {
+          getReader: () => {
+            getReaderCalled = true;
+            throw new Error('should not read body when Content-Length exceeds limit');
+          },
+          cancel: cancelSpy,
+        },
+        arrayBuffer: async () => {
+          arrayBufferCalled = true;
+          return new ArrayBuffer(0);
+        },
+      })) as unknown as typeof fetch;
+
+      await expect(
+        importFolioImageFromUrlOrData(nbDir, 'https://example.com/huge-header.png', 'huge'),
+      ).rejects.toThrow();
+      expect(getReaderCalled).toBe(false);
+      expect(arrayBufferCalled).toBe(false);
+      expect(cancelSpy).toHaveBeenCalledTimes(1);
+
+      // 2. Missing Content-Length: streaming reader must abort once chunks exceed 25 MiB (before trailing chunks)
+      let chunkIndex = 0;
+      let pulledPastCap = false;
+      let streamCancelled = false;
+      const pngChunk = new Uint8Array(6 * 1024 * 1024);
+      pngChunk.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+      const chunkedStream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            chunkIndex += 1;
+            if (chunkIndex <= 5) {
+              controller.enqueue(chunkIndex === 1 ? pngChunk : new Uint8Array(6 * 1024 * 1024));
+              return;
+            }
+            pulledPastCap = true;
+            controller.close();
+          },
+          cancel() {
+            streamCancelled = true;
+          },
+        },
+        new CountQueuingStrategy({ highWaterMark: 0 }),
+      );
+
+      globalThis.fetch = vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'image/png' }),
+        body: chunkedStream,
+      })) as unknown as typeof fetch;
+
+      await expect(
+        importFolioImageFromUrlOrData(nbDir, 'https://example.com/huge-stream.png', 'stream'),
+      ).rejects.toThrow();
+      expect(streamCancelled).toBe(true);
+      expect(pulledPastCap).toBe(false);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

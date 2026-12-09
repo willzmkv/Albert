@@ -124,6 +124,47 @@ function writeAtomicUtf8WithRetry(targetPath: string, content: string): void {
   }
 }
 
+function writeAtomicBinaryWithRetry(targetPath: string, data: Uint8Array): void {
+  const fs = getNodeModule('fs');
+  const path = getNodeModule('path');
+  const NodeBuf = getNodeBuffer();
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  const tmpPath = `${targetPath}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, NodeBuf.from(data));
+    renameSyncWithRetry(tmpPath, targetPath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // Ignore cleanup errors
+    }
+    throw err;
+  }
+}
+
+function resolveContainedFolioFile(baseDir: string, rawName: string, label = 'Arquivo'): string {
+  const path = getNodeModule('path');
+  const name = String(rawName ?? '');
+  if (
+    !name ||
+    name === '.' ||
+    name === '..' ||
+    name.includes('\0') ||
+    /[\\/]/.test(name) ||
+    /^[a-zA-Z]:/.test(name) ||
+    path.isAbsolute(name)
+  ) {
+    throw new Error(`${label} inválido no Folio.`);
+  }
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(resolvedBase, name);
+  if (path.dirname(resolvedTarget) !== resolvedBase) {
+    throw new Error(`${label} fora do diretório permitido no Folio.`);
+  }
+  return resolvedTarget;
+}
+
 function resolveUniqueMarkdownFileName(notebookDir: string, stem: string): string {
   const fs = getNodeModule('fs');
   const path = getNodeModule('path');
@@ -141,7 +182,7 @@ function resolveUniqueMarkdownFileName(notebookDir: string, stem: string): strin
 function summarizeNoteFile(notebookDir: string, file: string): FolioNoteSummary {
   const fs = getNodeModule('fs');
   const path = getNodeModule('path');
-  const fullPath = path.join(notebookDir, file);
+  const fullPath = resolveContainedFolioFile(notebookDir, file, 'Nota');
   const stat = fs.statSync(fullPath);
   const cacheKey = `${path.resolve(fullPath).toLowerCase()}`;
   const cached = noteScanCache.get(cacheKey);
@@ -199,8 +240,7 @@ export function listFolioNotes(notebookDir: string): FolioNoteSummary[] {
 
 export function readFolioNote(notebookDir: string, file: string): FolioNoteDocument {
   const fs = getNodeModule('fs');
-  const path = getNodeModule('path');
-  const fullPath = path.join(notebookDir, file);
+  const fullPath = resolveContainedFolioFile(notebookDir, file, 'Nota');
   if (!fs.existsSync(fullPath)) {
     throw new Error(`Nota não encontrada: ${file}`);
   }
@@ -236,9 +276,8 @@ export function saveFolioNote(
 ): { note: FolioNoteDocument; conflictBackupFile?: string } {
   const fs = getNodeModule('fs');
   const path = getNodeModule('path');
+  const fullPath = resolveContainedFolioFile(notebookDir, file, 'Nota');
   ensureFolioNotebookDirs(notebookDir);
-
-  const fullPath = path.join(notebookDir, file);
   let conflictBackupFile: string | undefined;
 
   if (
@@ -277,7 +316,7 @@ export function renameFolioNote(
 ): FolioNoteDocument {
   const fs = getNodeModule('fs');
   const path = getNodeModule('path');
-  const oldPath = path.join(notebookDir, oldFile);
+  const oldPath = resolveContainedFolioFile(notebookDir, oldFile, 'Nota');
   if (!fs.existsSync(oldPath)) {
     throw new Error(`Nota não encontrada: ${oldFile}`);
   }
@@ -312,13 +351,13 @@ export function trashFolioNote(
 ): { trashedName: string; originalFile: string } {
   const fs = getNodeModule('fs');
   const path = getNodeModule('path');
+  const srcPath = resolveContainedFolioFile(notebookDir, file, 'Nota');
   ensureFolioNotebookDirs(notebookDir);
-  const srcPath = path.join(notebookDir, file);
   if (!fs.existsSync(srcPath)) {
     throw new Error(`Nota não encontrada: ${file}`);
   }
   const trashedName = `${Date.now()}__${file}`;
-  const destPath = path.join(notebookDir, '.lixeira', trashedName);
+  const destPath = resolveContainedFolioFile(path.join(notebookDir, '.lixeira'), trashedName, 'Item da lixeira');
   renameSyncWithRetry(srcPath, destPath);
   noteScanCache.delete(path.resolve(srcPath).toLowerCase());
   return { trashedName, originalFile: file };
@@ -331,8 +370,15 @@ export function restoreFolioNote(
 ): FolioNoteDocument {
   const fs = getNodeModule('fs');
   const path = getNodeModule('path');
+  const srcPath = resolveContainedFolioFile(
+    path.join(notebookDir, '.lixeira'),
+    trashedName,
+    'Item da lixeira',
+  );
+  if (originalFile) {
+    resolveContainedFolioFile(notebookDir, originalFile, 'Nota original');
+  }
   ensureFolioNotebookDirs(notebookDir);
-  const srcPath = path.join(notebookDir, '.lixeira', trashedName);
   if (!fs.existsSync(srcPath)) {
     throw new Error('Item não encontrado na lixeira do Folio.');
   }
@@ -351,8 +397,7 @@ export function toggleFolioTaskInFile(
   checked: boolean,
 ): FolioNoteDocument {
   const fs = getNodeModule('fs');
-  const path = getNodeModule('path');
-  const fullPath = path.join(notebookDir, file);
+  const fullPath = resolveContainedFolioFile(notebookDir, file, 'Nota');
   if (!fs.existsSync(fullPath)) {
     throw new Error(`Nota não encontrada: ${file}`);
   }
@@ -410,11 +455,69 @@ export function saveFolioImageBuffer(
   }
 
   const fullPath = path.join(notebookDir, 'imagens', fileName);
-  fs.writeFileSync(fullPath, NodeBuf.from(bytes));
+  writeAtomicBinaryWithRetry(fullPath, bytes);
   return {
     relativePath: `imagens/${fileName}`,
     fullPath,
   };
+}
+
+async function readImageResponseBytesBounded(res: Response, maxBytes: number): Promise<Uint8Array> {
+  const contentLengthHeader = res.headers?.get?.('content-length');
+  if (contentLengthHeader) {
+    const declaredLen = Number(contentLengthHeader);
+    if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+      try {
+        await res.body?.cancel?.();
+      } catch {
+        // Ignore stream cancel error
+      }
+      throw new Error('Imagem excede o limite de 25 MB.');
+    }
+  }
+
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          try {
+            await reader.cancel();
+          } catch {
+            // Ignore cancel error
+          }
+          throw new Error('Imagem excede o limite de 25 MB.');
+        }
+        chunks.push(value);
+      }
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // Ignore lock release error
+      }
+    }
+
+    const combined = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      combined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return combined;
+  }
+
+  const arr = new Uint8Array(await res.arrayBuffer());
+  if (arr.byteLength > maxBytes) {
+    throw new Error('Imagem excede o limite de 25 MB.');
+  }
+  return arr;
 }
 
 export function importFolioLocalImage(
@@ -443,6 +546,9 @@ export async function importFolioImageFromUrlOrData(
   const raw = String(urlOrData ?? '').trim();
   const dataMatch = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(raw);
   if (dataMatch) {
+    if (dataMatch[2].length > MAX_IMAGE_BYTES * 2) {
+      throw new Error('Imagem excede o limite de 25 MB.');
+    }
     const NodeBuf = getNodeBuffer();
     const mime = dataMatch[1].toLowerCase();
     const ext =
@@ -467,7 +573,7 @@ export async function importFolioImageFromUrlOrData(
       if (!res.ok) {
         throw new Error(`Falha ao baixar imagem (${res.status}).`);
       }
-      const arr = new Uint8Array(await res.arrayBuffer());
+      const arr = await readImageResponseBytesBounded(res, MAX_IMAGE_BYTES);
       const urlPath = new URL(raw).pathname;
       return saveFolioImageBuffer(notebookDir, arr, urlPath || '.png', slug);
     } finally {
