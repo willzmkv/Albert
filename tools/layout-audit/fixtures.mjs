@@ -175,3 +175,40 @@ export const FOLIO_STATE = {
     markdown: ['# Roteiro da entrevista', '', '- [ ] Cortar a introdução', '- [x] Revisar áudio', '', 'Texto livre com um parágrafo bem comprido para testar a quebra de linha no editor em painéis estreitos.', ''].join(String.fromCharCode(10)),
   },
 };
+
+const node = (id, name, controlType, value, extra = {}) => ({ id, name, kind: 'property', controlType, value, defaultValue: value, children: [], ...extra });
+
+export const EDIT_STATE = {
+  activeTemplateKey: 'tpl-1',
+  selectionRaw: {
+    hasSequence: true,
+    sequenceId: 'seq-1',
+    sequenceName: 'Main',
+    sequenceWidth: 1920,
+    sequenceHeight: 1080,
+    frameRate: 30,
+    totalSelectedClips: 1,
+    truncatedCount: 0,
+    editableClips: [
+      { clipNodeId: 'm1', clipName: 'Lower Third Modern Name Plate Extra Long Title', mediaPath: 'C:/x.mogrt', projectItemName: 'Lower Third', startSeconds: 0, endSeconds: 5, durationSeconds: 5, trackIndex: 0, clipIndex: 0, params: [] },
+    ],
+  },
+  propertyTree: [
+    {
+      id: 'sec1',
+      name: 'Lower Third Controls',
+      kind: 'section',
+      children: [
+        node('p-text', 'Name Line', 6, { text: 'Maria Fernanda Albuquerque de Souza', variant: 'normal', canEditFont: false }),
+        node('p-slider', 'Bar Width', 2, 640, { sliderMin: 0, sliderMax: 1920 }),
+        node('p-angle', 'Rotation Of The Accent Shape', 3, 15),
+        node('p-color', 'Accent Color', 4, [0.2, 0.5, 1]),
+        node('p-check', 'Show Background Plate', 1, true),
+        node('p-drop', 'Animation Style With A Long Label', 13, 'Slide', { options: ['Slide', 'Fade', 'Pop', 'Typewriter Extended Option'] }),
+        node('p-point', 'Position Offset', 5, [0.5, 0.5]),
+      ],
+    },
+  ],
+  presets: [{ id: 'pr1', name: 'My preset', templateKey: 'tpl-1', createdAt: '2026-01-01', valuesByParamName: {} }],
+  palettes: [{ id: 'pa1', name: 'Brand', colors: [[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0]] }],
+};

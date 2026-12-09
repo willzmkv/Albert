@@ -8,7 +8,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { FIXTURE_STATE, FOLIO_STATE } from './fixtures.mjs';
+import { EDIT_STATE, FIXTURE_STATE, FOLIO_STATE } from './fixtures.mjs';
 
 const root = path.resolve(import.meta.dirname, '..', '..');
 const siteDir = path.join(root, '.layout-audit', 'site');
@@ -21,6 +21,7 @@ const SCENARIOS = {
   concierge: { tab: 'browse', setup: "st.getState().openConcierge('concierge');" },
   'valet-editor': { tab: 'valet', setup: 'st.getState().openValetSlotEditor({});' },
   'folio-note': { tab: 'folio', setup: 'st.setState(FOLIO);' },
+  'edit-mogrt': { tab: 'edit', setup: 'st.setState(EDIT);' },
   'valet-dock': { tab: 'browse', setup: 'st.setState({ config: { ...st.getState().config, valetPinnedBottom: true, valetPinnedHeight: 96 } });' },
 };
 for (const id of ['controls-curves', 'effects-controls', 'effects-curves', 'edit-curves', 'etiquette-folio', 'studio']) {
@@ -210,6 +211,7 @@ for (const mod of modules) {
     await evaluate(`(() => {
       const st = window.__albert.useAlbertStore;
       const FOLIO = ${JSON.stringify(FOLIO_STATE)};
+      const EDIT = ${JSON.stringify(EDIT_STATE)};
       window.__baseConfig = window.__baseConfig || st.getState().config;
       st.getState().applyBuiltinWorkspacePreset('single');
       st.setState({ config: window.__baseConfig });

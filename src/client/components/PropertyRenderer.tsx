@@ -120,7 +120,7 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
     return (
       <div className="pe-block">
         <div className="pe-row pe-row-title">
-          <span className="pe-label">{node.name}</span>
+          <span className="pe-label" title={node.name}>{node.name}</span>
           <span />
           {resetBtn}
         </div>
@@ -217,7 +217,7 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
     const rgb = Array.isArray(node.value) ? (node.value as RgbaColor01) : ([1, 1, 1] as RgbaColor01);
     return (
       <div className="pe-row">
-        <span className="pe-label">{node.name}</span>
+        <span className="pe-label" title={node.name}>{node.name}</span>
         <div className="pe-value pe-value-color">
           <ColorPickerField
             value={rgb01ToHex(rgb)}
@@ -239,7 +239,7 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
   if (node.controlType === MogrtControlType.Checkbox) {
     return (
       <div className="pe-row">
-        <span className="pe-label">{node.name}</span>
+        <span className="pe-label" title={node.name}>{node.name}</span>
         <div className="pe-value">
           <input
             type="checkbox"
@@ -261,7 +261,7 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
       const hasCurrent = currentVal >= 1 && currentVal <= opts.length;
       return (
         <div className="pe-row">
-          <span className="pe-label">{node.name}</span>
+          <span className="pe-label" title={node.name}>{node.name}</span>
           <div className="pe-value pe-value-select">
             <PmSelect
               className="pe-select"
@@ -284,7 +284,7 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
     }
     return (
       <div className="pe-row">
-        <span className="pe-label">
+        <span className="pe-label" title={node.name}>
           {node.name} ({tx('option', 'opção')})
         </span>
         <div className="pe-value">
@@ -315,7 +315,7 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
     return (
       <div className="pe-block">
         <div className="pe-row">
-          <span className="pe-label">
+          <span className="pe-label" title={node.name}>
             {sliderToggle}
             {node.name} (px)
           </span>
@@ -375,7 +375,7 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
     return (
       <div className="pe-block">
         <div className="pe-row">
-          <span className="pe-label">
+          <span className="pe-label" title={node.name}>
             {sliderToggle}
             {node.name} ({tx('sec', 'seg')})
           </span>
@@ -417,7 +417,7 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
     return (
       <div className="pe-block">
         <div className="pe-row">
-          <span className="pe-label">
+          <span className="pe-label" title={node.name}>
             {sliderToggle}
             {node.name}
             {node.controlType === MogrtControlType.Angle ? ' (°)' : ''}
@@ -456,7 +456,7 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
   if (node.controlType === MogrtControlType.Media) {
     return (
       <div className="pe-row">
-        <span className="pe-label">{node.name}</span>
+        <span className="pe-label" title={node.name}>{node.name}</span>
         <span className="pe-note">
           {tx(
             'Replace media by dragging into Premiere’s Window / Properties panel.',
@@ -470,7 +470,7 @@ export const PropertyRenderer: React.FC<{ node: EnrichedPropertyNode }> = ({ nod
 
   return (
     <div className="pe-row">
-      <span className="pe-label">{node.name}</span>
+      <span className="pe-label" title={node.name}>{node.name}</span>
       <span className="pe-note">{node.comment ?? String(node.value ?? '')}</span>
       <span />
     </div>
