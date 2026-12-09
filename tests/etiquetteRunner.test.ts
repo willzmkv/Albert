@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   EtiquetteCancelledError,
+  processEtiquetteWavFile,
   resolveEtiquetteOutputDir,
   resolvePremiereWavPresetPath,
   runEtiquettePipeline,
@@ -156,5 +157,61 @@ describe('etiquetteRunner', () => {
         },
       }),
     ).rejects.toThrow(EtiquetteCancelledError);
+  });
+
+  it('preserves existing output WAV on rename EBUSY failure and retries transient Windows locks cleanly (A-05)', () => {
+    const sr = 48000;
+    const tone = new Float32Array(sr * 0.5);
+    for (let i = 0; i < tone.length; i += 1) {
+      tone[i] = 0.1 * Math.sin((2 * Math.PI * 440 * i) / sr);
+    }
+    const inputPath = path.join(tmpDir, 'in.wav');
+    const outputPath = path.join(tmpDir, 'out_etiquette.wav');
+    fs.writeFileSync(inputPath, encodeWav24([tone], sr));
+    const oldSentinel = Buffer.from('OLD-WAV-DATA-KEEP-ON-FAILURE');
+    fs.writeFileSync(outputPath, oldSentinel);
+
+    const realRenameSync = fs.renameSync.bind(fs);
+    const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(to) === outputPath) {
+        const err = new Error('EBUSY: destination locked') as NodeJS.ErrnoException;
+        err.code = 'EBUSY';
+        throw err;
+      }
+      return realRenameSync(from, to);
+    });
+
+    try {
+      expect(() =>
+        processEtiquetteWavFile(inputPath, outputPath, { targetDb: -18, peakDb: -1 }),
+      ).toThrow();
+    } finally {
+      renameSpy.mockRestore();
+    }
+
+    // Old file must still exist intact, and failed temp file must be cleaned up
+    expect(fs.existsSync(outputPath)).toBe(true);
+    expect(fs.readFileSync(outputPath)).toEqual(oldSentinel);
+    expect(fs.readdirSync(tmpDir).some((f) => f.endsWith('.tmp'))).toBe(false);
+
+    // Transient 2-attempt EBUSY succeeds on retry and removes temp file
+    let calls = 0;
+    const transientSpy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(to) === outputPath && calls < 2) {
+        calls += 1;
+        const err = new Error('EBUSY: transient scanner lock') as NodeJS.ErrnoException;
+        err.code = 'EBUSY';
+        throw err;
+      }
+      return realRenameSync(from, to);
+    });
+    try {
+      const stats = processEtiquetteWavFile(inputPath, outputPath, { targetDb: -18, peakDb: -1 });
+      expect(stats.finalDb).toBeLessThan(-16);
+      expect(calls).toBe(2);
+    } finally {
+      transientSpy.mockRestore();
+    }
+    expect(fs.readFileSync(outputPath).length).toBeGreaterThan(oldSentinel.length);
   });
 });
