@@ -2,27 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
 import { assertValidEs3ExtendScript } from './es3Validator.mjs';
+import { compileModule, moduleNames } from './jsxCompile.mjs';
 
 const rootDir = path.resolve(import.meta.dirname, '..');
-const jsxSrcDir = path.join(rootDir, 'src', 'jsx');
 const outFile = path.join(rootDir, 'dist', 'jsx', 'albert-ppro.jsx');
-
-const moduleNames = [
-  'jsonPolyfill',
-  'trackUtils',
-  'hostUtils',
-  'mogrtCodecs',
-  'importer',
-  'selectionEditor',
-  'curvesHost',
-  'effectsHost',
-  'etiquetteHost',
-  'folioHost',
-  'valetToolsHost',
-  'traysHost',
-  'assetWatchHost',
-  'index',
-];
 
 function stripTrailingCommasEs3(code) {
   let current = code;
@@ -49,30 +32,6 @@ function stripTrailingCommasEs3(code) {
     }
   }
   return current;
-}
-
-function compileModule(name) {
-  const filePath = path.join(jsxSrcDir, `${name}.ts`);
-  const source = fs.readFileSync(filePath, 'utf8');
-  const transpiled = ts.transpileModule(source, {
-    fileName: filePath,
-    compilerOptions: {
-      target: ts.ScriptTarget.ES3,
-      module: ts.ModuleKind.CommonJS,
-      esModuleInterop: false,
-      strict: false,
-      removeComments: true,
-    },
-  });
-
-  // Strip ES5 Object.defineProperty(__esModule) emitted by TypeScript 5
-  let code = transpiled.outputText.replace(
-    /Object\.defineProperty\(exports,\s*["']__esModule["'],\s*\{\s*value:\s*true\s*\}\);?/g,
-    'exports.__esModule = true;',
-  );
-  // Ensure `use strict` doesn't break non-strict Premiere host globals
-  code = code.replace(/^["']use strict["'];\s*/gm, '');
-  return code;
 }
 
 const chunks = [];

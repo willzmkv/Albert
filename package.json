@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vite",
     "test": "vitest run",
-    "test:coverage": "vitest run --coverage --coverage.reporter=text-summary --coverage.reporter=json --coverage.include=src/**",
+    "test:coverage": "node scripts/run-coverage.mjs",
     "typecheck": "tsc --noEmit",
     "build:client": "vite build",
     "build:jsx": "node scripts/build-jsx.mjs",
