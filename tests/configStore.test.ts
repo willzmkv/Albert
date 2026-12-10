@@ -681,6 +681,30 @@ describe('ConfigStore', () => {
     expect(fallbackCfg.language).toBe('en');
   });
 
+  it('keeps the user folders for Tray effects, dropping unsafe keys, blanks and non-strings, and trimming long names', () => {
+    const dataDir = path.join(tmpDir, 'data-tray-effect-folders');
+    const store = new ConfigStore({ dataDir, defaultLibraryCandidates: [] });
+    const defaultCfg = store.loadConfig();
+    expect(defaultCfg.trayEffectFolders).toEqual({});
+
+    store.saveConfig({
+      ...defaultCfg,
+      trayEffectFolders: {
+        'tray-1': '  Filmes  ',
+        'tray-2': '',
+        'tray-3': 7 as unknown as string,
+        'tray-4': 'x'.repeat(200),
+        constructor: 'Nope',
+        prototype: 'Nope',
+      },
+    });
+    const reloaded = new ConfigStore({ dataDir, defaultLibraryCandidates: [] }).loadConfig();
+    expect(Object.keys(reloaded.trayEffectFolders ?? {}).sort()).toEqual(['tray-1', 'tray-4']);
+    expect(reloaded.trayEffectFolders?.['tray-1']).toBe('Filmes');
+    expect(reloaded.trayEffectFolders?.['tray-4']).toHaveLength(80);
+    expect(Object.getPrototypeOf(reloaded.trayEffectFolders ?? {})).toBe(Object.prototype);
+  });
+
   it('defaults pinnedEffectFolders to empty array and sanitizes/deduplicates pinned folder paths', () => {
     const dataDir = path.join(tmpDir, 'data-pinned-effect-folders');
     const store = new ConfigStore({

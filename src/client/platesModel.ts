@@ -154,14 +154,19 @@ function trayEffectToComponent(fx: TrayClipEffectSnapshot): EffectPresetComponen
 }
 
 /**
- * The effects captured inside Trays: one entry per clip that carries at least one real effect, grouped by the Tray's
- * folder, filtered by the search words (folder, Tray, clip or effect name).
+ * The effects captured inside Trays: one entry per clip that carries at least one real effect, grouped by folder (the
+ * user's own folder for that Tray when set, else the Tray's), filtered by the search words (folder, Tray, clip or effect name).
  */
-export function groupTrayEffects(trays: readonly TrayItem[], query: string): TrayEffectGroup[] {
+export function groupTrayEffects(
+  trays: readonly TrayItem[],
+  query: string,
+  folderOverrides: Readonly<Record<string, string>> = {},
+): TrayEffectGroup[] {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const byFolder = new Map<string, TrayEffectEntry[]>();
   for (const tray of trays) {
-    const folder = tray.folder?.trim() || DEFAULT_TRAY_FOLDER;
+    const own = Object.prototype.hasOwnProperty.call(folderOverrides, tray.id) ? folderOverrides[tray.id]?.trim() : '';
+    const folder = own || tray.folder?.trim() || DEFAULT_TRAY_FOLDER;
     const withEffects = tray.clips
       .map((clip) => ({ clip, components: (clip.effects ?? []).filter((fx) => isStandaloneEffect(fx.effectName, fx.matchName)).map(trayEffectToComponent) }))
       .filter((c) => c.components.length > 0)

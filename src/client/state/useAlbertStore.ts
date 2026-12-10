@@ -863,6 +863,8 @@ interface AlbertStoreState {
   deleteEffectPreset: (presetId: string) => void;
   /** Saves an edited plate (name, folder, effect order, removed effects) in place. Returns false when it is not valid. */
   updateEffectPreset: (preset: EffectStackPreset) => boolean;
+  /** Puts Trays' captured effects in one of the user's folders (null: back to the Tray's own folder). */
+  setTrayEffectFolder: (trayIds: string[], folder: string | null) => void;
   toggleFavoriteEffect: (effectKey: string) => void;
   togglePinnedEffectFolder: (folderPath: string) => void;
   importPrfpsetFile: () => Promise<void>;
@@ -3599,6 +3601,7 @@ const DEFAULT_CONFIG: AlbertConfig = {
   valetPinnedBottom: false,
   valetPinnedHeight: 96,
   pinnedEffectFolders: [],
+  trayEffectFolders: {},
   updater: {
     manifestUrl: DEFAULT_UPDATER_MANIFEST_URL,
     allowedHosts: [...DEFAULT_UPDATER_ALLOWED_HOSTS],
@@ -7372,6 +7375,25 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         selectedPresetIds: s.selectedPresetIds.filter((id) => id !== presetId),
       }));
     }
+  },
+
+  setTrayEffectFolder: (trayIds, folder) => {
+    const name = (folder ?? '').trim().slice(0, 80).trim();
+    const next: Record<string, string> = { ...(get().config.trayEffectFolders ?? {}) };
+    let changed = false;
+    for (const id of trayIds) {
+      if (!id || id === '__proto__' || id === 'constructor' || id === 'prototype') continue;
+      if (name) {
+        if (next[id] !== name) {
+          next[id] = name;
+          changed = true;
+        }
+      } else if (id in next) {
+        delete next[id];
+        changed = true;
+      }
+    }
+    if (changed) get().updateConfig({ trayEffectFolders: next });
   },
 
   toggleFavoriteEffect: (effectKey) => {

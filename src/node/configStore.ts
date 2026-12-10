@@ -187,6 +187,23 @@ function sanitizeValetPinnedHeight(raw: unknown): number {
   return Math.max(64, Math.min(360, Math.round(n)));
 }
 
+export const MAX_TRAY_EFFECT_FOLDER_NAME = 80;
+const MAX_TRAY_EFFECT_FOLDER_ENTRIES = 5000;
+
+function sanitizeTrayEffectFolders(raw: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  let count = 0;
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!isSafeRecordKey(key) || typeof value !== 'string') continue;
+    const folder = value.trim().slice(0, MAX_TRAY_EFFECT_FOLDER_NAME).trim();
+    if (!folder) continue;
+    out[key] = folder;
+    if (++count >= MAX_TRAY_EFFECT_FOLDER_ENTRIES) break;
+  }
+  return out;
+}
+
 function sanitizePinnedEffectFolders(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
@@ -262,6 +279,7 @@ function sanitizeConfig(raw: unknown, defaults: AlbertConfig): AlbertConfig {
   merged.experimentalPanels = raw.experimentalPanels === true;
   merged.valetPinnedHeight = sanitizeValetPinnedHeight(raw.valetPinnedHeight);
   merged.pinnedEffectFolders = sanitizePinnedEffectFolders(raw.pinnedEffectFolders);
+  merged.trayEffectFolders = sanitizeTrayEffectFolders(raw.trayEffectFolders);
 
   const activeValetProfileId = sanitizeOptionalTrimmedString(raw.activeValetProfileId);
   if (activeValetProfileId !== undefined) {
@@ -422,7 +440,7 @@ export class ConfigStore {
       if (!isSafeRecordKey(k) || v === undefined) continue;
       if (k === 'updater' && isPlainObject(v)) {
         const baseUpdater = current.updater ?? this.buildDefaultConfig().updater!;
-        merged.updater = { ...baseUpdater, ...(v as UpdaterConfig) };
+        merged.updater = { ...baseUpdater, ...(v as unknown as UpdaterConfig) };
       } else {
         (merged as unknown as Record<string, unknown>)[k] = v;
       }
@@ -835,6 +853,7 @@ export class ConfigStore {
       experimentalPanels: false,
       valetPinnedHeight: 96,
       pinnedEffectFolders: [],
+      trayEffectFolders: {},
       updater: {
         manifestUrl: DEFAULT_UPDATER_MANIFEST_URL,
         allowedHosts: [...DEFAULT_UPDATER_ALLOWED_HOSTS],

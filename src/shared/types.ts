@@ -240,6 +240,8 @@ export interface AlbertConfig {
   experimentalPanels?: boolean;
   valetPinnedHeight?: number;
   pinnedEffectFolders?: string[];
+  /** The user's own folders for the effects captured in Trays (Plates panel): Tray id to folder name. Never touches the Tray itself. */
+  trayEffectFolders?: Record<string, string>;
   updater?: UpdaterConfig;
 }
 

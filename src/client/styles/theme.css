@@ -10001,6 +10001,67 @@ input[type='range'].pm-slider:focus-visible::-webkit-slider-thumb {
   background: rgba(255, 255, 255, 0.06);
 }
 
+.plates-card.is-selected {
+  border-color: var(--accent, #3d8bff);
+  box-shadow: 0 0 0 1px var(--accent, #3d8bff);
+  background: rgba(255, 255, 255, 0.12);
+}
+
+/* the selection checkbox sits over the preview's top-left corner; always there once selected */
+.plates-card-check {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  margin: 0;
+  opacity: 0;
+  transition: opacity 100ms ease;
+}
+
+.plates-card:hover .plates-card-check,
+.plates-card:focus-within .plates-card-check,
+.plates-card.is-selected .plates-card-check {
+  opacity: 1;
+}
+
+/* folder header row: the open/close toggle and a "select all" link */
+.plates-folder-headrow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.plates-folder-headrow > .plates-folder-head {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.plates-folder-select {
+  flex-shrink: 0;
+  margin-right: 4px;
+}
+
+/* what to do with the selected Trays: move them to a folder of your own */
+.plates-move-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  margin: 2px 0 4px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.plates-move-bar .prop-input {
+  flex: 1 1 110px;
+  min-width: 0;
+}
+
+.plates-move-count {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
 .plates-card-thumb {
   position: relative;
   width: 100%;

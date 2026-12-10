@@ -172,6 +172,20 @@ describe('Tray effects', () => {
     expect(bare).toMatchObject({ frames: [], poster: null });
   });
 
+  it('puts a Tray in the folder the user chose, falling back to the Tray folder when there is none', () => {
+    const overrides = { t1: 'Filmes', t2: '   ', t4: 'Filmes' };
+    const groups = groupTrayEffects(trays, '', overrides);
+    expect(groups.map((g) => g.folder)).toEqual(['Filmes', 'Geral']);
+    expect(groups[0].entries.map((e) => e.trayId).sort()).toEqual(['t1', 't4']);
+    expect(groups[1].entries.map((e) => e.trayId)).toEqual(['t2']); // blank override: the Tray's own folder
+    expect(groupTrayEffects(trays, 'filmes', overrides).map((g) => g.folder)).toEqual(['Filmes']); // the search sees the folder
+  });
+
+  it('ignores inherited keys when looking up a folder', () => {
+    const tricky = tray('constructor', 'Odd', 'Geral', [clip('c', 'C', [fx('Tint')])]);
+    expect(groupTrayEffects([tricky], '', {})[0].folder).toBe('Geral');
+  });
+
   it('builds a throwaway plate from an entry', () => {
     const entry = groupTrayEffects(trays, '')[0].entries[0];
     expect(trayEntryAsPlate(entry)).toMatchObject({ id: 'tray:t1:c2', name: 'Glow', source: 'albert', components: entry.components });

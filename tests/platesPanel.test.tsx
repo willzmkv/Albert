@@ -56,6 +56,7 @@ describe('PlatesPanel', () => {
       prepareEffectBricksDrag: vi.fn(() => 'C:\\tmp\\plate.albertbricks'),
       refreshTrays: vi.fn(async () => undefined),
       addPlateFromComponents: vi.fn(() => true),
+      setTrayEffectFolder: vi.fn(),
       finishEffectBricksDrop: vi.fn(async () => undefined),
       clearEffectsError: vi.fn(),
     };
@@ -383,6 +384,79 @@ describe('PlatesPanel', () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    describe('organising into folders', () => {
+      const twoFolders = () =>
+        useAlbertStore.setState({
+          traysItems: [
+            trayWith('t1', 'Glow pop', 'AC - Overlays', [{ id: 'c1', clipName: 'A', effects: [trayFx('S_Glow')] }]),
+            trayWith('t2', 'Film 2', 'AC - Overlays', [{ id: 'c2', clipName: 'B', effects: [trayFx('Tint')] }]),
+            trayWith('t3', 'Zoom', 'Geral', [{ id: 'c3', clipName: 'C', effects: [trayFx('Mirror')] }]),
+          ],
+        } as never);
+      const check = (name: string) => screen.getByRole('checkbox', { name: `Select ${name}` });
+      const moveBox = () => screen.getByLabelText('Folder to move the selected Trays to') as HTMLInputElement;
+
+      it('selects Trays with the checkbox or a click, and offers to move them', () => {
+        twoFolders();
+        render(<PlatesPanel />);
+        openFolder();
+        expect(screen.queryByLabelText('Folder to move the selected Trays to')).toBeNull();
+        fireEvent.click(check('Glow pop'));
+        expect(screen.getByText('1 selected')).toBeTruthy();
+        fireEvent.click(screen.getByText('Film 2', { selector: '.plates-card-name' }).closest('.plates-card') as HTMLElement);
+        expect(screen.getByText('2 selected')).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: 'Clear selection' }));
+        expect(screen.queryByText(/selected$/)).toBeNull();
+        openFolder();
+      });
+
+      it('moves the selected Trays to the folder you type', () => {
+        twoFolders();
+        render(<PlatesPanel />);
+        openFolder();
+        fireEvent.click(check('Glow pop'));
+        fireEvent.click(check('Film 2'));
+        expect((screen.getByRole('button', { name: 'Move' }) as HTMLButtonElement).disabled).toBe(true);
+        fireEvent.change(moveBox(), { target: { value: '  Filmes ' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Move' }));
+        expect(fn.setTrayEffectFolder).toHaveBeenCalledWith(['t1', 't2'], 'Filmes');
+        expect(screen.queryByText(/selected$/)).toBeNull(); // the selection is done with
+        openFolder();
+      });
+
+      it('sends the selected Trays back to their own folder', () => {
+        twoFolders();
+        render(<PlatesPanel />);
+        openFolder();
+        fireEvent.click(check('Glow pop'));
+        fireEvent.click(screen.getByRole('button', { name: 'Original folder' }));
+        expect(fn.setTrayEffectFolder).toHaveBeenCalledWith(['t1'], null);
+        openFolder();
+      });
+
+      it('marks every Tray of a folder at once, and unmarks them', () => {
+        twoFolders();
+        render(<PlatesPanel />);
+        openFolder();
+        fireEvent.click(screen.getAllByRole('button', { name: 'Select all' })[0]);
+        expect(screen.getByText('2 selected')).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: 'Deselect' }));
+        expect(screen.queryByText(/selected$/)).toBeNull();
+        openFolder();
+      });
+
+      it('lists the Trays under the folders you made, offering them when moving', () => {
+        twoFolders();
+        useAlbertStore.setState({ config: { ...useAlbertStore.getState().config, trayEffectFolders: { t1: 'Filmes', t2: 'Filmes' } } } as never);
+        render(<PlatesPanel />);
+        expect(screen.getByText('Filmes', { selector: '.plates-folder-name' })).toBeTruthy();
+        expect(screen.getByText('Geral', { selector: '.plates-folder-name' })).toBeTruthy();
+        expect(screen.queryByText('AC - Overlays', { selector: '.plates-folder-name' })).toBeNull(); // emptied by the move
+        const options = [...document.querySelectorAll('#plates-tray-folder-options option')].map((o) => o.getAttribute('value'));
+        expect(options).toEqual(['Filmes', 'Geral']);
+      });
     });
 
     it('drags a Tray clip effects like a plate', () => {

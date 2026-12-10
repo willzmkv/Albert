@@ -100,3 +100,41 @@ describe('addPlateFromComponents (saving captured effects, for example from a Tr
     expect(useAlbertStore.getState().effectsStatusNote).toMatch(/Plate "Glow" salvo \(1 efeito/);
   });
 });
+
+describe('setTrayEffectFolder (the user folders for Tray effects)', () => {
+  const folders = () => useAlbertStore.getState().config.trayEffectFolders ?? {};
+
+  beforeEach(() => {
+    useAlbertStore.getState().updateConfig({ trayEffectFolders: {} });
+  });
+  afterEach(() => {
+    useAlbertStore.getState().updateConfig({ trayEffectFolders: {} });
+  });
+
+  it('puts the Trays in a trimmed folder and keeps it on disk', () => {
+    useAlbertStore.getState().setTrayEffectFolder(['t1', 't2'], '  Filmes ');
+    expect(folders()).toEqual({ t1: 'Filmes', t2: 'Filmes' });
+    const onDisk = new ConfigStore({ dataDir: getDefaultDataDir(), defaultLibraryCandidates: [] }).loadConfig();
+    expect(onDisk.trayEffectFolders).toEqual({ t1: 'Filmes', t2: 'Filmes' });
+  });
+
+  it('moves one Tray without touching the others, and null sends it back to its own folder', () => {
+    useAlbertStore.getState().setTrayEffectFolder(['t1', 't2'], 'Filmes');
+    useAlbertStore.getState().setTrayEffectFolder(['t2'], 'Texto');
+    expect(folders()).toEqual({ t1: 'Filmes', t2: 'Texto' });
+    useAlbertStore.getState().setTrayEffectFolder(['t1'], null);
+    expect(folders()).toEqual({ t2: 'Texto' });
+    useAlbertStore.getState().setTrayEffectFolder(['t2'], '   ');
+    expect(folders()).toEqual({});
+  });
+
+  it('ignores unsafe ids and changes nothing when nothing changes', () => {
+    useAlbertStore.getState().setTrayEffectFolder(['__proto__', 'constructor', 'prototype', ''], 'Nope');
+    expect(folders()).toEqual({});
+    useAlbertStore.getState().setTrayEffectFolder(['t1'], 'Filmes');
+    const before = useAlbertStore.getState().config;
+    useAlbertStore.getState().setTrayEffectFolder(['t1'], 'Filmes');
+    useAlbertStore.getState().setTrayEffectFolder(['never-set'], null);
+    expect(useAlbertStore.getState().config).toBe(before);
+  });
+});
