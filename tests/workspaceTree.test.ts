@@ -483,18 +483,28 @@ describe('workspaceTree', () => {
     expect(BUILTIN_WORKSPACE_COMMANDS.some((c) => c.commandText.includes('valet'))).toBe(true);
   });
 
-  it('registers trays as its own module, apart from the Valet', () => {
-    expect(isWorkspaceModuleId('trays')).toBe(true);
-    expect(MODULE_DEFAULT_TITLES.trays).toBe('Trays');
-    const ws = createSinglePaneWorkspace('trays');
-    const [grp] = getGroupOrder(ws.root);
-    expect(ws.tabsById[grp.activeTabId].module).toBe('trays');
+  it('has no module of its own for Trays: they live in Plates, and the old words open Plates', () => {
+    expect(isWorkspaceModuleId('trays')).toBe(false);
     for (const word of ['trays', 'tray', 'bandejas']) {
-      expect(parseWorkspaceCommand(`split l ${word}`)).toEqual({ type: 'split', direction: 'horizontal', placement: 'before', module: 'trays' });
+      expect(parseWorkspaceCommand(`split l ${word}`)).toEqual({ type: 'split', direction: 'horizontal', placement: 'before', module: 'plates' });
     }
-    expect(parseWorkspaceCommand('tab trays')).toEqual({ type: 'open-tab', module: 'trays' });
+    expect(parseWorkspaceCommand('tab trays')).toEqual({ type: 'open-tab', module: 'plates' });
     expect(parseWorkspaceCommand('split r valet')).toMatchObject({ module: 'valet' }); // not swallowed by the trays words
-    expect(BUILTIN_WORKSPACE_COMMANDS.some((c) => c.commandText === 'split r trays')).toBe(true);
     expect(BUILTIN_WORKSPACE_COMMANDS.find((c) => c.commandText === 'split r valet')?.label).not.toMatch(/Trays/);
+  });
+
+  it('drops a saved Trays tab (the old separate panel) instead of resetting the whole layout', () => {
+    const saved = {
+      version: 1,
+      root: {
+        kind: 'split', id: 'sp', direction: 'horizontal', ratio: 0.5,
+        first: { kind: 'group', id: 'g1', tabIds: ['t1'], activeTabId: 't1' },
+        second: { kind: 'group', id: 'g2', tabIds: ['t2', 't3'], activeTabId: 't2' },
+      },
+      tabsById: { t1: { id: 't1', module: 'browse' }, t2: { id: 't2', module: 'trays' }, t3: { id: 't3', module: 'plates' } },
+    };
+    const ws = normalizeWorkspaceState(saved);
+    const modules = Object.values(ws.tabsById).map((t) => t.module).sort();
+    expect(modules).toEqual(['browse', 'plates']);
   });
 });

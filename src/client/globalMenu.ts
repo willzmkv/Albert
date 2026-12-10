@@ -41,7 +41,6 @@ const MODULES: ReadonlyArray<{ id: WorkspaceModuleId; label: string }> = [
   { id: 'etiquette', label: 'Etiquette' },
   { id: 'folio', label: 'Folio' },
   { id: 'plates', label: 'Plates' },
-  { id: 'trays', label: 'Trays' },
   { id: 'valet', label: 'Valet' },
 ];
 

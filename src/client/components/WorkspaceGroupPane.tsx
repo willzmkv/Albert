@@ -24,7 +24,6 @@ import { EffectsPanel } from './EffectsPanel';
 import { EtiquettePanel } from './EtiquettePanel';
 import { FolioPanel } from './FolioPanel';
 import { PlatesPanel } from './PlatesPanel';
-import { TraysPanel } from './TraysPanel';
 import { ValetPanel } from './ValetPanel';
 import { MenuButton, type MenuEntry } from './PremiereMenu';
 import { useI18n } from '../useI18n';
@@ -75,7 +74,6 @@ const MODULE_CHOICES: ReadonlyArray<{ id: WorkspaceModuleId; label: string }> = 
   { id: 'etiquette', label: 'Etiquette' },
   { id: 'folio', label: 'Folio' },
   { id: 'plates', label: 'Plates' },
-  { id: 'trays', label: 'Trays' },
   { id: 'valet', label: 'Valet' },
 ];
 
@@ -421,9 +419,6 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
         )}
         {activeSpec?.module === 'plates' && (
           <PlatesPanel key={activeSpec.id} isVisibleInWorkspace={isVisible} />
-        )}
-        {activeSpec?.module === 'trays' && (
-          <TraysPanel key={activeSpec.id} isVisibleInWorkspace={isVisible} />
         )}
         {activeSpec?.module === 'folio' && (
           <FolioPanel key={activeSpec.id} isVisibleInWorkspace={isVisible} />

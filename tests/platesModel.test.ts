@@ -10,7 +10,7 @@ import {
   plateFolderNames,
   plateFolderOf,
   removeItem,
-  trayEntryAsPlate,
+  groupTrays,
 } from '../src/client/platesModel';
 import type { ClipEffectComponentInfo, EffectStackPreset, TrayItem } from '../src/shared/types';
 
@@ -185,9 +185,47 @@ describe('Tray effects', () => {
     const tricky = tray('constructor', 'Odd', 'Geral', [clip('c', 'C', [fx('Tint')])]);
     expect(groupTrayEffects([tricky], '', {})[0].folder).toBe('Geral');
   });
+});
 
-  it('builds a throwaway plate from an entry', () => {
-    const entry = groupTrayEffects(trays, '')[0].entries[0];
-    expect(trayEntryAsPlate(entry)).toMatchObject({ id: 'tray:t1:c2', name: 'Glow', source: 'albert', components: entry.components });
+describe('groupTrays (every Tray as a card)', () => {
+  const fx = (effectName: string, matchName = effectName) => ({ effectName, matchName, isAudio: false, properties: [] });
+  const clip = (id: string, clipName: string, effects: ReturnType<typeof fx>[]) => ({ id, clipName, effects }) as never;
+  const tray = (id: string, name: string, folder: string, clips: never[], extra: Record<string, unknown> = {}) =>
+    ({ id, name, folder, clips, ...extra }) as unknown as TrayItem;
+  const trays = [
+    tray('t1', 'Zoom 10', 'AC - Overlays', [clip('a', 'A', [fx('Tint'), fx('Mirror')])], { preview: { frames: ['a.png', 'b.png', 'c.png'], fps: 12 } }),
+    tray('t2', 'Zoom 2', 'AC - Overlays', [clip('b', 'B', [])]),
+    tray('t3', 'Solo', '', [clip('c', 'C', [fx('Text'), fx('Graphic Parameters')])]),
+    tray('t4', 'Duo', 'Geral', [clip('d', 'D1', [fx('Tint')]), clip('e', 'D2', [fx('Tint'), fx('Mirror'), fx('Alpha Adjust')])]),
+  ];
+
+  it('lists every Tray, even without effects, one card each, by folder (blank is Geral) and by natural name order', () => {
+    const groups = groupTrays(trays, '');
+    expect(groups.map((g) => g.folder)).toEqual(['AC - Overlays', 'Geral']);
+    expect(groups[0].entries.map((e) => e.tray.name)).toEqual(['Zoom 2', 'Zoom 10']);
+    expect(groups[1].entries.map((e) => e.tray.name)).toEqual(['Duo', 'Solo']);
+  });
+
+  it('carries the preview and the effects worth keeping as a plate (the clip with the most real effects)', () => {
+    const [overlays, geral] = groupTrays(trays, '');
+    const zoom10 = overlays.entries[1];
+    expect(zoom10).toMatchObject({ frames: ['a.png', 'b.png', 'c.png'], fps: 12, poster: 'b.png' });
+    expect(zoom10.effects?.components.map((c) => c.displayName)).toEqual(['Tint', 'Mirror']);
+    expect(overlays.entries[0].effects).toBeNull(); // no effects at all
+    expect(geral.entries[0].effects?.components).toHaveLength(3); // Duo: the richer of its two clips
+    expect(geral.entries[1].effects).toBeNull(); // Solo: only the internals of a clip
+  });
+
+  it('puts a Tray in the folder the user chose, and the search sees folders, Trays, clips and effects', () => {
+    const own = { t1: 'Filmes', t3: '  ' };
+    expect(groupTrays(trays, '', own).map((g) => g.folder)).toEqual(['AC - Overlays', 'Filmes', 'Geral']);
+    expect(groupTrays(trays, 'filmes', own).flatMap((g) => g.entries.map((e) => e.tray.id))).toEqual(['t1']);
+    expect(groupTrays(trays, 'mirror').flatMap((g) => g.entries.map((e) => e.tray.id)).sort()).toEqual(['t1', 't4']);
+    expect(groupTrays(trays, 'd2').flatMap((g) => g.entries.map((e) => e.tray.id))).toEqual(['t4']);
+    expect(groupTrays(trays, 'nothing here')).toEqual([]);
+  });
+
+  it('ignores inherited keys when looking up a folder', () => {
+    expect(groupTrays([tray('constructor', 'Odd', 'Geral', [])], '', {})[0].folder).toBe('Geral');
   });
 });

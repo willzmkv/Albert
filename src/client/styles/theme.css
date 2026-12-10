@@ -6184,6 +6184,36 @@ textarea {
   flex-shrink: 0;
 }
 
+/* The Valet is a small bar: its controls (profile, columns, import / export, "+ Button", edit) sit beside the buttons
+   instead of on a row of their own that is half empty. Narrow panes keep them stacked (controls on top). */
+.valet-panel:not(.trays-embedded):not(.is-narrow) {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  align-content: flex-start;
+}
+
+.valet-panel:not(.trays-embedded):not(.is-narrow) > .valet-toolbar {
+  order: 2;
+  flex: 0 1 auto;
+  margin-left: auto;
+  max-width: 100%;
+  border-bottom: none;
+  background: transparent;
+}
+
+.valet-panel:not(.trays-embedded):not(.is-narrow) > .valet-buttons-body {
+  order: 1;
+  flex: 1 1 260px;
+  width: auto;
+  min-width: 0;
+}
+
+.valet-panel:not(.trays-embedded):not(.is-narrow) > .trays-inline-form {
+  order: 0;
+  flex: 1 1 100%;
+}
+
 .valet-mod-badge {
   font-size: 10px;
   font-weight: 700;
@@ -10081,6 +10111,71 @@ input[type='range'].pm-slider:focus-visible::-webkit-slider-thumb {
 .plates-move-count {
   font-size: 11px;
   color: var(--text-secondary);
+}
+
+/* the Trays inside the Plates panel keep the `valet-panel` scope (the Trays styles hang on it) but flow with the page */
+.valet-panel.trays-embedded {
+  flex: none;
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  overflow: visible;
+  background: transparent;
+}
+
+.trays-section-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  padding: 2px 0 8px;
+}
+
+/* a collapsible section title */
+.plates-section-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.plates-card-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px 6px;
+}
+
+.plates-card-insert {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+/* the rename form and the insert options open as a full row under the card they belong to */
+.plates-card-extra {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.ws-group.ws-pane-compact .plates-card-insert span,
+.valet-panel.is-compact .plates-card-insert span {
+  display: none;
 }
 
 .plates-card-thumb {

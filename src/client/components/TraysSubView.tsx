@@ -33,7 +33,7 @@ import { useTrayImportMaintenance } from '../useTrayImportMaintenance';
 import { pickLocale, useI18n } from '../useI18n';
 import { PmSelect } from './PremiereMenu';
 
-const blockHtml5DragProps = {
+export const blockHtml5DragProps = {
   draggable: false as const,
   onDragStart: (e: React.DragEvent) => {
     e.preventDefault();
@@ -41,7 +41,7 @@ const blockHtml5DragProps = {
   },
 };
 
-function formatDurationFromTicks(ticksStr: string): string {
+export function formatDurationFromTicks(ticksStr: string): string {
   const num = Number(ticksStr);
   if (!Number.isFinite(num) || num <= 0) return '0.0s';
   const sec = num / TICKS_PER_SECOND;
@@ -50,7 +50,7 @@ function formatDurationFromTicks(ticksStr: string): string {
     : `${sec.toFixed(sec >= 10 ? 1 : 2)}s`;
 }
 
-function trayKindLabel(kind: TrayClipKind, language?: AlbertLanguage): string {
+export function trayKindLabel(kind: TrayClipKind, language?: AlbertLanguage): string {
   if (kind === 'adjustment') return pickLocale(language, 'Adjustment', 'Ajuste');
   if (kind === 'solid') return pickLocale(language, 'Solid', 'Sólido');
   if (kind === 'mogrt') return 'MOGRT';

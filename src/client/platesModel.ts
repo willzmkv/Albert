@@ -187,14 +187,52 @@ export function groupTrayEffects(
     .map(([folder, entries]) => ({ folder, entries: [...entries].sort((x, y) => x.label.localeCompare(y.label)) }));
 }
 
-/** A throwaway plate for a Tray entry, so the same apply and drag paths as saved plates can use it. Never stored as is. */
-export function trayEntryAsPlate(entry: TrayEffectEntry): EffectStackPreset {
-  return {
-    id: entry.key,
-    name: entry.label,
-    folderPath: DEFAULT_TRAY_FOLDER,
-    source: 'albert',
-    createdAt: '',
-    components: entry.components,
-  };
+/** One Tray as a card of the Plates panel. */
+export interface TrayCardEntry {
+  tray: TrayItem;
+  /** The folder it is listed under: the user's own when set, else the Tray's. */
+  folder: string;
+  /** The effects worth saving as a plate (the clip with the most real effects), or null when the Tray has none. */
+  effects: TrayEffectEntry | null;
+  frames: string[];
+  fps: number;
+  poster: string | null;
+}
+
+export interface TrayCardGroup {
+  folder: string;
+  entries: TrayCardEntry[];
+}
+
+/**
+ * Every Tray, grouped by folder (the user's own folder for that Tray when set, else the Tray's, else "Geral"), filtered
+ * by the search words (folder, Tray, clip or effect name). One card per Tray.
+ */
+export function groupTrays(
+  trays: readonly TrayItem[],
+  query: string,
+  folderOverrides: Readonly<Record<string, string>> = {},
+): TrayCardGroup[] {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const byFolder = new Map<string, TrayCardEntry[]>();
+  for (const tray of trays) {
+    const own = Object.prototype.hasOwnProperty.call(folderOverrides, tray.id) ? folderOverrides[tray.id]?.trim() : '';
+    const folder = own || tray.folder?.trim() || DEFAULT_TRAY_FOLDER;
+    const haystack = [
+      folder,
+      tray.name,
+      ...tray.clips.flatMap((c) => [c.clipName, ...(c.effects ?? []).map((fx) => `${fx.effectName} ${fx.matchName}`)]),
+    ]
+      .join(' ')
+      .toLowerCase();
+    if (!words.every((w) => haystack.includes(w))) continue;
+    const entries = groupTrayEffects([tray], '', {}).flatMap((g) => g.entries);
+    const effects = entries.reduce<TrayEffectEntry | null>((best, e) => (!best || e.components.length > best.components.length ? e : best), null);
+    const list = byFolder.get(folder) ?? [];
+    list.push({ tray, folder, effects, frames: tray.preview?.frames ?? [], fps: tray.preview?.fps ?? 10, poster: trayPosterFrame(tray) });
+    byFolder.set(folder, list);
+  }
+  return [...byFolder.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([folder, entries]) => ({ folder, entries: [...entries].sort((x, y) => x.tray.name.localeCompare(y.tray.name, undefined, { numeric: true })) }));
 }

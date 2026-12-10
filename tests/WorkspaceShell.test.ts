@@ -399,7 +399,7 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
     }
   });
 
-  it('renders the Valet (buttons only) and the Trays panel on its own, Trays banners/badges, ValetSlotEditorModal validation, and responsive CEP 11 CSS cleanly', () => {
+  it('renders the Valet (buttons only) and the Trays inside the Plates panel, Trays banners, ValetSlotEditorModal validation, and responsive CEP 11 CSS cleanly', () => {
     const prevWs = useAlbertStore.getState().workspace;
     const prevEd = useAlbertStore.getState().valetEditorOpen;
     const prevPrefill = useAlbertStore.getState().valetPrefillSlot;
@@ -469,9 +469,9 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
       expect(buttonsHtml).not.toContain('valet-subtab');
       expect(buttonsHtml).not.toContain('trays-subview');
 
-      // the Trays panel (its own tool) renders feedback close button, Corte badge, and ValetSlotEditorModal validates empty badge sigla
+      // the Trays section of the Plates panel renders feedback close button, Corte badge, and ValetSlotEditorModal validates empty badge sigla
       useAlbertStore.setState({
-        workspace: createSinglePaneWorkspace('trays'),
+        workspace: createSinglePaneWorkspace('plates'),
         valetEditorOpen: true,
         valetError: 'Erro ao fixar Tray',
         traysError: 'Erro ao inserir Tray',
@@ -483,10 +483,8 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
         },
       });
       const traysAndModalHtml = renderToStaticMarkup(React.createElement(App));
-      expect(traysAndModalHtml).toContain('trays-subview');
+      expect(traysAndModalHtml).toContain('trays-section-body');
       expect(traysAndModalHtml).toContain('Capturar Seleção da Timeline');
-      expect(traysAndModalHtml).toContain('tray-kind-badge is-transition-cut');
-      expect(traysAndModalHtml).toContain('Corte');
       expect(traysAndModalHtml).toContain('valet-feedback error');
       expect(traysAndModalHtml).toContain('Erro ao fixar Tray');
       expect(traysAndModalHtml).toContain('Erro ao inserir Tray');

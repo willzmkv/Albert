@@ -206,21 +206,11 @@ function getAllBuiltinWorkspaceCommands(language?: AlbertLanguage): CommandPalet
       id: 'cmd-split-plates',
       label: pickLocale(
         language,
-        'Open Plates on right (saved effect stacks)',
-        'Abrir Plates à direita (pilhas de efeitos salvas)',
+        'Open Plates on right (effect stacks & Trays)',
+        'Abrir Plates à direita (pilhas de efeitos & Trays)',
       ),
       commandText: 'split r plates',
       hint: pickLocale(language, 'plates', 'plates'),
-    },
-    {
-      id: 'cmd-split-trays',
-      label: pickLocale(
-        language,
-        'Open Trays on right (saved timeline snippets)',
-        'Abrir Trays à direita (recortes salvos da timeline)',
-      ),
-      commandText: 'split r trays',
-      hint: pickLocale(language, 'trays', 'trays'),
     },
     {
       id: 'cmd-split-valet',
@@ -315,10 +305,15 @@ function parseModuleToken(raw?: string): {
     modPart === 'audio'
   ) {
     mod = 'etiquette';
-  } else if (modPart === 'plates' || modPart === 'plate' || modPart === 'stacks') {
-    mod = 'plates';
-  } else if (modPart === 'trays' || modPart === 'tray' || modPart === 'bandejas') {
-    mod = 'trays';
+  } else if (
+    modPart === 'plates' ||
+    modPart === 'plate' ||
+    modPart === 'stacks' ||
+    modPart === 'trays' ||
+    modPart === 'tray' ||
+    modPart === 'bandejas'
+  ) {
+    mod = 'plates'; // Trays live in the Plates panel
   } else if (
     modPart === 'folio' ||
     modPart === 'notes' ||
