@@ -28,6 +28,7 @@ const SCENARIOS = {
   },
   'valet-trays': { tab: 'valet', setup: '', post: "[...document.querySelectorAll('button')].find((b) => /Trays/.test(b.textContent || ''))?.click();" },
   plates: { tab: 'plates', setup: '' },
+  'plates-trays': { tab: 'plates', setup: '', post: "(() => { const head = [...document.querySelectorAll('.plates-section')].pop()?.querySelector('.plates-folder-head'); if (head && head.getAttribute('aria-expanded') === 'false') head.click(); })();" },
   'plates-edit': { tab: 'plates', setup: '', post: "document.querySelector('button[aria-label^=\"Edit \"]')?.click();" },
   'valet-dock': { tab: 'browse', setup: 'st.setState({ config: { ...st.getState().config, valetPinnedBottom: true, valetPinnedHeight: 96 } });' },
 };

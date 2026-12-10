@@ -9975,6 +9975,31 @@ input[type='range'].pm-slider:focus-visible::-webkit-slider-thumb {
   color: var(--text-secondary);
 }
 
+/* a Tray's preview: still poster at rest, animated while the row is hovered */
+.plates-row.has-thumb {
+  min-height: 36px;
+  padding-top: 3px;
+  padding-bottom: 3px;
+}
+
+.plates-thumb {
+  flex-shrink: 0;
+  width: 48px;
+  height: 27px;
+  object-fit: cover;
+  border-radius: 3px;
+  background: #000;
+}
+
+.ws-group.ws-pane-compact .plates-thumb {
+  width: 36px;
+  height: 20px;
+}
+
+.ws-group.ws-pane-tiny .plates-thumb {
+  display: none;
+}
+
 .plates-row-name {
   min-width: 0;
   flex: 0 1 auto;

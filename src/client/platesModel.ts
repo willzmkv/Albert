@@ -1,3 +1,4 @@
+import { trayPosterFrame } from '../shared/trayBrowse';
 import { PLATES_FOLDER_NAME } from '../shared/types';
 import type {
   ClipEffectComponentInfo,
@@ -125,6 +126,10 @@ export interface TrayEffectEntry {
   clipId: string;
   clipName: string;
   components: EffectPresetComponentSnapshot[];
+  /** The Tray's animated preview (frame files), when it has one. */
+  frames: string[];
+  fps: number;
+  poster: string | null;
 }
 
 /** Tray effects grouped by the Tray's folder. */
@@ -134,6 +139,10 @@ export interface TrayEffectGroup {
 }
 
 export const DEFAULT_TRAY_FOLDER = 'Geral';
+
+function effectSequence(components: readonly EffectPresetComponentSnapshot[]): string {
+  return components.map((c) => `${c.matchName}|${c.displayName}`).join('>');
+}
 
 function trayEffectToComponent(fx: TrayClipEffectSnapshot): EffectPresetComponentSnapshot {
   return {
@@ -155,13 +164,16 @@ export function groupTrayEffects(trays: readonly TrayItem[], query: string): Tra
     const folder = tray.folder?.trim() || DEFAULT_TRAY_FOLDER;
     const withEffects = tray.clips
       .map((clip) => ({ clip, components: (clip.effects ?? []).filter((fx) => isStandaloneEffect(fx.effectName, fx.matchName)).map(trayEffectToComponent) }))
-      .filter((c) => c.components.length > 0);
+      .filter((c) => c.components.length > 0)
+      // a Tray often captures the same adjustment twice (only its keyframe timing differs); one entry per distinct
+      // sequence of effects is enough, since the rows would otherwise look the same
+      .filter((c, i, all) => all.findIndex((o) => effectSequence(o.components) === effectSequence(c.components)) === i);
     for (const { clip, components } of withEffects) {
       const label = withEffects.length > 1 && clip.clipName && clip.clipName !== tray.name ? `${tray.name} · ${clip.clipName}` : tray.name;
       const haystack = [folder, tray.name, clip.clipName, ...components.map((c) => `${c.displayName} ${c.matchName}`)].join(' ').toLowerCase();
       if (!words.every((w) => haystack.includes(w))) continue;
       const list = byFolder.get(folder) ?? [];
-      list.push({ key: `tray:${tray.id}:${clip.id}`, trayId: tray.id, trayName: tray.name, label, clipId: clip.id, clipName: clip.clipName, components });
+      list.push({ key: `tray:${tray.id}:${clip.id}`, trayId: tray.id, trayName: tray.name, label, clipId: clip.id, clipName: clip.clipName, components, frames: tray.preview?.frames ?? [], fps: tray.preview?.fps ?? 10, poster: trayPosterFrame(tray) });
       byFolder.set(folder, list);
     }
   }

@@ -353,6 +353,38 @@ describe('PlatesPanel', () => {
       fireEvent.change(searchBox(), { target: { value: '' } }); // panel state outlives the render
     });
 
+    it('shows the Tray preview as a thumbnail, still at rest and animated while the row is hovered', () => {
+      vi.useFakeTimers();
+      try {
+        useAlbertStore.setState({
+          traysItems: [
+            { ...(trayWith('t1', 'Glow pop', 'AC - Overlays', [{ id: 'c1', clipName: 'Titulo', effects: [trayFx('S_Glow')] }]) as object), preview: { frames: ['C:/p/f0.png', 'C:/p/f1.png', 'C:/p/f2.png'], fps: 10 } },
+            trayWith('t2', 'Sem preview', 'AC - Overlays', [{ id: 'c2', clipName: 'X', effects: [trayFx('Tint')] }]),
+          ],
+        } as never);
+        render(<PlatesPanel />);
+        openFolder();
+        const rowOf = (name: string) => screen.getByText(name, { selector: '.plates-row-name' }).closest('.plates-row') as HTMLElement;
+        const thumb = () => rowOf('Glow pop').querySelector('img.plates-thumb') as HTMLImageElement;
+        expect(thumb().getAttribute('src')).toMatch(/f1.png$/); // the middle frame
+        expect(rowOf('Sem preview').querySelector('img')).toBeNull(); // no preview: just the icon
+        fireEvent.mouseEnter(rowOf('Glow pop'));
+        act(() => {
+          vi.advanceTimersByTime(110);
+        });
+        expect(thumb().getAttribute('src')).toMatch(/f1.png$/);
+        act(() => {
+          vi.advanceTimersByTime(100);
+        });
+        expect(thumb().getAttribute('src')).toMatch(/f2.png$/);
+        fireEvent.mouseLeave(rowOf('Glow pop'));
+        expect(thumb().getAttribute('src')).toMatch(/f1.png$/);
+        openFolder();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('drags a Tray clip effects like a plate', () => {
       withTrays();
       render(<PlatesPanel />);

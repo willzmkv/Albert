@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Archive,
   Check,
   ChevronDown,
   ChevronRight,
@@ -38,6 +37,7 @@ import {
   type TrayEffectEntry,
 } from '../platesModel';
 import { useI18n } from '../useI18n';
+import { TrayThumb } from './TrayThumb';
 
 const ERROR_LIFETIME_MS = 20_000;
 const CONFIRM_DELETE_MS = 4_000;
@@ -511,11 +511,14 @@ interface TrayEffectRowProps {
 /** One clip of a Tray and the effects it carries: apply them to the selected clip, or keep them as a plate. */
 const TrayEffectRow: React.FC<TrayEffectRowProps> = ({ entry, busy, bricksEnabled, onApply, onSave, onDragStart, onDragEnd }) => {
   const { tx } = useI18n();
+  const [hovered, setHovered] = useState(false);
   const effectNames = entry.components.map((c) => c.displayName).join(' → ');
   return (
     <div className="plates-row-wrap">
       <div
-        className="plates-row"
+        className={`plates-row${entry.poster ? ' has-thumb' : ''}`}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
         draggable={bricksEnabled && !busy}
         onDragStart={onDragStart}
         onDragEnd={onDragEnd}
@@ -527,7 +530,7 @@ const TrayEffectRow: React.FC<TrayEffectRowProps> = ({ entry, busy, bricksEnable
           `${entry.label}: ${effectNames}. Clique duplo aplica os efeitos ao clipe selecionado.`,
         )}
       >
-        <Archive size={12} className="plates-row-icon" />
+        <TrayThumb name={entry.label} poster={entry.poster} frames={entry.frames} fps={entry.fps} playing={hovered} />
         <span className="plates-row-name">{entry.label}</span>
         <span className="plates-row-meta">· {entry.components.length} fx</span>
         <span className="plates-row-actions">

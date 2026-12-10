@@ -106,7 +106,9 @@ const clipEffectsState = {
   ],
 };
 
+const previewFrame = (hue) => `data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='96' height='54'><rect width='96' height='54' fill='hsl(${hue},60%,40%)'/></svg>`)}`;
 const tray = (i, name, folder) => ({
+  preview: { fps: 8, frames: [previewFrame(i * 40), previewFrame(i * 40 + 30), previewFrame(i * 40 + 60)] },
   id: `tray-${i}`,
   name,
   folder,

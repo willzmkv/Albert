@@ -136,6 +136,20 @@ describe('Tray effects', () => {
     expect(groupTrayEffects([several], '')[0].entries.map((e) => e.label)).toEqual(['Duo · Dois', 'Duo · Um']);
   });
 
+  it('keeps one entry for clips of a Tray that carry the very same effects', () => {
+    const twice = tray('t6', 'Film 1', 'AC - Overlays', [
+      clip('a', 'Graphic', [fx('Tint'), fx('Mirror')]),
+      clip('b', 'Film 1', [fx('Graphic Parameters')]),
+      clip('c', 'Graphic', [{ ...fx('Tint'), properties: [{ paramIndex: 0, displayName: 'Amount', kind: 'number', value: 40 }] } as never, fx('Mirror')]), // same effects, other values
+    ]);
+    const entries = groupTrayEffects([twice], '')[0].entries;
+    expect(entries).toHaveLength(1);
+    expect(entries[0].label).toBe('Film 1'); // a single entry needs no clip name
+    expect(entries[0].clipId).toBe('a');
+    const different = tray('t7', 'Duo', 'Geral', [clip('x', 'A', [fx('Tint')]), clip('y', 'B', [fx('Tint'), fx('Mirror')])]);
+    expect(groupTrayEffects([different], '')[0].entries.map((e) => e.label)).toEqual(['Duo · A', 'Duo · B']);
+  });
+
   it('turns snapshot effects into plate components', () => {
     const entry = groupTrayEffects([tray('t', 'T', 'Geral', [clip('c', 'C', [fx('Blur Audio', 'AE.Blur', true)])])], '')[0].entries[0];
     expect(entry.components[0]).toMatchObject({ displayName: 'Blur Audio', matchName: 'AE.Blur', mediaType: 'audio', params: [] });
@@ -148,6 +162,14 @@ describe('Tray effects', () => {
     expect(groupTrayEffects(trays, 'titulo').map((g) => g.folder)).toEqual(['Geral']);
     expect(groupTrayEffects(trays, 'gaussian').map((g) => g.folder)).toEqual(['Geral']);
     expect(groupTrayEffects(trays, 'nothing here')).toEqual([]);
+  });
+
+  it('carries the Tray preview: its frames, fps and the middle frame as the poster', () => {
+    const withPreview = { ...tray('tp', 'Com preview', 'Geral', [clip('c', 'C', [fx('Tint')])]), preview: { frames: ['a.png', 'b.png', 'c.png'], fps: 12 } } as unknown as TrayItem;
+    const [entry] = groupTrayEffects([withPreview], '')[0].entries;
+    expect(entry).toMatchObject({ frames: ['a.png', 'b.png', 'c.png'], fps: 12, poster: 'b.png' });
+    const [bare] = groupTrayEffects([tray('tb', 'Sem preview', 'Geral', [clip('c', 'C', [fx('Tint')])])], '')[0].entries;
+    expect(bare).toMatchObject({ frames: [], poster: null });
   });
 
   it('builds a throwaway plate from an entry', () => {
