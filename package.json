@@ -1,6 +1,6 @@
 {
   "name": "albert-premiere",
-  "version": "1.1.1",
+  "version": "2.0.0",
   "private": true,
   "description": "Albert — Personal Premiere Pro CEP Extension for MOGRTs & Assets",
   "type": "module",

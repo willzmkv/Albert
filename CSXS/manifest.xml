@@ -2,12 +2,12 @@
 <ExtensionManifest
 	Version="7.0"
 	ExtensionBundleId="com.albert.premiere"
-	ExtensionBundleVersion="1.1.1"
+	ExtensionBundleVersion="2.0.0"
 	ExtensionBundleName="Albert"
 	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
 >
 	<ExtensionList>
-		<Extension Id="com.albert.premiere.panel" Version="1.1.1" />
+		<Extension Id="com.albert.premiere.panel" Version="2.0.0" />
 	</ExtensionList>
 	<ExecutionEnvironment>
 		<HostList>

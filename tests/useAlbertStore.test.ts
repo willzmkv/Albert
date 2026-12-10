@@ -36,6 +36,8 @@ import { createSinglePaneWorkspace, getGroupOrder, getPaneTitleForTab } from '..
 import { getBuiltinWorkspaceCommands } from '../src/client/workspace/workspaceCommands';
 import { buildConciergeCandidates } from '../src/client/workspace/conciergeItems';
 
+vi.mock('../src/shared/features', () => import('./helpers/devFeatures').then((m) => m.devFeatures()));
+
 // the Effects / Effect Controls panels are off by default (shared/features.ts); these tests cover them, so switch them on
 beforeEach(() => {
   useAlbertStore.setState((s) => ({ config: { ...s.config, experimentalPanels: true } }));

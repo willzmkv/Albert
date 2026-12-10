@@ -6,11 +6,11 @@
 
 > **O mordomo particular da sua ilha de edição no Adobe Premiere Pro.**
 >
-> *Painel divisível em árvore BSP · Trays Vault autocontido (independente de plugins terceiros) · Curvas Bezier não-destrutivas · Effect Controls · Etiquette 24-bit · Folio · Valet acoplável com conta-gotas de frame · Bilíngue (`English` padrão + `Português (Brasil)`) · Instalador Windows dedicado.*
+> *Painel divisível em árvore BSP · Trays Vault autocontido (independente de plugins terceiros) · Curvas Bezier não-destrutivas · Plates · Etiquette 24-bit · Folio · Valet acoplável com conta-gotas de frame · Bilíngue (`English` padrão + `Português (Brasil)`) · Instalador Windows dedicado.*
 
 <br />
 
-![Versão](https://img.shields.io/badge/vers%C3%A3o-1.1.1-3d8bff?style=for-the-badge&labelColor=18191f)
+![Versão](https://img.shields.io/badge/vers%C3%A3o-2.0.0-3d8bff?style=for-the-badge&labelColor=18191f)
 ![Premiere Pro](https://img.shields.io/badge/Premiere%20Pro-22%E2%80%9327%2B%20%C2%B7%20CEP%2011%20%2B%20UXP-5aa0ff?style=for-the-badge&labelColor=18191f)
 ![Plataforma](https://img.shields.io/badge/Windows-x64%20Setup%20.exe-22d3a6?style=for-the-badge&labelColor=18191f)
 ![Idiomas](https://img.shields.io/badge/i18n-EN%20(Default)%20%C2%B7%20PT--BR-d8b77c?style=for-the-badge&labelColor=18191f)
@@ -18,7 +18,7 @@
 
 <br />
 
-<img src="docs/assets/albert-studio.png" alt="Albert v1.1.1 Studio no Adobe Premiere Pro" width="100%" />
+<img src="docs/assets/albert-studio.png" alt="Albert v2.0.0 Studio no Adobe Premiere Pro" width="100%" />
 
 </div>
 
@@ -26,14 +26,26 @@
   <img src="docs/assets/albert-divider.svg" alt="" width="100%" />
 </p>
 
-## Novidades da v1.1.1 · Na Prática
+## Novidades da v2.0.0 · Na Prática
 
-A linha **1.1.x** (atual **1.1.1**) consolida o Albert como uma estação de trabalho completa e portável dentro do Adobe Premiere Pro — e na **v1.1.1** traz melhorias estruturais de usabilidade, compatibilidade de presets/MOGRTs, atalhos globais e persistência:
+> **Aviso: Effects e Effect Controls desativados.** O Albert não consegue aplicar um preset de transição salvo no Premiere com os valores ajustados (o Premiere 27 não expõe isso a scripts, plug-ins UXP nem comandos), então esses dois painéis saíram da interface nesta versão. O código fica no repositório. Para transições salvas como preset, use o painel Effects do próprio Premiere. Para pilhas de efeitos de clipe, use o novo painel **Plates**. Detalhes e testes em [docs/releases/v2.0.0.md](docs/releases/v2.0.0.md).
+
+- **Painel Plates:** crie Plates escolhendo quais efeitos do clipe selecionado entram, edite (renomear, pasta, reordenar, remover), aplique, fixe no Valet e arraste para a timeline (com Bricks ligado). Os antigos presets da pasta *Albert Stacks* foram migrados para *Plates*.
+- **Shell no estilo do Premiere** com estado dos painéis persistente, **Browse/Edit com a aparência do Animation Composer** e a seção **Albert Transitions** com prévias animadas dos Trays.
+- **Trays com importação automática**, conta-gotas de tela nativo, pausar/retomar efeitos individualmente e ordem correta de efeitos no Premiere 27.
+- **Mais de 30 correções** de uso real (dados, painéis estreitos, Folio, atualizador, drag & drop) e **1051 testes automatizados**.
+
+<details>
+<summary>Novidades da v1.1.1</summary>
+
+A linha **1.1.x** (**1.1.1**) consolida o Albert como uma estação de trabalho completa e portável dentro do Adobe Premiere Pro — e na **v1.1.1** traz melhorias estruturais de usabilidade, compatibilidade de presets/MOGRTs, atalhos globais e persistência:
 
 - **Cabeçalho (`TopBar`) em linha única para qualquer aspect ratio:** nunca mais quebra em duas linhas (`flex-wrap: nowrap`), alterna automaticamente via `ResizeObserver` entre rótulos completos, modo compacto somente-ícones e botão overflow **`+`** em painéis estreitos, preservando sempre as opções ao lado das ferramentas e a aba ativa visível.
 - **Concierge global entre painéis + Drag & Drop:** suporte a drag and drop direto de efeitos, transições, Plates/presets e Trays para a timeline (`.albertbricks`) ou **Effect Controls** interno; captura de atalho com foco garantido e listener `RegisterHotKey` no plug-in `Albert_ControlSurface.acsrf` restrito à janela ativa do Premiere para trazer a aba **Albert** à frente e abrir o Concierge mesmo a partir de outros painéis.
 - **Transições `.prfpset` fiéis & edição segura de MOGRTs:** preservação de `Reverse`/`Direction`, pontos separados por vírgula, mapeamento bilíngue `EN ↔ PT-BR` para parâmetros de transições e filtros (`FILTER_PARAM_ALIAS_GROUPS`), avisos inline (`Default tr.` / `Tr. padrão`) em presets `.prfpset` de transição no painel Effects e no Concierge, fallback por `paramIndex` (`Param N`), desambiguação de `AE.AE_Impact_Push` vs `AE.ADBE Push`, e proteção em `selectionEditor.ts` / `selectionEnricher.ts` contra nomes duplicados entre grupos e parâmetros (`JSON parse error` em MOGRTs como *Universal Typewriter 01*; host JSX **`2026-12-07-v43`**).
 - **Persistência resiliente & Instalador v1.1.1:** novo `ui-state.json` preservando layout de workspace, presets de workspace e dimensões do `Browse`/`Curves`, leitura/gravação atômica tolerante a `EBUSY` (`ConfigStore`/`atomicFs`), preservação de idioma no `Albert-Setup-1.1.1.exe` e staging local do `controlsurface` em `dist/controlsurface/`.
+
+</details>
 
 <table>
   <tr>
@@ -44,7 +56,7 @@ A linha **1.1.x** (atual **1.1.1**) consolida o Albert como uma estação de tra
     </td>
     <td width="50%" valign="top">
       <img src="docs/assets/albert-effects-pinned.png" alt="Painel unificado Effects com abas Effects, Plates, Presets, Trays e Pastas Fixadas" width="100%" />
-      <p><strong>Unified <code>Effects</code> &amp; Pastas Fixadas no Topo</strong><br />
+      <p><strong>Unified <code>Effects</code> &amp; Pastas Fixadas no Topo</strong> <em>(painel Effects desativado na v2.0.0; veja o aviso acima)</em><br />
       As bibliotecas agora convivem em um único módulo com quatro sub-abas limpas: <strong>Effects</strong>, <strong>Plates</strong>, <strong>Presets</strong> (<code>.prfpset</code> + Plates) e <strong>Trays</strong>. Navegue na árvore de pastas no estilo Premiere Pro ou lista plana, fixe pastas frequentes no topo (<em>Pinned Folders</em>), filtre transições com escolha de borda (<code>auto</code> / <code>start</code> / <code>end</code> / <code>both</code>), aplique múltiplos efeitos em lote ou salve um novo <em>Plate</em> pela barra rápida.</p>
     </td>
   </tr>
@@ -56,7 +68,7 @@ A linha **1.1.x** (atual **1.1.1**) consolida o Albert como uma estação de tra
     </td>
     <td width="50%" valign="top">
       <img src="docs/assets/albert-controls-curves.png" alt="Effect Controls e Curves Bezier no Premiere Pro" width="100%" />
-      <p><strong>Effect Controls &amp; Curves Bezier Não-Destrutivas</strong><br />
+      <p><strong>Effect Controls &amp; Curves Bezier Não-Destrutivas</strong> <em>(Effect Controls desativado na v2.0.0; o Curves continua)</em><br />
       Inspecione efeitos intrínsecos e aplicados em sincronia com o clipe selecionado, manipule valores, cores e keyframes em lote e modele acelerações suaves no editor de curvas ligado ao efeito <code>Transform</code> (<code>AE.ADBE Geometry2</code>). O mecanismo de reconciliação separa pares de âncoras dos samples intermediários gerados na timeline, preserva curvas salvas por clipe, reage com segurança a edições externas no Premiere e limpa metadados ao resetar.</p>
     </td>
   </tr>
@@ -74,8 +86,8 @@ A linha **1.1.x** (atual **1.1.1**) consolida o Albert como uma estação de tra
   </tr>
   <tr>
     <td colspan="2" valign="top">
-      <p align="center"><img src="docs/assets/albert-installer.png" alt="Instalador Windows WPF Albert-Setup-1.1.1.exe com diagnóstico de sistema" width="440" /></p>
-      <p><strong>Instalador Windows Dedicado (<code>Albert-Setup-1.1.1.exe</code>)</strong><br />
+      <p align="center"><img src="docs/assets/albert-installer.png" alt="Instalador Windows WPF Albert-Setup-2.0.0.exe com diagnóstico de sistema" width="440" /></p>
+      <p><strong>Instalador Windows Dedicado (<code>Albert-Setup-2.0.0.exe</code>)</strong><br />
       Executável x64 nativo em .NET Framework 4 WPF com payload verificado por manifesto SHA-256 (<code>AlbertPayload.zip</code>), detecção automática de tema Claro/Escuro do Windows, troca de idioma ao vivo e fluxos de <strong>Instalar</strong>, <strong>Atualizar</strong>, <strong>Reparar</strong> e <strong>Desinstalar</strong> com backup e rollback atômico. Implanta automaticamente a extensão CEP, a <strong>UXP Bridge headless</strong> (<code>com.albert.bridge</code> v0.1.0), <code>PlayerDebugMode=1</code> (CSXS 9–14) e o plug-in nativo <code>Albert_ControlSurface.acsrf</code> (via elevação UAC), oferecendo ainda uma aba <strong>System &amp; Logs</strong> e flags de automação CLI.</p>
     </td>
   </tr>
@@ -92,7 +104,7 @@ A linha **1.1.x** (atual **1.1.1**) consolida o Albert como uma estação de tra
 | **Concierge Quick Palette** | <img src="docs/assets/albert-concierge.gif" alt="Concierge Palette" width="420" /> |
 | **Browse Redimensionável &amp; Busca Inline** | <img src="docs/assets/albert-browse-resizable.gif" alt="Browse Resizable" width="420" /> |
 | **Edit (MOGRTs &amp; Dropdowns)** | <img src="docs/assets/albert-edit-dropdowns.gif" alt="Edit MOGRTs" width="420" /> |
-| **Effects &amp; Plates** | <img src="docs/assets/albert-effects-plates.gif" alt="Effects e Plates" width="420" /> |
+| **Effects &amp; Plates** (Effects desativado na v2.0.0) | <img src="docs/assets/albert-effects-plates.gif" alt="Effects e Plates" width="420" /> |
 | **Curves (Bezier Transform)** | <img src="docs/assets/albert-curves.gif" alt="Curves Editor" width="420" /> |
 | **Valet &amp; Trays** | <img src="docs/assets/albert-valet-trays.gif" alt="Valet e Trays" width="420" /> |
 | **Etiquette (Nivelamento 24-bit)** | <img src="docs/assets/albert-etiquette.gif" alt="Etiquette Leveler" width="420" /> |
@@ -120,7 +132,9 @@ A linha **1.1.x** (atual **1.1.1**) consolida o Albert como uma estação de tra
 - **Edição individual ou em lote**: selecione até **8 MOGRTs** simultaneamente na sequência ativa para editar parâmetros compartilhados (texto, fontes, cores, sliders, dropdowns e duração).
 - **Presets &amp; Paletas**: salve variações de parâmetros por template (`templateKey`) e reutilize paletas de cores diretamente sobre nós de cor do MOGRT, com botões dedicados de Desfazer (`Ctrl+Z`) e Refazer (`Ctrl+Y`).
 
-### 4. Effects (`Effects` · `Plates` · `Presets` · `Trays`)
+### 4. Effects (`Effects` · `Plates` · `Presets` · `Trays`) e o painel Plates
+> **v2.0.0:** o painel Effects está desativado (veja o aviso nas novidades). Os **Plates** têm agora painel próprio: criar a partir dos efeitos do clipe, editar, reordenar, aplicar, fixar no Valet e arrastar para a timeline (Bricks ligado).
+
 - **4 bibliotecas sob o mesmo teto**: alterne sem trocar de painel entre o catálogo completo de **Effects** do Premiere, seus **Plates** (pilhas de efeitos reutilizáveis), **Presets** (`.prfpset` importáveis + Plates) e **Trays**.
 - **Pastas fixadas &amp; produtividade**: fixe pastas importantes no topo da árvore de efeitos (`pinnedEffectFolders`), filtre por categoria/áudio/vídeo/transição na gaveta retrátil, escolha a borda de aplicação para transições (`auto`, `start`, `end`, `both`), selecione múltiplos itens em lote e crie novos *Plates* direto da barra rápida inline.
 
@@ -134,6 +148,8 @@ A linha **1.1.x** (atual **1.1.1**) consolida o Albert como uma estação de tra
   - **Adjustment Layers em Trays**: convertidas nativamente via plug-in **`Albert_ControlSurface.acsrf`** (`cmd.clip.adjustmentlayer`) ou via `.prproj` sintético de contingência.
 
 ### 6. Effect Controls &amp; Curves
+> **v2.0.0:** o painel Effect Controls está desativado; o **Curves** continua disponível.
+
 - **Effect Controls**: espelha componentes intrínsecos e aplicados do clipe selecionado, com controles numéricos, cores, keyframes multi-selecionáveis, ordenação/arraste de efeitos, salvamento direto para *Plate* e atalho para abrir o **Curves** lado a lado.
 - **Curves**: editor visual Bezier acoplado ao efeito **Transform** (`AE.ADBE Geometry2`), com presets de curva, `ScrubbablePillInput` com limpeza segura em cancelamento/desfoque, leitura auxiliar via **UXP Bridge** e reconciliação não-destrutiva (`reconcileParamKeyframesWithCurveMeta`) que preserva as alças Bezier sem confundir keyframes densos com pontos de controle do editor.
 
@@ -158,12 +174,12 @@ A linha **1.1.x** (atual **1.1.1**) consolida o Albert como uma estação de tra
 
 ### Opção 1 — Instalador Windows Dedicado (Recomendado)
 
-1. Baixe o executável **`Albert-Setup-1.1.1.exe`** na página de **Releases**.
+1. Baixe o executável **`Albert-Setup-2.0.0.exe`** na página de **Releases**.
 2. Execute o instalador (se o Premiere Pro estiver aberto, o instalador pode fechá-lo graciosamente quando autorizado).
 3. Escolha o idioma desejado (**English** ou **Português (Brasil)** — aplicado tanto ao instalador quanto ao `config.json` do Albert) e clique em **Install** (ou **Update** / **Repair** caso já utilize versões anteriores).
 4. Caso aceite a elevação UAC para o plug-in nativo de Control Surface, o instalador também configura o suporte completo a Adjustment Layers em Trays.
 
-**O que o `Albert-Setup-1.1.1.exe` configura automaticamente:**
+**O que o `Albert-Setup-2.0.0.exe` configura automaticamente:**
 
 | Componente | Destino / Registro |
 | :--- | :--- |
@@ -173,9 +189,9 @@ A linha **1.1.x** (atual **1.1.1**) consolida o Albert como uma estação de tra
 | **Depuração CEP (`PlayerDebugMode`)** | Valor `1` em `HKCU\Software\Adobe\CSXS.9` até `HKCU\Software\Adobe\CSXS.14` |
 | **Diagnóstico &amp; Logs** | Verificação de integridade via manifesto SHA-256 e inspeção completa na aba **System &amp; Logs** |
 
-> **Automação CLI para times e estúdios:** `Albert-Setup-1.1.1.exe` aceita `--headless-install`, `--headless-repair`, `--headless-uninstall`, `--inspect-json`, `--lang <en|pt-BR>`, `--close-premiere`, `--remove-user-data`, `--skip-uac` e `--sandbox-root <dir>`.
+> **Automação CLI para times e estúdios:** `Albert-Setup-2.0.0.exe` aceita `--headless-install`, `--headless-repair`, `--headless-uninstall`, `--inspect-json`, `--lang <en|pt-BR>`, `--close-premiere`, `--remove-user-data`, `--skip-uac` e `--sandbox-root <dir>`.
 
-### Opção 2 — Atualização pelo App ou Pacote `Albert-1.1.1.zip`
+### Opção 2 — Atualização pelo App ou Pacote `Albert-2.0.0.zip`
 
 - **Pelo próprio Albert**: abra **Settings → Updates**, clique para checar atualizações (`albert-update.json`) ou selecione manualmente um pacote local `.zip` / `.zxp`. O Albert valida o hash SHA-256 e aplica a troca atômica da extensão CEP e da UXP Bridge via `scripts/albert-swap.ps1`.
 - **No Premiere Pro**: após instalar, acesse **Window → Extensions → Albert**.
@@ -190,7 +206,7 @@ O Albert combina quatro processos integrados localmente (zero servidor externo, 
 
 | Camada | Tecnologias &amp; Módulos Principais | Responsabilidade |
 | :--- | :--- | :--- |
-| **1. Interface CEP** | React, TypeScript, Zustand, D3, Lucide (`src/client/`) | Gerenciamento de workspace BSP, Browse, Edit, Unified Effects, Effect Controls, Curves, Valet/Eyedropper, Etiquette, Folio, i18n (`useI18n`) e Settings. |
+| **1. Interface CEP** | React, TypeScript, Zustand, D3, Lucide (`src/client/`) | Gerenciamento de workspace BSP, Browse, Edit, Plates, Curves (Unified Effects e Effect Controls desativados na v2.0.0), Valet/Eyedropper, Etiquette, Folio, i18n (`useI18n`) e Settings. |
 | **2. Camada Node.js (CEP)** | `src/node/` (`trayAssetVault.ts`, `mogrtPackager.ts`, `mogrtParser.ts`, `trayStore.ts`, `valetPrprojBuilder.ts`, `etiquetteRunner.ts`, `uxpBridgeServer.ts`, `controlSurfaceClient.ts`, `configStore.ts`, `updaterStore.ts`) | Vault de assets com SHA-256, empacotamento AEP/RIFX → `.mogrt`, gerador `.prproj` sintético, engine DSP WAV 24-bit, servidor HTTP loopback autenticado, cliente de pipe nomeado e auto-updater. |
 | **3. Host ExtendScript** | ES3 compilado em `jsx/albert-ppro.jsx` (`src/jsx/`: `index.ts` v`2026-12-07-v43`, `traysHost.ts`, `effectsHost.ts`, `selectionEditor.ts`, `curvesHost.ts`, `etiquetteHost.ts`, `valetToolsHost.ts`) | Manipulação direta do DOM e QE DOM do Premiere Pro (inserção de MOGRTs/Trays, captura de frames para o conta-gotas, aplicação de efeitos/transições e edição de propriedades). |
 | **4. Ponte UXP &amp; ControlSurface** | `uxp-bridge/` (`com.albert.bridge` v0.1.0) &amp; `native/control-surface/` (`Albert_ControlSurface.acsrf`) | Ponte loopback (`127.0.0.1`, `x-albert-token`) + fila em `%LOCALAPPDATA%\Albert\uxp-bridge` para inspeção/clonagem no Premiere 25+, e pipe `AlbertControlSurface` para ações nativas como `cmd.clip.adjustmentlayer`. |
@@ -221,7 +237,7 @@ npm run build
 # Build + implantação direta nas pastas locais de CEP e UXP Bridge
 npm run deploy
 
-# Compilar exclusivamente o instalador Windows (dist/release/Albert-Setup-1.1.1.exe)
+# Compilar exclusivamente o instalador Windows (dist/release/Albert-Setup-2.0.0.exe)
 npm run pack:installer
 
 # Empacotar release completa em dist/release/ (.zip, .exe, .sha256 e albert-update.json)
@@ -242,7 +258,7 @@ npm run pack
 
 <br />
 
-**Albert v1.1.1** — Feito para editores que tratam a timeline como ofício.
+**Albert v2.0.0** — Feito para editores que tratam a timeline como ofício.
 <br />
 *Comunicação 100% local · Zero telemetria · Offline-first.*
 

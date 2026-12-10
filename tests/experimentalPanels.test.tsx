@@ -17,7 +17,26 @@ import { useAlbertStore } from '../src/client/state/useAlbertStore';
 import { SettingsModal } from '../src/client/components/SettingsModal';
 
 // The Effects and Effect Controls panels are switched off (shared/features.ts). The code stays; the UI hides them, and
-// only the development branch can turn them back on.
+// only a development checkout (EXPERIMENTAL_PANELS_TOGGLE = true) can turn them back on. The release ships with the
+// switch off, so this file runs as a development checkout unless a test says otherwise.
+vi.mock('../src/shared/features', async () => {
+  const actual = await vi.importActual<typeof import('../src/shared/features')>('../src/shared/features');
+  return {
+    ...actual,
+    EXPERIMENTAL_PANELS_TOGGLE: true,
+    experimentalPanelsOn: (config: Parameters<typeof actual.experimentalPanelsOn>[0]) => actual.experimentalPanelsOnWith(true, config),
+    disabledModulesFor: (config: Parameters<typeof actual.disabledModulesFor>[0]) => actual.disabledModulesWith(true, config),
+  };
+});
+
+describe('release switch', () => {
+  it('ships with the experimental panels off, whatever a saved config says', async () => {
+    const real = await vi.importActual<typeof import('../src/shared/features')>('../src/shared/features');
+    expect(real.EXPERIMENTAL_PANELS_TOGGLE).toBe(false);
+    expect(real.experimentalPanelsOn({ experimentalPanels: true })).toBe(false);
+    expect([...real.disabledModulesFor({ experimentalPanels: true })].sort()).toEqual(['controls', 'effects']);
+  });
+});
 
 const modulesOf = (layout: ReturnType<typeof createWorkspacePreset>) =>
   Object.values(layout.tabsById)

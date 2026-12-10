@@ -5,6 +5,8 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+vi.mock('../src/shared/features', () => import('./helpers/devFeatures').then((m) => m.devFeatures()));
+
 vi.mock('../src/client/state/useAlbertStore', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/client/state/useAlbertStore')>();
   const wrappedStore = ((selector?: (s: unknown) => unknown) => {
