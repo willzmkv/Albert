@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Archive } from 'lucide-react';
+import { Layers } from 'lucide-react';
 import { filePathToUrl } from '../cepBridge';
 
 export interface TrayThumbProps {
@@ -8,12 +8,14 @@ export interface TrayThumbProps {
   poster: string | null;
   frames: string[];
   fps: number;
-  /** Plays the frames while true (the row is hovered). */
+  /** Plays the frames while true (the card is hovered). */
   playing: boolean;
+  /** Text under the icon when there is no preview. */
+  emptyLabel?: string;
 }
 
-/** A Tray's preview as a small thumbnail: still poster, animated while `playing`. Falls back to an icon without a preview. */
-export const TrayThumb: React.FC<TrayThumbProps> = ({ name, poster, frames, fps, playing }) => {
+/** A Tray's preview filling its container: still poster at rest, animated while `playing`; an icon when there is none. */
+export const TrayThumb: React.FC<TrayThumbProps> = ({ name, poster, frames, fps, playing, emptyLabel = '' }) => {
   const [index, setIndex] = useState(0);
 
   useEffect(() => {
@@ -26,6 +28,13 @@ export const TrayThumb: React.FC<TrayThumbProps> = ({ name, poster, frames, fps,
   }, [playing, frames.length, fps]);
 
   const shown = playing && frames.length > 0 ? frames[index % frames.length] : poster;
-  if (!shown) return <Archive size={12} className="plates-row-icon" aria-hidden="true" />;
-  return <img className="plates-thumb" src={filePathToUrl(shown)} alt={name} loading="lazy" draggable={false} />;
+  if (!shown) {
+    return (
+      <div className="plates-card-empty">
+        <Layers size={22} color="#8b8b96" aria-hidden="true" />
+        {emptyLabel && <span>{emptyLabel}</span>}
+      </div>
+    );
+  }
+  return <img className="plates-card-img" src={filePathToUrl(shown)} alt={name} loading="lazy" draggable={false} />;
 };

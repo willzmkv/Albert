@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Archive,
   Check,
   ChevronDown,
   ChevronRight,
@@ -462,19 +463,22 @@ export const PlatesPanel: React.FC<PlatesPanelProps> = ({ isVisibleInWorkspace =
                       </span>
                       <span className="plates-folder-count">{group.entries.length}</span>
                     </button>
-                    {!isCollapsed &&
-                      group.entries.map((entry) => (
-                        <TrayEffectRow
-                          key={entry.key}
-                          entry={entry}
-                          busy={applyingEffects}
-                          bricksEnabled={Boolean(bricksEnabled)}
-                          onApply={() => void applyEffectStackPreset(trayEntryAsPlate(entry))}
-                          onSave={() => saveTrayEntryAsPlate(entry)}
-                          onDragStart={(e) => handleDragStart(e, trayEntryAsPlate(entry))}
-                          onDragEnd={handleDragEnd}
-                        />
-                      ))}
+                    {!isCollapsed && (
+                      <div className="plates-card-grid">
+                        {group.entries.map((entry) => (
+                          <TrayEffectCard
+                            key={entry.key}
+                            entry={entry}
+                            busy={applyingEffects}
+                            bricksEnabled={Boolean(bricksEnabled)}
+                            onApply={() => void applyEffectStackPreset(trayEntryAsPlate(entry))}
+                            onSave={() => saveTrayEntryAsPlate(entry)}
+                            onDragStart={(e) => handleDragStart(e, trayEntryAsPlate(entry))}
+                            onDragEnd={handleDragEnd}
+                          />
+                        ))}
+                      </div>
+                    )}
                   </div>
                 );
               })
@@ -498,7 +502,7 @@ export const PlatesPanel: React.FC<PlatesPanelProps> = ({ isVisibleInWorkspace =
   );
 };
 
-interface TrayEffectRowProps {
+interface TrayEffectCardProps {
   entry: TrayEffectEntry;
   busy: boolean;
   bricksEnabled: boolean;
@@ -508,31 +512,41 @@ interface TrayEffectRowProps {
   onDragEnd: () => void;
 }
 
-/** One clip of a Tray and the effects it carries: apply them to the selected clip, or keep them as a plate. */
-const TrayEffectRow: React.FC<TrayEffectRowProps> = ({ entry, busy, bricksEnabled, onApply, onSave, onDragStart, onDragEnd }) => {
+/** One Tray as a Browse-style card: big preview (animated on hover), name below. Apply its effects or keep them as a plate. */
+const TrayEffectCard: React.FC<TrayEffectCardProps> = ({ entry, busy, bricksEnabled, onApply, onSave, onDragStart, onDragEnd }) => {
   const { tx } = useI18n();
   const [hovered, setHovered] = useState(false);
   const effectNames = entry.components.map((c) => c.displayName).join(' → ');
   return (
-    <div className="plates-row-wrap">
-      <div
-        className={`plates-row${entry.poster ? ' has-thumb' : ''}`}
-        onMouseEnter={() => setHovered(true)}
-        onMouseLeave={() => setHovered(false)}
-        draggable={bricksEnabled && !busy}
-        onDragStart={onDragStart}
-        onDragEnd={onDragEnd}
-        onDoubleClick={() => {
-          if (!busy) onApply();
-        }}
-        title={tx(
-          `${entry.label}: ${effectNames}. Double-click to apply the effects to the selected clip.`,
-          `${entry.label}: ${effectNames}. Clique duplo aplica os efeitos ao clipe selecionado.`,
-        )}
-      >
-        <TrayThumb name={entry.label} poster={entry.poster} frames={entry.frames} fps={entry.fps} playing={hovered} />
-        <span className="plates-row-name">{entry.label}</span>
-        <span className="plates-row-meta">· {entry.components.length} fx</span>
+    <div
+      className="plates-card"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      draggable={bricksEnabled && !busy}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+      onDoubleClick={() => {
+        if (!busy) onApply();
+      }}
+      title={tx(
+        `${entry.label}: ${effectNames}. Double-click to apply the effects to the selected clip.`,
+        `${entry.label}: ${effectNames}. Clique duplo aplica os efeitos ao clipe selecionado.`,
+      )}
+    >
+      <div className="plates-card-thumb">
+        <TrayThumb
+          name={entry.label}
+          poster={entry.poster}
+          frames={entry.frames}
+          fps={entry.fps}
+          playing={hovered}
+          emptyLabel={tx('No preview', 'Sem preview')}
+        />
+        <span className="plates-card-badge">{entry.components.length} fx</span>
+      </div>
+      <div className="plates-card-body">
+        <Archive size={12} className="plates-row-icon" aria-hidden="true" />
+        <span className="plates-card-name">{entry.label}</span>
         <span className="plates-row-actions">
           <button
             type="button"

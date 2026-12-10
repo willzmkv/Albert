@@ -9975,28 +9975,119 @@ input[type='range'].pm-slider:focus-visible::-webkit-slider-thumb {
   color: var(--text-secondary);
 }
 
-/* a Tray's preview: still poster at rest, animated while the row is hovered */
-.plates-row.has-thumb {
-  min-height: 36px;
-  padding-top: 3px;
-  padding-bottom: 3px;
+/* Tray effects: a grid of cards like Premiere's Effects panel (big preview on top, name bar below) */
+.plates-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  gap: 8px;
+  padding: 4px 4px 8px;
 }
 
-.plates-thumb {
-  flex-shrink: 0;
-  width: 48px;
-  height: 27px;
-  object-fit: cover;
-  border-radius: 3px;
+.plates-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  overflow: hidden;
+  cursor: default;
+}
+
+.plates-card:hover,
+.plates-card:focus-within {
+  border-color: var(--border-strong);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.plates-card-thumb {
+  position: relative;
+  width: 100%;
+  padding-top: 56.25%; /* 16:9 without aspect-ratio (CEP's Chromium is old) */
   background: #000;
 }
 
-.ws-group.ws-pane-compact .plates-thumb {
-  width: 36px;
-  height: 20px;
+.plates-card-thumb > .plates-card-img,
+.plates-card-thumb > .plates-card-empty {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
 }
 
-.ws-group.ws-pane-tiny .plates-thumb {
+.plates-card-img {
+  display: block;
+  object-fit: cover;
+}
+
+.plates-card-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: 10px;
+  color: var(--text-secondary);
+  background: radial-gradient(circle at center, #23232a 0%, #141418 100%);
+}
+
+.plates-card-badge {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.72);
+  pointer-events: none;
+}
+
+.plates-card-body {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 0 4px 0 6px;
+}
+
+.plates-card-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* the apply / save buttons sit over the preview's corner and show on hover or keyboard focus, so the name keeps the room */
+.plates-card .plates-row-actions {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  padding: 1px 2px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.72);
+  opacity: 0;
+  transition: opacity 100ms ease;
+}
+
+.plates-card:hover .plates-row-actions,
+.plates-card:focus-within .plates-row-actions {
+  opacity: 1;
+}
+
+.ws-group.ws-pane-compact .plates-card-grid {
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 6px;
+}
+
+.ws-group.ws-pane-tiny .plates-card-grid {
+  grid-template-columns: 1fr;
+}
+
+.ws-group.ws-pane-tiny .plates-card-body .plates-row-icon {
   display: none;
 }
 

@@ -297,9 +297,9 @@ describe('PlatesPanel', () => {
     it('starts with the Tray folders closed, and opens one on click', () => {
       withTrays();
       render(<PlatesPanel />);
-      expect(screen.queryByText('Glow pop', { selector: '.plates-row-name' })).toBeNull();
+      expect(screen.queryByText('Glow pop', { selector: '.plates-card-name' })).toBeNull();
       openFolder();
-      expect(screen.getByText('Glow pop', { selector: '.plates-row-name' })).toBeTruthy();
+      expect(screen.getByText('Glow pop', { selector: '.plates-card-name' })).toBeTruthy();
       expect(screen.queryByText('Sem efeitos')).toBeNull(); // only internals of a MOGRT: not an effect
       openFolder(); // panel state outlives the render
     });
@@ -346,7 +346,7 @@ describe('PlatesPanel', () => {
       render(<PlatesPanel />);
       fireEvent.change(searchBox(), { target: { value: 's_glow' } });
       expect(screen.getByText('Glow Suave', { selector: '.plates-row-name' })).toBeTruthy();
-      expect(screen.getByText('Glow pop', { selector: '.plates-row-name' })).toBeTruthy();
+      expect(screen.getByText('Glow pop', { selector: '.plates-card-name' })).toBeTruthy();
       expect(screen.queryByText('Fundo Insert')).toBeNull();
       fireEvent.change(searchBox(), { target: { value: 'zzz' } });
       expect(screen.getByText('No Tray effects match this search.')).toBeTruthy();
@@ -364,10 +364,10 @@ describe('PlatesPanel', () => {
         } as never);
         render(<PlatesPanel />);
         openFolder();
-        const rowOf = (name: string) => screen.getByText(name, { selector: '.plates-row-name' }).closest('.plates-row') as HTMLElement;
-        const thumb = () => rowOf('Glow pop').querySelector('img.plates-thumb') as HTMLImageElement;
+        const rowOf = (name: string) => screen.getByText(name, { selector: '.plates-card-name' }).closest('.plates-card') as HTMLElement;
+        const thumb = () => rowOf('Glow pop').querySelector('img.plates-card-img') as HTMLImageElement;
         expect(thumb().getAttribute('src')).toMatch(/f1.png$/); // the middle frame
-        expect(rowOf('Sem preview').querySelector('img')).toBeNull(); // no preview: just the icon
+        expect(rowOf('Sem preview').querySelector('img')).toBeNull(); // no preview: a placeholder, not an image
         fireEvent.mouseEnter(rowOf('Glow pop'));
         act(() => {
           vi.advanceTimersByTime(110);
@@ -389,7 +389,7 @@ describe('PlatesPanel', () => {
       withTrays();
       render(<PlatesPanel />);
       openFolder();
-      const row = screen.getByText('Glow pop', { selector: '.plates-row-name' }).closest('.plates-row') as HTMLElement;
+      const row = screen.getByText('Glow pop', { selector: '.plates-card-name' }).closest('.plates-card') as HTMLElement;
       const data = { setData: vi.fn(), effectAllowed: '', dropEffect: '' };
       fireEvent(row, createEvent.dragStart(row, { dataTransfer: data }));
       const mime = data.setData.mock.calls.find(([k]) => k !== 'com.adobe.cep.dnd.file.0')!;
