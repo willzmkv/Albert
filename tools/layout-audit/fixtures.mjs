@@ -118,7 +118,19 @@ const tray = (i, name, folder) => ({
   audioClipCount: 1,
   savedStartTicks: '0',
   defaultInsertOptions: { action: 'insert' },
-  clips: [{ clipName: name, kind: 'video', isAudio: false, effects: [] }],
+  clips: [
+    {
+      id: `clip-${i}`,
+      clipName: name,
+      kind: 'video',
+      isAudio: false,
+      effects: [
+        { effectName: 'Motion', matchName: 'AE.ADBE Motion', properties: [] },
+        { effectName: 'Gaussian Blur', matchName: 'AE.ADBE Gaussian Blur 2', properties: [] },
+        { effectName: 'Drop Shadow With A Fairly Long Effect Name', matchName: 'AE.ADBE Drop Shadow', properties: [] },
+      ],
+    },
+  ],
 });
 
 const tool = (toolId, label, icon) => ({ label, iconType: 'lucide', iconValue: icon, action: { kind: 'tool', toolId } });

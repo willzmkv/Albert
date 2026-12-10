@@ -857,6 +857,8 @@ interface AlbertStoreState {
     entries: Array<{ name: string; kind: InstalledEffectCategory }>,
     folderPath?: string,
   ) => Promise<boolean>;
+  /** Saves already captured effects (for example from a Tray clip) as a new plate. Returns false when it is not valid. */
+  addPlateFromComponents: (name: string, components: EffectPresetComponentSnapshot[], folderPath?: string) => boolean;
   applyEffectStackPreset: (preset: EffectStackPreset) => Promise<void>;
   deleteEffectPreset: (presetId: string) => void;
   /** Saves an edited plate (name, folder, effect order, removed effects) in place. Returns false when it is not valid. */
@@ -7273,6 +7275,31 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
           effectsStatusNote: statusMsg,
           effectsError: null,
         }));
+      }
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ errorMessage: msg, effectsError: msg });
+      return false;
+    }
+  },
+
+  addPlateFromComponents: (name, components, folderPath = PLATES_FOLDER_NAME) => {
+    const cleanName = name.trim();
+    if (!cleanName || components.length === 0) return false;
+    const preset = buildEffectStackPreset(cleanName, folderPath.trim() || PLATES_FOLDER_NAME, components);
+    const lang = get().config.language;
+    const statusMsg = pickLocale(
+      lang,
+      `Plate "${cleanName}" saved (${components.length} effect(s)).`,
+      `Plate "${cleanName}" salvo (${components.length} efeito(s)).`,
+    );
+    try {
+      const backend = getBackend();
+      if (backend) {
+        set({ albertEffectPresets: backend.cfg.saveEffectPreset(preset), effectsStatusNote: statusMsg, effectsError: null });
+      } else {
+        set((s) => ({ albertEffectPresets: [...s.albertEffectPresets, preset], effectsStatusNote: statusMsg, effectsError: null }));
       }
       return true;
     } catch (err) {

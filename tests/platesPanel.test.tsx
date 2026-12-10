@@ -54,6 +54,8 @@ describe('PlatesPanel', () => {
       applyEffectStackPreset: vi.fn(async () => undefined),
       openValetSlotEditor: vi.fn(),
       prepareEffectBricksDrag: vi.fn(() => 'C:\\tmp\\plate.albertbricks'),
+      refreshTrays: vi.fn(async () => undefined),
+      addPlateFromComponents: vi.fn(() => true),
       finishEffectBricksDrop: vi.fn(async () => undefined),
       clearEffectsError: vi.fn(),
     };
@@ -66,6 +68,7 @@ describe('PlatesPanel', () => {
         plate('p2', 'Glow Suave', 'Brilhos', [comp('S_Glow')]),
         { ...plate('p3', 'Premiere preset', 'Presets', [comp('Blur')]), source: 'prfpset' },
       ],
+      traysItems: [],
       applyingEffects: false,
       effectsError: null,
       effectsStatusNote: null,
@@ -207,7 +210,7 @@ describe('PlatesPanel', () => {
 
     it('filters by plate name, folder or effect and says how many of how many', () => {
       render(<PlatesPanel />);
-      const search = screen.getByLabelText('Search plates');
+      const search = screen.getByLabelText('Search plates and Trays');
       fireEvent.change(search, { target: { value: 's_glow' } });
       expect(screen.queryByText('Fundo Insert')).toBeNull();
       expect(screen.getByText('Glow Suave')).toBeTruthy();
@@ -264,6 +267,89 @@ describe('PlatesPanel', () => {
       const ev = createEvent.dragStart(el, { dataTransfer: { setData: vi.fn() } });
       fireEvent(el, ev);
       expect(ev.defaultPrevented).toBe(true);
+    });
+  });
+
+  describe('effects captured in Trays', () => {
+    const trayFx = (effectName: string, matchName = effectName) => ({ effectName, matchName, isAudio: false, properties: [] });
+    const trayWith = (id: string, name: string, clips: Array<{ id: string; clipName: string; effects: ReturnType<typeof trayFx>[] }>) =>
+      ({ id, name, folder: '', clips }) as never;
+    const withTrays = () =>
+      useAlbertStore.setState({
+        traysItems: [
+          trayWith('t1', 'Glow pop', [{ id: 'c1', clipName: 'Titulo', effects: [trayFx('Motion', 'AE.ADBE Motion'), trayFx('S_Glow')] }]),
+          trayWith('t2', 'Sem efeitos', [{ id: 'c2', clipName: 'Nada', effects: [] }]),
+        ],
+      } as never);
+
+    it('loads the Trays on its own and keeps the plates listed beside them', () => {
+      withTrays();
+      render(<PlatesPanel />);
+      expect(fn.refreshTrays).toHaveBeenCalled();
+      expect(screen.getByText('Fundo Insert', { selector: '.plates-row-name' })).toBeTruthy();
+      expect(screen.getByText('Glow Suave', { selector: '.plates-row-name' })).toBeTruthy();
+      expect(screen.getByText('From Trays (1)')).toBeTruthy();
+      expect(screen.getByText('Glow pop', { selector: '.plates-folder-name' })).toBeTruthy();
+      expect(screen.getByText('Titulo', { selector: '.plates-row-name' })).toBeTruthy();
+      expect(screen.queryByText('Sem efeitos')).toBeNull();
+    });
+
+    it('shows no Trays section, and still the plates, when no Tray carries effects', () => {
+      render(<PlatesPanel />);
+      expect(screen.queryByText(/From Trays/)).toBeNull();
+      expect(screen.getByText('Fundo Insert', { selector: '.plates-row-name' })).toBeTruthy();
+    });
+
+    it('lists the Tray effects even when there are no plates yet', () => {
+      withTrays();
+      useAlbertStore.setState({ albertEffectPresets: [] } as never);
+      render(<PlatesPanel />);
+      expect(screen.getByText(/No plates yet/)).toBeTruthy();
+      expect(screen.getByText('Titulo', { selector: '.plates-row-name' })).toBeTruthy();
+    });
+
+    it('applies a Tray clip effects (without the built-in ones) to the selected clip', () => {
+      withTrays();
+      render(<PlatesPanel />);
+      fireEvent.click(screen.getByRole('button', { name: 'Apply effects of Titulo' }));
+      const applied = fn.applyEffectStackPreset.mock.calls[0][0];
+      expect(applied.components.map((c: { displayName: string }) => c.displayName)).toEqual(['S_Glow']);
+      expect(applied.id).toBe('tray:t1:c1');
+    });
+
+    it('saves a Tray clip effects as a plate named after the Tray and clip', () => {
+      withTrays();
+      render(<PlatesPanel />);
+      fireEvent.click(screen.getByRole('button', { name: 'Save effects of Titulo as a plate' }));
+      expect(fn.addPlateFromComponents).toHaveBeenCalledTimes(1);
+      const [name, components] = fn.addPlateFromComponents.mock.calls[0];
+      expect(name).toBe('Glow pop · Titulo');
+      expect(components.map((c: { displayName: string }) => c.displayName)).toEqual(['S_Glow']);
+    });
+
+    it('searches plates and Tray effects together and counts the shown ones', () => {
+      withTrays();
+      render(<PlatesPanel />);
+      fireEvent.change(screen.getByLabelText('Search plates and Trays'), { target: { value: 's_glow' } });
+      expect(screen.getByText('Glow Suave', { selector: '.plates-row-name' })).toBeTruthy();
+      expect(screen.getByText('Titulo', { selector: '.plates-row-name' })).toBeTruthy();
+      expect(screen.queryByText('Fundo Insert')).toBeNull();
+      fireEvent.change(screen.getByLabelText('Search plates and Trays'), { target: { value: 'zzz' } });
+      expect(screen.getByText('No Tray effects match this search.')).toBeTruthy();
+      fireEvent.change(screen.getByLabelText('Search plates and Trays'), { target: { value: '' } }); // panel state outlives the render
+    });
+
+    it('drags a Tray clip effects like a plate, and collapses by Tray', () => {
+      withTrays();
+      render(<PlatesPanel />);
+      const row = screen.getByText('Titulo', { selector: '.plates-row-name' }).closest('.plates-row') as HTMLElement;
+      const data = { setData: vi.fn(), effectAllowed: '', dropEffect: '' };
+      fireEvent(row, createEvent.dragStart(row, { dataTransfer: data }));
+      const mime = data.setData.mock.calls.find(([k]) => k !== 'com.adobe.cep.dnd.file.0')!;
+      expect(JSON.parse(mime[1])).toMatchObject({ payloadKind: 'preset', label: 'Titulo' });
+      fireEvent.click(screen.getByText('Glow pop', { selector: '.plates-folder-name' }).closest('button')!);
+      expect(screen.queryByText('Titulo', { selector: '.plates-row-name' })).toBeNull();
+      fireEvent.click(screen.getByText('Glow pop', { selector: '.plates-folder-name' }).closest('button')!); // panel state outlives the render
     });
   });
 

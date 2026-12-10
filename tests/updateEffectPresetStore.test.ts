@@ -56,3 +56,47 @@ describe('updateEffectPreset (editing a plate)', () => {
     expect(useAlbertStore.getState().effectsError).toMatch(/nome e de pelo menos um efeito/);
   });
 });
+
+describe('addPlateFromComponents (saving captured effects, for example from a Tray, as a plate)', () => {
+  const comp = (displayName: string) => ({ displayName, matchName: displayName, mediaType: 'video' as const, params: [] });
+
+  beforeEach(() => {
+    useAlbertStore.getState().updateConfig({ language: 'en' });
+    const disk = new ConfigStore({ dataDir: getDefaultDataDir(), defaultLibraryCandidates: [] });
+    for (const existing of disk.getEffectPresets()) disk.deleteEffectPreset(existing.id);
+    useAlbertStore.setState({ albertEffectPresets: [], effectsError: null, effectsStatusNote: null });
+  });
+  afterEach(() => {
+    useAlbertStore.setState({ albertEffectPresets: [], effectsError: null, effectsStatusNote: null });
+  });
+
+  it('saves a trimmed name into the Plates folder by default, in the store and on disk', () => {
+    const ok = useAlbertStore.getState().addPlateFromComponents('  Glow · Fundo ', [comp('S_Glow'), comp('Fill')]);
+    expect(ok).toBe(true);
+    const saved = useAlbertStore.getState().albertEffectPresets;
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({ name: 'Glow · Fundo', folderPath: 'Plates', source: 'albert' });
+    expect(saved[0].components.map((c) => c.displayName)).toEqual(['S_Glow', 'Fill']);
+    expect(useAlbertStore.getState().effectsStatusNote).toMatch(/Glow · Fundo.*saved.*2/);
+    const onDisk = new ConfigStore({ dataDir: getDefaultDataDir(), defaultLibraryCandidates: [] }).getEffectPresets();
+    expect(onDisk.map((p) => p.name)).toEqual(['Glow · Fundo']);
+  });
+
+  it('uses the folder it is given, and falls back to Plates when it is blank', () => {
+    useAlbertStore.getState().addPlateFromComponents('A', [comp('X')], 'Brilhos');
+    useAlbertStore.getState().addPlateFromComponents('B', [comp('Y')], '   ');
+    expect(useAlbertStore.getState().albertEffectPresets.map((p) => p.folderPath)).toEqual(['Brilhos', 'Plates']);
+  });
+
+  it('refuses an empty name or no effects and changes nothing', () => {
+    expect(useAlbertStore.getState().addPlateFromComponents('   ', [comp('X')])).toBe(false);
+    expect(useAlbertStore.getState().addPlateFromComponents('A', [])).toBe(false);
+    expect(useAlbertStore.getState().albertEffectPresets).toEqual([]);
+  });
+
+  it('says so in Portuguese', () => {
+    useAlbertStore.getState().updateConfig({ language: 'pt-BR' });
+    useAlbertStore.getState().addPlateFromComponents('Glow', [comp('S_Glow')]);
+    expect(useAlbertStore.getState().effectsStatusNote).toMatch(/Plate "Glow" salvo \(1 efeito/);
+  });
+});

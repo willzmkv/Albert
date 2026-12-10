@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Archive,
   Check,
   ChevronDown,
   ChevronRight,
@@ -8,6 +9,7 @@ import {
   Pencil,
   Pin,
   Play,
+  Plus,
   Search,
   Trash2,
   X,
@@ -26,11 +28,15 @@ import {
 import {
   defaultPlateSelection,
   groupPlates,
+  groupTrayEffects,
   moveItem,
   plateChanged,
   plateFolderNames,
   plateFolderOf,
   removeItem,
+  suggestedPlateName,
+  trayEntryAsPlate,
+  type TrayEffectEntry,
 } from '../platesModel';
 import { useI18n } from '../useI18n';
 
@@ -72,6 +78,9 @@ export const PlatesPanel: React.FC<PlatesPanelProps> = ({ isVisibleInWorkspace =
   const openValetSlotEditor = useAlbertStore((s) => s.openValetSlotEditor);
   const prepareEffectBricksDrag = useAlbertStore((s) => s.prepareEffectBricksDrag);
   const finishEffectBricksDrop = useAlbertStore((s) => s.finishEffectBricksDrop);
+  const trays = useAlbertStore((s) => s.traysItems);
+  const refreshTrays = useAlbertStore((s) => s.refreshTrays);
+  const addPlateFromComponents = useAlbertStore((s) => s.addPlateFromComponents);
 
   const [query, setQuery] = usePanelState('plates.query', '');
   const [collapsed, setCollapsed] = usePanelState<Record<string, boolean>>('plates.collapsedFolders', {});
@@ -86,6 +95,10 @@ export const PlatesPanel: React.FC<PlatesPanelProps> = ({ isVisibleInWorkspace =
   useEffect(() => {
     refreshEffectPresets();
   }, [refreshEffectPresets]);
+  // the Tray effects load on their own: plates never wait for them, and a Tray problem never hides the plates
+  useEffect(() => {
+    void refreshTrays();
+  }, [refreshTrays]);
   useEffect(() => {
     if (!isVisibleInWorkspace) return undefined;
     void refreshClipEffects();
@@ -118,6 +131,13 @@ export const PlatesPanel: React.FC<PlatesPanelProps> = ({ isVisibleInWorkspace =
   const groups = useMemo(() => groupPlates(plates, query), [plates, query]);
   const plateCount = plates.filter((p) => p.source === 'albert').length;
   const shownCount = groups.reduce((n, g) => n + g.plates.length, 0);
+  const trayGroups = useMemo(() => groupTrayEffects(trays, query), [trays, query]);
+  const trayEntryCount = useMemo(() => groupTrayEffects(trays, '').reduce((n, g) => n + g.entries.length, 0), [trays]);
+  const shownTrayEntries = trayGroups.reduce((n, g) => n + g.entries.length, 0);
+
+  const saveTrayEntryAsPlate = (entry: TrayEffectEntry) => {
+    addPlateFromComponents(suggestedPlateName(entry), entry.components);
+  };
 
   const togglePicked = (index: number) =>
     setPicked((prev) => (prev.includes(index) ? prev.filter((i) => i !== index) : [...prev, index]));
@@ -342,8 +362,8 @@ export const PlatesPanel: React.FC<PlatesPanelProps> = ({ isVisibleInWorkspace =
             <input
               type="text"
               value={query}
-              placeholder={tx('Search plates or effects…', 'Buscar plates ou efeitos…')}
-              aria-label={tx('Search plates', 'Buscar plates')}
+              placeholder={tx('Search plates, Trays or effects…', 'Buscar plates, Trays ou efeitos…')}
+              aria-label={tx('Search plates and Trays', 'Buscar plates e Trays')}
               onChange={(e) => setQuery(e.target.value)}
             />
             {query && (
@@ -413,6 +433,54 @@ export const PlatesPanel: React.FC<PlatesPanelProps> = ({ isVisibleInWorkspace =
             })
           )}
         </section>
+
+        {/* ---- effects captured inside Trays ---- */}
+        {trayEntryCount > 0 && (
+          <section className="plates-section" aria-label={tx('Effects from Trays', 'Efeitos dos Trays')}>
+            <header className="plates-section-head">
+              <span className="plates-section-title">
+                {tx('From Trays', 'Dos Trays')} ({shownTrayEntries === trayEntryCount ? trayEntryCount : `${shownTrayEntries}/${trayEntryCount}`})
+              </span>
+            </header>
+            {trayGroups.length === 0 ? (
+              <p className="plates-empty">{tx('No Tray effects match this search.', 'Nenhum efeito de Tray corresponde à busca.')}</p>
+            ) : (
+              trayGroups.map((group) => {
+                const key = `tray:${group.trayId}`;
+                const isCollapsed = !query && Boolean(collapsed[key]);
+                return (
+                  <div key={key} className="plates-folder">
+                    <button
+                      type="button"
+                      className="plates-folder-head"
+                      aria-expanded={!isCollapsed}
+                      onClick={() => setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }))}
+                    >
+                      {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                      <span className="plates-folder-name" title={group.trayName}>
+                        {group.trayName}
+                      </span>
+                      <span className="plates-folder-count">{group.entries.length}</span>
+                    </button>
+                    {!isCollapsed &&
+                      group.entries.map((entry) => (
+                        <TrayEffectRow
+                          key={entry.key}
+                          entry={entry}
+                          busy={applyingEffects}
+                          bricksEnabled={Boolean(bricksEnabled)}
+                          onApply={() => void applyEffectStackPreset(trayEntryAsPlate(entry))}
+                          onSave={() => saveTrayEntryAsPlate(entry)}
+                          onDragStart={(e) => handleDragStart(e, trayEntryAsPlate(entry))}
+                          onDragEnd={handleDragEnd}
+                        />
+                      ))}
+                  </div>
+                );
+              })
+            )}
+          </section>
+        )}
       </div>
 
       <datalist id="plates-folder-options">
@@ -426,6 +494,64 @@ export const PlatesPanel: React.FC<PlatesPanelProps> = ({ isVisibleInWorkspace =
           {effectsStatusNote}
         </div>
       )}
+    </div>
+  );
+};
+
+interface TrayEffectRowProps {
+  entry: TrayEffectEntry;
+  busy: boolean;
+  bricksEnabled: boolean;
+  onApply: () => void;
+  onSave: () => void;
+  onDragStart: (e: React.DragEvent) => void;
+  onDragEnd: () => void;
+}
+
+/** One clip of a Tray and the effects it carries: apply them to the selected clip, or keep them as a plate. */
+const TrayEffectRow: React.FC<TrayEffectRowProps> = ({ entry, busy, bricksEnabled, onApply, onSave, onDragStart, onDragEnd }) => {
+  const { tx } = useI18n();
+  const effectNames = entry.components.map((c) => c.displayName).join(' → ');
+  return (
+    <div className="plates-row-wrap">
+      <div
+        className="plates-row"
+        draggable={bricksEnabled && !busy}
+        onDragStart={onDragStart}
+        onDragEnd={onDragEnd}
+        onDoubleClick={() => {
+          if (!busy) onApply();
+        }}
+        title={tx(
+          `${entry.trayName} · ${entry.clipName}: ${effectNames}. Double-click to apply the effects to the selected clip.`,
+          `${entry.trayName} · ${entry.clipName}: ${effectNames}. Clique duplo aplica os efeitos ao clipe selecionado.`,
+        )}
+      >
+        <Archive size={12} className="plates-row-icon" />
+        <span className="plates-row-name">{entry.clipName}</span>
+        <span className="plates-row-meta">· {entry.components.length} fx</span>
+        <span className="plates-row-actions">
+          <button
+            type="button"
+            className="plates-act"
+            disabled={busy}
+            title={tx('Apply the effects to the selected clip', 'Aplicar os efeitos ao clipe selecionado')}
+            aria-label={tx(`Apply effects of ${entry.clipName}`, `Aplicar efeitos de ${entry.clipName}`)}
+            onClick={onApply}
+          >
+            <Play size={11} />
+          </button>
+          <button
+            type="button"
+            className="plates-act"
+            title={tx('Save these effects as a plate', 'Salvar estes efeitos como plate')}
+            aria-label={tx(`Save effects of ${entry.clipName} as a plate`, `Salvar efeitos de ${entry.clipName} como plate`)}
+            onClick={onSave}
+          >
+            <Plus size={11} />
+          </button>
+        </span>
+      </div>
     </div>
   );
 };
