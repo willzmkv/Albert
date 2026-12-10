@@ -480,12 +480,21 @@ describe('workspaceTree', () => {
       type: 'open-tab',
       module: 'valet',
     });
-    expect(parseWorkspaceCommand('split l trays')).toEqual({
-      type: 'split',
-      direction: 'horizontal',
-      placement: 'before',
-      module: 'valet',
-    });
     expect(BUILTIN_WORKSPACE_COMMANDS.some((c) => c.commandText.includes('valet'))).toBe(true);
+  });
+
+  it('registers trays as its own module, apart from the Valet', () => {
+    expect(isWorkspaceModuleId('trays')).toBe(true);
+    expect(MODULE_DEFAULT_TITLES.trays).toBe('Trays');
+    const ws = createSinglePaneWorkspace('trays');
+    const [grp] = getGroupOrder(ws.root);
+    expect(ws.tabsById[grp.activeTabId].module).toBe('trays');
+    for (const word of ['trays', 'tray', 'bandejas']) {
+      expect(parseWorkspaceCommand(`split l ${word}`)).toEqual({ type: 'split', direction: 'horizontal', placement: 'before', module: 'trays' });
+    }
+    expect(parseWorkspaceCommand('tab trays')).toEqual({ type: 'open-tab', module: 'trays' });
+    expect(parseWorkspaceCommand('split r valet')).toMatchObject({ module: 'valet' }); // not swallowed by the trays words
+    expect(BUILTIN_WORKSPACE_COMMANDS.some((c) => c.commandText === 'split r trays')).toBe(true);
+    expect(BUILTIN_WORKSPACE_COMMANDS.find((c) => c.commandText === 'split r valet')?.label).not.toMatch(/Trays/);
   });
 });

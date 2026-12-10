@@ -1,9 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Archive,
   Download,
   Edit3,
-  Grid,
   Pencil,
   Plus,
   Trash2,
@@ -13,7 +11,6 @@ import {
 import type { ValetButtonDef, ValetModifierPage } from '../../shared/types';
 import { isNodeAvailable } from '../../node/fsBridge';
 import { useAlbertStore } from '../state/useAlbertStore';
-import { TraysSubView } from './TraysSubView';
 import { getValetSlotTitle, renderValetSlotVisual } from './valetIcons';
 import { useI18n } from '../useI18n';
 import { Dropdown } from './PremiereMenu';
@@ -32,14 +29,12 @@ export const ValetPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
   const { lang, tx } = useI18n();
   const valetProfiles = useAlbertStore((s) => s.valetProfiles);
   const activeProfileId = useAlbertStore((s) => s.activeValetProfileId);
-  const subView = useAlbertStore((s) => s.valetSubView);
   const editMode = useAlbertStore((s) => s.valetEditMode);
   const valetBusy = useAlbertStore((s) => s.valetBusy);
   const valetStatus = useAlbertStore((s) => s.valetStatus);
   const valetWarning = useAlbertStore((s) => s.valetWarning);
   const valetError = useAlbertStore((s) => s.valetError);
 
-  const setValetSubView = useAlbertStore((s) => s.setValetSubView);
   const setValetEditMode = useAlbertStore((s) => s.setValetEditMode);
   const loadValetProfiles = useAlbertStore((s) => s.loadValetProfiles);
   const setActiveValetProfile = useAlbertStore((s) => s.setActiveValetProfile);
@@ -52,7 +47,6 @@ export const ValetPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
   const clearValetFeedback = useAlbertStore((s) => s.clearValetFeedback);
   const openValetSlotEditor = useAlbertStore((s) => s.openValetSlotEditor);
   const runValetSlotAction = useAlbertStore((s) => s.runValetSlotAction);
-  const refreshTrays = useAlbertStore((s) => s.refreshTrays);
 
   const [modifier, setModifier] = useState<ValetModifierPage>('normal');
   const [creatingProfile, setCreatingProfile] = useState(false);
@@ -72,10 +66,7 @@ export const ValetPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
   useEffect(() => {
     if (!isVisibleInWorkspace) return;
     loadValetProfiles();
-    if (subView === 'trays') {
-      void refreshTrays();
-    }
-  }, [isVisibleInWorkspace, subView, loadValetProfiles, refreshTrays]);
+  }, [isVisibleInWorkspace, loadValetProfiles]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -313,123 +304,96 @@ export const ValetPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
         onChange={handleBrowserFileSelected}
       />
       <header className="valet-toolbar">
-        <div className="valet-subview-tabs" role="tablist">
+        <div className="valet-toolbar-controls">
+          {modifier !== 'normal' && (
+            <span className={`valet-mod-badge mod-${modifier}`}>
+              {modifier === 'alt' ? 'ALT' : 'SHIFT'}
+            </span>
+          )}
+
+          <Dropdown
+            className="valet-select valet-profile-select"
+            ariaLabel={tx('Valet profile', 'Perfil do Valet')}
+            value={activeProfile?.id ?? ''}
+            options={valetProfiles.map((p) => ({ value: p.id, label: p.name }))}
+            onChange={(id) => setActiveValetProfile(id)}
+          />
+
+          <Dropdown
+            className="valet-select valet-cols-select"
+            title={tx('Grid columns', 'Colunas da grade')}
+            ariaLabel={tx('Grid columns', 'Colunas da grade')}
+            value={String(activeProfile?.columns ?? 0)}
+            options={[
+              { value: '0', label: 'Auto' },
+              ...[2, 3, 4, 5, 6, 8].map((n) => ({ value: String(n), label: `${n} col` })),
+            ]}
+            onChange={(v) => {
+              if (!activeProfile) return;
+              setValetProfileColumns(activeProfile.id, Number(v) || 0);
+            }}
+          />
+
           <button
             type="button"
-            role="tab"
-            aria-selected={subView === 'buttons'}
-            className={`valet-subtab ${subView === 'buttons' ? 'active' : ''}`}
-            onClick={() => setValetSubView('buttons')}
+            className="icon-btn"
+            title={tx('New Valet Profile', 'Novo Perfil Valet')}
+            aria-label={tx('New Valet Profile', 'Novo Perfil Valet')}
+            onClick={() => setCreatingProfile((v) => !v)}
             {...blockHtml5DragProps}
           >
-            <Grid size={12} />
-            <span>{tx('Buttons', 'Botões')}</span>
+            <Plus size={12} />
           </button>
+
           <button
             type="button"
-            role="tab"
-            aria-selected={subView === 'trays'}
-            className={`valet-subtab ${subView === 'trays' ? 'active' : ''}`}
-            onClick={() => setValetSubView('trays')}
+            className="icon-btn"
+            title={tx('Import Valet Profile (.json)', 'Importar Perfil Valet (.json)')}
+            aria-label={tx('Import Valet Profile (.json)', 'Importar Perfil Valet (.json)')}
+            onClick={handleImportProfileClick}
             {...blockHtml5DragProps}
           >
-            <Archive size={12} />
-            <span>Trays</span>
+            <Upload size={12} />
+          </button>
+
+          <button
+            type="button"
+            className="icon-btn"
+            title={tx('Export Valet Profile (.json)', 'Exportar Perfil Valet (.json)')}
+            aria-label={tx('Export Valet Profile (.json)', 'Exportar Perfil Valet (.json)')}
+            disabled={!activeProfile}
+            onClick={() => {
+              if (activeProfile) exportValetProfileToFile(activeProfile.id);
+            }}
+            {...blockHtml5DragProps}
+          >
+            <Download size={12} />
+          </button>
+
+          <button
+            type="button"
+            className="valet-btn-secondary"
+            onClick={() => openValetSlotEditor()}
+            {...blockHtml5DragProps}
+          >
+            <Plus size={12} />
+            <span>{tx('Button', 'Botão')}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`icon-btn ${editMode ? 'active' : ''}`}
+            title={tx('Edit / Reorder buttons mode', 'Modo Editar / Reordenar botões')}
+            aria-label={tx('Edit / Reorder buttons mode', 'Modo Editar / Reordenar botões')}
+            onClick={() => setValetEditMode(!editMode)}
+            {...blockHtml5DragProps}
+          >
+            <Edit3 size={12} />
           </button>
         </div>
-
-        {subView === 'buttons' && (
-          <div className="valet-toolbar-controls">
-            {modifier !== 'normal' && (
-              <span className={`valet-mod-badge mod-${modifier}`}>
-                {modifier === 'alt' ? 'ALT' : 'SHIFT'}
-              </span>
-            )}
-
-            <Dropdown
-              className="valet-select valet-profile-select"
-              ariaLabel={tx('Valet profile', 'Perfil do Valet')}
-              value={activeProfile?.id ?? ''}
-              options={valetProfiles.map((p) => ({ value: p.id, label: p.name }))}
-              onChange={(id) => setActiveValetProfile(id)}
-            />
-
-            <Dropdown
-              className="valet-select valet-cols-select"
-              title={tx('Grid columns', 'Colunas da grade')}
-              ariaLabel={tx('Grid columns', 'Colunas da grade')}
-              value={String(activeProfile?.columns ?? 0)}
-              options={[
-                { value: '0', label: 'Auto' },
-                ...[2, 3, 4, 5, 6, 8].map((n) => ({ value: String(n), label: `${n} col` })),
-              ]}
-              onChange={(v) => {
-                if (!activeProfile) return;
-                setValetProfileColumns(activeProfile.id, Number(v) || 0);
-              }}
-            />
-
-            <button
-              type="button"
-              className="icon-btn"
-              title={tx('New Valet Profile', 'Novo Perfil Valet')}
-              aria-label={tx('New Valet Profile', 'Novo Perfil Valet')}
-              onClick={() => setCreatingProfile((v) => !v)}
-              {...blockHtml5DragProps}
-            >
-              <Plus size={12} />
-            </button>
-
-            <button
-              type="button"
-              className="icon-btn"
-              title={tx('Import Valet Profile (.json)', 'Importar Perfil Valet (.json)')}
-              aria-label={tx('Import Valet Profile (.json)', 'Importar Perfil Valet (.json)')}
-              onClick={handleImportProfileClick}
-              {...blockHtml5DragProps}
-            >
-              <Upload size={12} />
-            </button>
-
-            <button
-              type="button"
-              className="icon-btn"
-              title={tx('Export Valet Profile (.json)', 'Exportar Perfil Valet (.json)')}
-              aria-label={tx('Export Valet Profile (.json)', 'Exportar Perfil Valet (.json)')}
-              disabled={!activeProfile}
-              onClick={() => {
-                if (activeProfile) exportValetProfileToFile(activeProfile.id);
-              }}
-              {...blockHtml5DragProps}
-            >
-              <Download size={12} />
-            </button>
-
-            <button
-              type="button"
-              className="valet-btn-secondary"
-              onClick={() => openValetSlotEditor()}
-              {...blockHtml5DragProps}
-            >
-              <Plus size={12} />
-              <span>{tx('Button', 'Botão')}</span>
-            </button>
-
-            <button
-              type="button"
-              className={`icon-btn ${editMode ? 'active' : ''}`}
-              title={tx('Edit / Reorder buttons mode', 'Modo Editar / Reordenar botões')}
-              aria-label={tx('Edit / Reorder buttons mode', 'Modo Editar / Reordenar botões')}
-              onClick={() => setValetEditMode(!editMode)}
-              {...blockHtml5DragProps}
-            >
-              <Edit3 size={12} />
-            </button>
-          </div>
-        )}
       </header>
 
-      {subView === 'buttons' && creatingProfile && (
+      {creatingProfile && (
         <form className="trays-inline-form" onSubmit={handleCreateProfileSubmit} style={{ padding: '6px 8px 0' }}>
           <input
             type="text"
@@ -450,199 +414,145 @@ export const ValetPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
         </form>
       )}
 
-      {subView === 'trays' && (valetError || valetWarning || valetStatus) && (
-        <div style={{ padding: '6px 8px 0', display: 'flex', flexDirection: 'column', gap: 4, flexShrink: 0 }}>
-          {valetError && (
-            <div className="valet-feedback error" role="alert">
-              <span className="valet-feedback-text">{valetError}</span>
-              <button
-                type="button"
-                className="valet-feedback-close"
-                onClick={clearValetFeedback}
-                aria-label={tx('Close error', 'Fechar erro')}
-                title={tx('Close', 'Fechar')}
-                {...blockHtml5DragProps}
-              >
-                <X size={12} />
-              </button>
-            </div>
-          )}
-          {valetWarning && !valetError && (
-            <div className="valet-feedback warn" role="status">
-              <span className="valet-feedback-text">{valetWarning}</span>
-              <button
-                type="button"
-                className="valet-feedback-close"
-                onClick={clearValetFeedback}
-                aria-label={tx('Close warning', 'Fechar aviso')}
-                title={tx('Close', 'Fechar')}
-                {...blockHtml5DragProps}
-              >
-                <X size={12} />
-              </button>
-            </div>
-          )}
-          {valetStatus && !valetError && (
-            <div className="valet-feedback ok">
-              <span className="valet-feedback-text">{valetStatus}</span>
-              <button
-                type="button"
-                className="valet-feedback-close"
-                onClick={clearValetFeedback}
-                aria-label={tx('Close status', 'Fechar status')}
-                title={tx('Close', 'Fechar')}
-                {...blockHtml5DragProps}
-              >
-                <X size={12} />
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-
-      {subView === 'buttons' ? (
-        <div className="valet-buttons-body">
-          {valetError && (
-            <div className="valet-feedback error" role="alert">
-              <span className="valet-feedback-text">{valetError}</span>
-              <button
-                type="button"
-                className="valet-feedback-close"
-                onClick={clearValetFeedback}
-                aria-label={tx('Close error', 'Fechar erro')}
-                title={tx('Close', 'Fechar')}
-                {...blockHtml5DragProps}
-              >
-                <X size={12} />
-              </button>
-            </div>
-          )}
-          {valetWarning && !valetError && (
-            <div className="valet-feedback warn" role="status">
-              <span className="valet-feedback-text">{valetWarning}</span>
-              <button
-                type="button"
-                className="valet-feedback-close"
-                onClick={clearValetFeedback}
-                aria-label={tx('Close warning', 'Fechar aviso')}
-                title={tx('Close', 'Fechar')}
-                {...blockHtml5DragProps}
-              >
-                <X size={12} />
-              </button>
-            </div>
-          )}
-          {valetStatus && !valetError && !isRibbon && (
-            <div className="valet-feedback ok">
-              <span className="valet-feedback-text">{valetStatus}</span>
-              <button
-                type="button"
-                className="valet-feedback-close"
-                onClick={clearValetFeedback}
-                aria-label={tx('Close status', 'Fechar status')}
-                title={tx('Close', 'Fechar')}
-                {...blockHtml5DragProps}
-              >
-                <X size={12} />
-              </button>
-            </div>
-          )}
-
-          <div
-            className={isRibbon ? 'valet-grid-ribbon' : 'valet-grid'}
-            style={gridStyle}
-          >
-            {buttons.map((btn) => {
-              const { slot, pageUsed } = resolveDisplaySlot(btn);
-              const titleText = getValetSlotTitle(slot, lang);
-              const tooltip = [
-                titleText,
-                btn.alt ? `Alt: ${getValetSlotTitle(btn.alt, lang)}` : '',
-                btn.shift ? `Shift: ${getValetSlotTitle(btn.shift, lang)}` : '',
-              ]
-                .filter(Boolean)
-                .join(' · ');
-
-              return (
-                <div
-                  key={btn.id}
-                  ref={(el) => {
-                    if (el) tileElsRef.current.set(btn.id, el);
-                    else tileElsRef.current.delete(btn.id);
-                  }}
-                  onPointerDown={(e) => handleTilePointerDown(e, btn)}
-                  className={[
-                    'valet-btn-cell',
-                    editMode ? 'is-edit' : '',
-                    draggingId === btn.id ? 'is-dragging' : '',
-                    dragOverId === btn.id && draggingId !== btn.id ? 'is-drag-over' : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' ')}
-                >
-                  <button
-                    type="button"
-                    className={`valet-btn-tile ${pageUsed !== 'normal' ? `mod-${pageUsed}` : ''}`}
-                    title={tooltip}
-                    disabled={valetBusy}
-                    style={
-                      slot.accentColor
-                        ? { borderColor: `${slot.accentColor}88` }
-                        : undefined
-                    }
-                    onClick={() => {
-                      if (editMode) {
-                        openValetSlotEditor({ button: btn });
-                      } else {
-                        void runValetSlotAction(slot.action, titleText);
-                      }
-                    }}
-                  >
-                    <div
-                      className="valet-btn-icon-wrap"
-                      style={slot.accentColor ? { color: slot.accentColor } : undefined}
-                    >
-                      {renderValetSlotVisual(slot, isRibbon ? 14 : 16)}
-                    </div>
-                    {!isRibbon && <span className="valet-btn-label">{titleText}</span>}
-                    {!isRibbon && (btn.alt || btn.shift) && (
-                      <span className="valet-btn-mods-dots" aria-hidden="true">
-                        {btn.alt && <span className="dot-alt" />}
-                        {btn.shift && <span className="dot-shift" />}
-                      </span>
-                    )}
-                  </button>
-
-                  {editMode && (
-                    <div className="valet-edit-overlay">
-                      <button
-                        type="button"
-                        className="valet-mini-edit"
-                        title={tx('Edit button', 'Editar botão')}
-                        aria-label={tx('Edit button', 'Editar botão')}
-                        onClick={() => openValetSlotEditor({ button: btn })}
-                      >
-                        <Pencil size={10} />
-                      </button>
-                      <button
-                        type="button"
-                        className="valet-mini-del"
-                        title={tx('Remove button', 'Remover botão')}
-                        aria-label={tx('Remove button', 'Remover botão')}
-                        onClick={() => removeValetButton(btn.id)}
-                      >
-                        <Trash2 size={10} />
-                      </button>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+      <div className="valet-buttons-body">
+        {valetError && (
+          <div className="valet-feedback error" role="alert">
+            <span className="valet-feedback-text">{valetError}</span>
+            <button
+              type="button"
+              className="valet-feedback-close"
+              onClick={clearValetFeedback}
+              aria-label={tx('Close error', 'Fechar erro')}
+              title={tx('Close', 'Fechar')}
+              {...blockHtml5DragProps}
+            >
+              <X size={12} />
+            </button>
           </div>
+        )}
+        {valetWarning && !valetError && (
+          <div className="valet-feedback warn" role="status">
+            <span className="valet-feedback-text">{valetWarning}</span>
+            <button
+              type="button"
+              className="valet-feedback-close"
+              onClick={clearValetFeedback}
+              aria-label={tx('Close warning', 'Fechar aviso')}
+              title={tx('Close', 'Fechar')}
+              {...blockHtml5DragProps}
+            >
+              <X size={12} />
+            </button>
+          </div>
+        )}
+        {valetStatus && !valetError && !isRibbon && (
+          <div className="valet-feedback ok">
+            <span className="valet-feedback-text">{valetStatus}</span>
+            <button
+              type="button"
+              className="valet-feedback-close"
+              onClick={clearValetFeedback}
+              aria-label={tx('Close status', 'Fechar status')}
+              title={tx('Close', 'Fechar')}
+              {...blockHtml5DragProps}
+            >
+              <X size={12} />
+            </button>
+          </div>
+        )}
+
+        <div
+          className={isRibbon ? 'valet-grid-ribbon' : 'valet-grid'}
+          style={gridStyle}
+        >
+          {buttons.map((btn) => {
+            const { slot, pageUsed } = resolveDisplaySlot(btn);
+            const titleText = getValetSlotTitle(slot, lang);
+            const tooltip = [
+              titleText,
+              btn.alt ? `Alt: ${getValetSlotTitle(btn.alt, lang)}` : '',
+              btn.shift ? `Shift: ${getValetSlotTitle(btn.shift, lang)}` : '',
+            ]
+              .filter(Boolean)
+              .join(' · ');
+
+            return (
+              <div
+                key={btn.id}
+                ref={(el) => {
+                  if (el) tileElsRef.current.set(btn.id, el);
+                  else tileElsRef.current.delete(btn.id);
+                }}
+                onPointerDown={(e) => handleTilePointerDown(e, btn)}
+                className={[
+                  'valet-btn-cell',
+                  editMode ? 'is-edit' : '',
+                  draggingId === btn.id ? 'is-dragging' : '',
+                  dragOverId === btn.id && draggingId !== btn.id ? 'is-drag-over' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
+              >
+                <button
+                  type="button"
+                  className={`valet-btn-tile ${pageUsed !== 'normal' ? `mod-${pageUsed}` : ''}`}
+                  title={tooltip}
+                  disabled={valetBusy}
+                  style={
+                    slot.accentColor
+                      ? { borderColor: `${slot.accentColor}88` }
+                      : undefined
+                  }
+                  onClick={() => {
+                    if (editMode) {
+                      openValetSlotEditor({ button: btn });
+                    } else {
+                      void runValetSlotAction(slot.action, titleText);
+                    }
+                  }}
+                >
+                  <div
+                    className="valet-btn-icon-wrap"
+                    style={slot.accentColor ? { color: slot.accentColor } : undefined}
+                  >
+                    {renderValetSlotVisual(slot, isRibbon ? 14 : 16)}
+                  </div>
+                  {!isRibbon && <span className="valet-btn-label">{titleText}</span>}
+                  {!isRibbon && (btn.alt || btn.shift) && (
+                    <span className="valet-btn-mods-dots" aria-hidden="true">
+                      {btn.alt && <span className="dot-alt" />}
+                      {btn.shift && <span className="dot-shift" />}
+                    </span>
+                  )}
+                </button>
+
+                {editMode && (
+                  <div className="valet-edit-overlay">
+                    <button
+                      type="button"
+                      className="valet-mini-edit"
+                      title={tx('Edit button', 'Editar botão')}
+                      aria-label={tx('Edit button', 'Editar botão')}
+                      onClick={() => openValetSlotEditor({ button: btn })}
+                    >
+                      <Pencil size={10} />
+                    </button>
+                    <button
+                      type="button"
+                      className="valet-mini-del"
+                      title={tx('Remove button', 'Remover botão')}
+                      aria-label={tx('Remove button', 'Remover botão')}
+                      onClick={() => removeValetButton(btn.id)}
+                    >
+                      <Trash2 size={10} />
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
-      ) : (
-        <TraysSubView isVisibleInWorkspace={isVisibleInWorkspace} />
-      )}
+      </div>
     </div>
   );
 };

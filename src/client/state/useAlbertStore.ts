@@ -954,7 +954,6 @@ interface AlbertStoreState {
 
   valetProfiles: ValetProfile[];
   activeValetProfileId: string;
-  valetSubView: 'buttons' | 'trays';
   valetEditMode: boolean;
   valetEditorOpen: boolean;
   valetEditingButton: ValetButtonDef | null;
@@ -981,7 +980,6 @@ interface AlbertStoreState {
   updaterStagedDir: string | null;
   updaterStagedVersion: string | null;
 
-  setValetSubView: (view: 'buttons' | 'trays') => void;
   setValetEditMode: (enabled: boolean) => void;
   loadValetProfiles: () => void;
   setActiveValetProfile: (profileId: string) => void;
@@ -3650,7 +3648,6 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
 
   valetProfiles: [],
   activeValetProfileId: 'default',
-  valetSubView: 'buttons',
   valetEditMode: false,
   valetEditorOpen: false,
   valetEditingButton: null,
@@ -8038,7 +8035,6 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     }
   },
 
-  setValetSubView: (view) => set({ valetSubView: view }),
 
   setValetEditMode: (enabled) => set({ valetEditMode: enabled }),
 

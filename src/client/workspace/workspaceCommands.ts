@@ -213,11 +213,21 @@ function getAllBuiltinWorkspaceCommands(language?: AlbertLanguage): CommandPalet
       hint: pickLocale(language, 'plates', 'plates'),
     },
     {
+      id: 'cmd-split-trays',
+      label: pickLocale(
+        language,
+        'Open Trays on right (saved timeline snippets)',
+        'Abrir Trays à direita (recortes salvos da timeline)',
+      ),
+      commandText: 'split r trays',
+      hint: pickLocale(language, 'trays', 'trays'),
+    },
+    {
       id: 'cmd-split-valet',
       label: pickLocale(
         language,
-        'Open Valet on right (Tools & Trays)',
-        'Abrir Valet à direita (Ferramentas & Trays)',
+        'Open Valet on right (Tools)',
+        'Abrir Valet à direita (Ferramentas)',
       ),
       commandText: 'split r valet',
       hint: pickLocale(language, 'bar', 'barra'),
@@ -307,6 +317,8 @@ function parseModuleToken(raw?: string): {
     mod = 'etiquette';
   } else if (modPart === 'plates' || modPart === 'plate' || modPart === 'stacks') {
     mod = 'plates';
+  } else if (modPart === 'trays' || modPart === 'tray' || modPart === 'bandejas') {
+    mod = 'trays';
   } else if (
     modPart === 'folio' ||
     modPart === 'notes' ||
@@ -318,10 +330,7 @@ function parseModuleToken(raw?: string): {
     modPart === 'valet' ||
     modPart === 'v' ||
     modPart === 'toolbar' ||
-    modPart === 'tools' ||
-    modPart === 'trays' ||
-    modPart === 'tray' ||
-    modPart === 'bandejas'
+    modPart === 'tools'
   ) {
     mod = 'valet';
   }

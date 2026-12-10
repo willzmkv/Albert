@@ -10,6 +10,7 @@ export type WorkspaceModuleId =
   | 'etiquette'
   | 'folio'
   | 'plates'
+  | 'trays'
   | 'valet';
 export type SplitDirection = 'horizontal' | 'vertical';
 export type WorkspaceDropZone = 'center' | 'left' | 'right' | 'top' | 'bottom';
@@ -73,6 +74,7 @@ export const MODULE_DEFAULT_TITLES: Record<WorkspaceModuleId, string> = {
   etiquette: 'Etiquette',
   folio: 'Folio',
   plates: 'Plates',
+  trays: 'Trays',
   valet: 'Valet',
 };
 
@@ -97,6 +99,8 @@ export function getModuleLabel(
       return pickLocale(language, 'Folio', 'Folio');
     case 'plates':
       return pickLocale(language, 'Plates', 'Plates');
+    case 'trays':
+      return pickLocale(language, 'Trays', 'Trays');
     case 'valet':
       return pickLocale(language, 'Valet', 'Valet');
   }
@@ -133,6 +137,7 @@ export function isWorkspaceModuleId(val: unknown): val is WorkspaceModuleId {
     val === 'etiquette' ||
     val === 'folio' ||
     val === 'plates' ||
+    val === 'trays' ||
     val === 'valet'
   );
 }

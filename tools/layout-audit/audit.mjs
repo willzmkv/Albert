@@ -26,7 +26,6 @@ const SCENARIOS = {
     tab: 'etiquette',
     setup: `st.setState({ etiquetteState: { hasSequence: true, sequenceID: 's1', sequenceName: 'Main Interview Sequence With Long Name', projectPath: 'C:/p/Demo.prproj', selectedAudioClips: 3, selectedClipsLocked: 0, tracks: [1,2,3,4,5,6].map((i) => ({ index: i - 1, name: 'Audio ' + i + ' Dialogue Boom Long', clips: i * 2, muted: i === 3, locked: i === 5, targeted: i === 1 })) } });`,
   },
-  'valet-trays': { tab: 'valet', setup: '', post: "[...document.querySelectorAll('button')].find((b) => /Trays/.test(b.textContent || ''))?.click();" },
   plates: { tab: 'plates', setup: '' },
   'plates-trays': { tab: 'plates', setup: '', post: "(() => { const head = [...document.querySelectorAll('.plates-section')].pop()?.querySelector('.plates-folder-head'); if (head && head.getAttribute('aria-expanded') === 'false') head.click(); })();" },
   'plates-trays-move': { tab: 'plates', setup: '', post: "(() => { const sec = [...document.querySelectorAll('.plates-section')].pop(); const head = sec?.querySelector('.plates-folder-head'); if (head && head.getAttribute('aria-expanded') === 'false') head.click(); setTimeout(() => {}, 0); const boxes = sec ? [...sec.querySelectorAll('.plates-card-check')] : []; boxes.slice(0, 1).forEach((b) => { if (!b.checked) b.click(); }); })();" },
@@ -66,7 +65,7 @@ const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'albert-layout-'));
 const debugPort = 9400 + Math.floor(Math.random() * 400);
 const edge = spawn(
   edgePath,
-  [`--headless=new`, `--remote-debugging-port=${debugPort}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', 'about:blank'],
+  [`--headless=new`, `--remote-debugging-port=${debugPort}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-gpu', '--disable-gpu-compositing', 'about:blank'],
   { stdio: 'ignore' },
 );
 const cleanup = () => {

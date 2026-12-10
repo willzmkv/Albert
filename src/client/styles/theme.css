@@ -6864,6 +6864,27 @@ textarea {
   flex-wrap: wrap;
 }
 
+/* very narrow Trays panel: the folder tag drops under the name instead of being squeezed to "G...", and the capture
+   button label wraps instead of being cut */
+.valet-panel.is-compact .tray-card-title-wrap,
+.ws-group.ws-pane-compact .tray-card-title-wrap {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.valet-panel.is-compact .tray-folder-tag,
+.ws-group.ws-pane-compact .tray-folder-tag {
+  max-width: 100%;
+}
+
+.valet-panel.is-compact .trays-capture-bar > .valet-btn-primary span,
+.ws-group.ws-pane-compact .trays-capture-bar > .valet-btn-primary span {
+  white-space: normal;
+  text-overflow: clip;
+  text-align: left;
+  line-height: 1.2;
+}
+
 .valet-panel.is-compact .valet-toolbar-controls,
 .ws-group.ws-pane-compact .valet-toolbar-controls {
   width: 100%;

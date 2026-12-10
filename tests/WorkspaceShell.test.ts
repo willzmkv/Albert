@@ -399,9 +399,8 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
     }
   });
 
-  it('renders dockable ValetPanel (Botões + Trays), Trays banners/badges, ValetSlotEditorModal validation, and responsive CEP 11 CSS cleanly', () => {
+  it('renders the Valet (buttons only) and the Trays panel on its own, Trays banners/badges, ValetSlotEditorModal validation, and responsive CEP 11 CSS cleanly', () => {
     const prevWs = useAlbertStore.getState().workspace;
-    const prevSub = useAlbertStore.getState().valetSubView;
     const prevEd = useAlbertStore.getState().valetEditorOpen;
     const prevPrefill = useAlbertStore.getState().valetPrefillSlot;
     const prevProfiles = useAlbertStore.getState().valetProfiles;
@@ -413,7 +412,6 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
     try {
       useAlbertStore.setState({
         workspace: createSinglePaneWorkspace('valet'),
-        valetSubView: 'buttons',
         valetEditorOpen: false,
         valetPrefillSlot: null,
         valetError: null,
@@ -467,10 +465,13 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
       expect(buttonsHtml).toContain('valet-panel');
       expect(buttonsHtml).toContain('Ajuste');
       expect(buttonsHtml).not.toContain('draggable="true"');
+      // the Valet stays small: no Trays sub-tab and no Trays view in it
+      expect(buttonsHtml).not.toContain('valet-subtab');
+      expect(buttonsHtml).not.toContain('trays-subview');
 
-      // Trays subview renders feedback close button, Corte badge, and ValetSlotEditorModal validates empty badge sigla
+      // the Trays panel (its own tool) renders feedback close button, Corte badge, and ValetSlotEditorModal validates empty badge sigla
       useAlbertStore.setState({
-        valetSubView: 'trays',
+        workspace: createSinglePaneWorkspace('trays'),
         valetEditorOpen: true,
         valetError: 'Erro ao fixar Tray',
         traysError: 'Erro ao inserir Tray',
@@ -514,7 +515,6 @@ describe('WorkspaceShell & Multi-Pane Tiling SSR', () => {
     } finally {
       useAlbertStore.setState({
         workspace: prevWs,
-        valetSubView: prevSub,
         valetEditorOpen: prevEd,
         valetPrefillSlot: prevPrefill,
         valetProfiles: prevProfiles,
