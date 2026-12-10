@@ -100,21 +100,40 @@ export function isBuiltInEffect(matchName: string): boolean {
   );
 }
 
-/** The effects one clip of a Tray carries, ready to apply to another clip or save as a plate. */
+// Components a clip carries that are not effects you would apply on their own (the internals of a MOGRT, audio levels...).
+// Same names the host leaves out of its effect catalog.
+const NOT_STANDALONE_EFFECT_NAMES = new Set([
+  'motion', 'movimento', 'opacity', 'opacidade', 'time remapping', 'remapeamento de tempo',
+  'vector motion', 'movimento de vetor', 'graphic parameters', 'parâmetros gráficos', 'parametros graficos',
+  'shape', 'forma', 'text', 'texto', 'master clip effects', 'mask', 'máscara', 'lumetri scope', 'lumetri scopes',
+  'volume', 'panner', 'balance', 'channel volume', 'volume de canal',
+]);
+
+/** Whether a captured component is an effect worth listing: not built in and not an internal of the clip itself. */
+export function isStandaloneEffect(effectName: string, matchName: string): boolean {
+  if (isBuiltInEffect(matchName) || matchName === 'AE.ADBE Capsule') return false;
+  return !NOT_STANDALONE_EFFECT_NAMES.has(String(effectName || '').trim().toLowerCase());
+}
+
+/** The effects one Tray carries on one of its clips, ready to apply to another clip or save as a plate. */
 export interface TrayEffectEntry {
   key: string;
   trayId: string;
   trayName: string;
+  /** What the list shows: the Tray name, plus the clip name when the Tray has several clips with effects. */
+  label: string;
   clipId: string;
   clipName: string;
   components: EffectPresetComponentSnapshot[];
 }
 
+/** Tray effects grouped by the Tray's folder. */
 export interface TrayEffectGroup {
-  trayId: string;
-  trayName: string;
+  folder: string;
   entries: TrayEffectEntry[];
 }
+
+export const DEFAULT_TRAY_FOLDER = 'Geral';
 
 function trayEffectToComponent(fx: TrayClipEffectSnapshot): EffectPresetComponentSnapshot {
   return {
@@ -126,46 +145,39 @@ function trayEffectToComponent(fx: TrayClipEffectSnapshot): EffectPresetComponen
 }
 
 /**
- * The effects captured inside Trays, one entry per clip that has any effect beyond the built-in ones, grouped by Tray.
- * Filtered by the search words (Tray, clip or effect name).
+ * The effects captured inside Trays: one entry per clip that carries at least one real effect, grouped by the Tray's
+ * folder, filtered by the search words (folder, Tray, clip or effect name).
  */
 export function groupTrayEffects(trays: readonly TrayItem[], query: string): TrayEffectGroup[] {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const groups: TrayEffectGroup[] = [];
+  const byFolder = new Map<string, TrayEffectEntry[]>();
   for (const tray of trays) {
-    const entries: TrayEffectEntry[] = [];
-    for (const clip of tray.clips) {
-      const components = (clip.effects ?? []).filter((fx) => !isBuiltInEffect(fx.matchName)).map(trayEffectToComponent);
-      if (components.length === 0) continue;
-      const haystack = [tray.name, clip.clipName, ...components.map((c) => `${c.displayName} ${c.matchName}`)].join(' ').toLowerCase();
+    const folder = tray.folder?.trim() || DEFAULT_TRAY_FOLDER;
+    const withEffects = tray.clips
+      .map((clip) => ({ clip, components: (clip.effects ?? []).filter((fx) => isStandaloneEffect(fx.effectName, fx.matchName)).map(trayEffectToComponent) }))
+      .filter((c) => c.components.length > 0);
+    for (const { clip, components } of withEffects) {
+      const label = withEffects.length > 1 && clip.clipName && clip.clipName !== tray.name ? `${tray.name} · ${clip.clipName}` : tray.name;
+      const haystack = [folder, tray.name, clip.clipName, ...components.map((c) => `${c.displayName} ${c.matchName}`)].join(' ').toLowerCase();
       if (!words.every((w) => haystack.includes(w))) continue;
-      entries.push({
-        key: `tray:${tray.id}:${clip.id}`,
-        trayId: tray.id,
-        trayName: tray.name,
-        clipId: clip.id,
-        clipName: clip.clipName,
-        components,
-      });
+      const list = byFolder.get(folder) ?? [];
+      list.push({ key: `tray:${tray.id}:${clip.id}`, trayId: tray.id, trayName: tray.name, label, clipId: clip.id, clipName: clip.clipName, components });
+      byFolder.set(folder, list);
     }
-    if (entries.length > 0) groups.push({ trayId: tray.id, trayName: tray.name, entries });
   }
-  return groups.sort((a, b) => a.trayName.localeCompare(b.trayName));
+  return [...byFolder.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([folder, entries]) => ({ folder, entries: [...entries].sort((x, y) => x.label.localeCompare(y.label)) }));
 }
 
 /** A throwaway plate for a Tray entry, so the same apply and drag paths as saved plates can use it. Never stored as is. */
 export function trayEntryAsPlate(entry: TrayEffectEntry): EffectStackPreset {
   return {
     id: entry.key,
-    name: entry.clipName,
-    folderPath: entry.trayName,
+    name: entry.label,
+    folderPath: DEFAULT_TRAY_FOLDER,
     source: 'albert',
     createdAt: '',
     components: entry.components,
   };
-}
-
-/** The name a plate saved from a Tray entry starts with: "Tray name · clip name", or just the Tray name when they match. */
-export function suggestedPlateName(entry: TrayEffectEntry): string {
-  return entry.clipName && entry.clipName !== entry.trayName ? `${entry.trayName} · ${entry.clipName}` : entry.trayName;
 }

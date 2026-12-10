@@ -34,7 +34,6 @@ import {
   plateFolderNames,
   plateFolderOf,
   removeItem,
-  suggestedPlateName,
   trayEntryAsPlate,
   type TrayEffectEntry,
 } from '../platesModel';
@@ -84,6 +83,8 @@ export const PlatesPanel: React.FC<PlatesPanelProps> = ({ isVisibleInWorkspace =
 
   const [query, setQuery] = usePanelState('plates.query', '');
   const [collapsed, setCollapsed] = usePanelState<Record<string, boolean>>('plates.collapsedFolders', {});
+  // Tray folders can hold dozens of entries (imports), so they start closed; a search opens them
+  const [openTrayFolders, setOpenTrayFolders] = usePanelState<Record<string, boolean>>('plates.openTrayFolders', {});
   const [newName, setNewName] = useState('');
   const [newFolder, setNewFolder] = useState(PLATES_FOLDER_NAME);
   const [picked, setPicked] = useState<number[]>([]);
@@ -136,7 +137,7 @@ export const PlatesPanel: React.FC<PlatesPanelProps> = ({ isVisibleInWorkspace =
   const shownTrayEntries = trayGroups.reduce((n, g) => n + g.entries.length, 0);
 
   const saveTrayEntryAsPlate = (entry: TrayEffectEntry) => {
-    addPlateFromComponents(suggestedPlateName(entry), entry.components);
+    addPlateFromComponents(entry.label, entry.components);
   };
 
   const togglePicked = (index: number) =>
@@ -446,19 +447,18 @@ export const PlatesPanel: React.FC<PlatesPanelProps> = ({ isVisibleInWorkspace =
               <p className="plates-empty">{tx('No Tray effects match this search.', 'Nenhum efeito de Tray corresponde à busca.')}</p>
             ) : (
               trayGroups.map((group) => {
-                const key = `tray:${group.trayId}`;
-                const isCollapsed = !query && Boolean(collapsed[key]);
+                const isCollapsed = !query && !openTrayFolders[group.folder];
                 return (
-                  <div key={key} className="plates-folder">
+                  <div key={group.folder} className="plates-folder">
                     <button
                       type="button"
                       className="plates-folder-head"
                       aria-expanded={!isCollapsed}
-                      onClick={() => setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }))}
+                      onClick={() => setOpenTrayFolders((prev) => ({ ...prev, [group.folder]: !prev[group.folder] }))}
                     >
                       {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-                      <span className="plates-folder-name" title={group.trayName}>
-                        {group.trayName}
+                      <span className="plates-folder-name" title={group.folder}>
+                        {group.folder}
                       </span>
                       <span className="plates-folder-count">{group.entries.length}</span>
                     </button>
@@ -523,12 +523,12 @@ const TrayEffectRow: React.FC<TrayEffectRowProps> = ({ entry, busy, bricksEnable
           if (!busy) onApply();
         }}
         title={tx(
-          `${entry.trayName} · ${entry.clipName}: ${effectNames}. Double-click to apply the effects to the selected clip.`,
-          `${entry.trayName} · ${entry.clipName}: ${effectNames}. Clique duplo aplica os efeitos ao clipe selecionado.`,
+          `${entry.label}: ${effectNames}. Double-click to apply the effects to the selected clip.`,
+          `${entry.label}: ${effectNames}. Clique duplo aplica os efeitos ao clipe selecionado.`,
         )}
       >
         <Archive size={12} className="plates-row-icon" />
-        <span className="plates-row-name">{entry.clipName}</span>
+        <span className="plates-row-name">{entry.label}</span>
         <span className="plates-row-meta">· {entry.components.length} fx</span>
         <span className="plates-row-actions">
           <button
@@ -536,7 +536,7 @@ const TrayEffectRow: React.FC<TrayEffectRowProps> = ({ entry, busy, bricksEnable
             className="plates-act"
             disabled={busy}
             title={tx('Apply the effects to the selected clip', 'Aplicar os efeitos ao clipe selecionado')}
-            aria-label={tx(`Apply effects of ${entry.clipName}`, `Aplicar efeitos de ${entry.clipName}`)}
+            aria-label={tx(`Apply effects of ${entry.label}`, `Aplicar efeitos de ${entry.label}`)}
             onClick={onApply}
           >
             <Play size={11} />
@@ -545,7 +545,7 @@ const TrayEffectRow: React.FC<TrayEffectRowProps> = ({ entry, busy, bricksEnable
             type="button"
             className="plates-act"
             title={tx('Save these effects as a plate', 'Salvar estes efeitos como plate')}
-            aria-label={tx(`Save effects of ${entry.clipName} as a plate`, `Salvar efeitos de ${entry.clipName} como plate`)}
+            aria-label={tx(`Save effects of ${entry.label} as a plate`, `Salvar efeitos de ${entry.label} como plate`)}
             onClick={onSave}
           >
             <Plus size={11} />

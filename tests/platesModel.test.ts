@@ -4,12 +4,12 @@ import {
   groupPlates,
   groupTrayEffects,
   isBuiltInEffect,
+  isStandaloneEffect,
   moveItem,
   plateChanged,
   plateFolderNames,
   plateFolderOf,
   removeItem,
-  suggestedPlateName,
   trayEntryAsPlate,
 } from '../src/client/platesModel';
 import type { ClipEffectComponentInfo, EffectStackPreset, TrayItem } from '../src/shared/types';
@@ -96,48 +96,62 @@ describe('moveItem / removeItem / plateChanged', () => {
 describe('Tray effects', () => {
   const fx = (effectName: string, matchName = effectName, isAudio = false) => ({ effectName, matchName, isAudio, properties: [] });
   const clip = (id: string, clipName: string, effects: ReturnType<typeof fx>[]) => ({ id, clipName, effects }) as never;
-  const tray = (id: string, name: string, clips: never[]) => ({ id, name, clips }) as unknown as TrayItem;
+  const tray = (id: string, name: string, folder: string, clips: never[]) => ({ id, name, folder, clips }) as unknown as TrayItem;
 
   it('knows the built-in components', () => {
     expect(['AE.ADBE Motion', 'AE.ADBE Opacity', 'AE.ADBE Time Remapping', 'ADBE Volume', 'ADBE Pan'].every(isBuiltInEffect)).toBe(true);
     expect(isBuiltInEffect('AE.ADBE Gaussian Blur 2')).toBe(false);
   });
 
+  it('tells real effects from the internals of a clip or MOGRT', () => {
+    for (const internal of ['Graphic Parameters', 'Text', 'Shape', 'Vector Motion', 'Volume', 'Channel Volume', 'Motion', 'Opacity', 'Parâmetros gráficos']) {
+      expect(isStandaloneEffect(internal, internal)).toBe(false);
+    }
+    expect(isStandaloneEffect('Anything', 'AE.ADBE Capsule')).toBe(false);
+    for (const real of ['Mirror', 'Tint', 'Alpha Adjust', 'Transform', 'Gaussian Blur']) expect(isStandaloneEffect(real, `AE.ADBE ${real}`)).toBe(true);
+  });
+
   const trays = [
-    tray('t2', 'Zoom Pop', [clip('c1', 'Titulo', [fx('Motion', 'AE.ADBE Motion'), fx('Gaussian Blur', 'AE.ADBE Gaussian Blur 2')])]),
-    tray('t1', 'Glow', [
+    tray('t2', 'Zoom Pop', 'Geral', [clip('c1', 'Titulo', [fx('Motion', 'AE.ADBE Motion'), fx('Gaussian Blur', 'AE.ADBE Gaussian Blur 2')])]),
+    tray('t1', 'Glow', 'AC - Overlays', [
       clip('c2', 'Fundo', [fx('S_Glow'), fx('Fill', 'AE.ADBE Fill')]),
-      clip('c3', 'So movimento', [fx('Motion', 'AE.ADBE Motion')]),
+      clip('c3', 'So internos', [fx('Text'), fx('Graphic Parameters'), fx('Motion', 'AE.ADBE Motion')]),
       clip('c4', 'Sem efeitos', []),
     ]),
-    tray('t3', 'Vazio', [clip('c5', 'Nada', [])]),
+    tray('t3', 'Vazio', 'Geral', [clip('c5', 'Nada', [])]),
+    tray('t4', 'Sem pasta', '', [clip('c6', 'Alfa', [fx('Tint')])]),
   ];
 
-  it('lists clips with effects beyond the built-in ones, grouped by Tray name', () => {
+  it('lists clips with real effects, grouped by the Tray folder (blank is Geral)', () => {
     const groups = groupTrayEffects(trays, '');
-    expect(groups.map((g) => g.trayName)).toEqual(['Glow', 'Zoom Pop']);
-    expect(groups[0].entries.map((e) => e.clipName)).toEqual(['Fundo']);
+    expect(groups.map((g) => g.folder)).toEqual(['AC - Overlays', 'Geral']);
+    expect(groups[0].entries.map((e) => e.label)).toEqual(['Glow']);
     expect(groups[0].entries[0].components.map((c) => c.displayName)).toEqual(['S_Glow', 'Fill']);
-    expect(groups[1].entries[0].components.map((c) => c.displayName)).toEqual(['Gaussian Blur']);
+    expect(groups[1].entries.map((e) => e.label)).toEqual(['Sem pasta', 'Zoom Pop']);
+    expect(groups[1].entries[1].components.map((c) => c.displayName)).toEqual(['Gaussian Blur']);
+  });
+
+  it('adds the clip name to the label only when a Tray has several clips with effects', () => {
+    const several = tray('t5', 'Duo', 'Geral', [clip('a', 'Um', [fx('Tint')]), clip('b', 'Dois', [fx('Mirror')])]);
+    expect(groupTrayEffects([several], '')[0].entries.map((e) => e.label)).toEqual(['Duo · Dois', 'Duo · Um']);
   });
 
   it('turns snapshot effects into plate components', () => {
-    const entry = groupTrayEffects([tray('t', 'T', [clip('c', 'C', [fx('Blur Audio', 'AE.Blur', true)])])], '')[0].entries[0];
+    const entry = groupTrayEffects([tray('t', 'T', 'Geral', [clip('c', 'C', [fx('Blur Audio', 'AE.Blur', true)])])], '')[0].entries[0];
     expect(entry.components[0]).toMatchObject({ displayName: 'Blur Audio', matchName: 'AE.Blur', mediaType: 'audio', params: [] });
     expect(entry.key).toBe('tray:t:c');
   });
 
-  it('filters by Tray, clip or effect name', () => {
-    expect(groupTrayEffects(trays, 'glow').map((g) => g.trayName)).toEqual(['Glow']);
-    expect(groupTrayEffects(trays, 'titulo').map((g) => g.trayName)).toEqual(['Zoom Pop']);
-    expect(groupTrayEffects(trays, 'gaussian').map((g) => g.trayName)).toEqual(['Zoom Pop']);
+  it('filters by folder, Tray, clip or effect name', () => {
+    expect(groupTrayEffects(trays, 'overlays').map((g) => g.folder)).toEqual(['AC - Overlays']);
+    expect(groupTrayEffects(trays, 'glow').map((g) => g.folder)).toEqual(['AC - Overlays']);
+    expect(groupTrayEffects(trays, 'titulo').map((g) => g.folder)).toEqual(['Geral']);
+    expect(groupTrayEffects(trays, 'gaussian').map((g) => g.folder)).toEqual(['Geral']);
     expect(groupTrayEffects(trays, 'nothing here')).toEqual([]);
   });
 
-  it('builds a throwaway plate and a sensible name', () => {
+  it('builds a throwaway plate from an entry', () => {
     const entry = groupTrayEffects(trays, '')[0].entries[0];
-    expect(trayEntryAsPlate(entry)).toMatchObject({ id: 'tray:t1:c2', name: 'Fundo', source: 'albert', components: entry.components });
-    expect(suggestedPlateName(entry)).toBe('Glow · Fundo');
-    expect(suggestedPlateName({ ...entry, clipName: 'Glow' })).toBe('Glow');
+    expect(trayEntryAsPlate(entry)).toMatchObject({ id: 'tray:t1:c2', name: 'Glow', source: 'albert', components: entry.components });
   });
 });
