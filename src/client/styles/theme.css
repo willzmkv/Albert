@@ -6214,6 +6214,21 @@ textarea {
   flex: 1 1 100%;
 }
 
+/* In the one-row bar the grid columns do nothing (the buttons just flow), so that choice goes and the profile picker
+   shrinks: the buttons then fit on one row. */
+.valet-panel.is-ribbon .valet-cols-select {
+  display: none;
+}
+
+.valet-panel.is-ribbon .valet-profile-select {
+  max-width: 96px;
+}
+
+/* "+ Button" is just the "+" in the one-row bar (the tooltip and the accessible name still say what it does) */
+.valet-panel.is-ribbon .valet-add-label {
+  display: none;
+}
+
 .valet-mod-badge {
   font-size: 10px;
   font-weight: 700;
@@ -6402,7 +6417,7 @@ textarea {
   min-width: 0;
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 3px;
 }
 
 .valet-btn-cell {
@@ -6454,9 +6469,9 @@ textarea {
 }
 
 .valet-grid-ribbon .valet-btn-tile {
-  width: 30px;
-  height: 30px;
-  min-height: 30px;
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
   padding: 0;
 }
 

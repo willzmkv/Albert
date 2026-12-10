@@ -372,12 +372,14 @@ export const ValetPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
 
           <button
             type="button"
-            className="valet-btn-secondary"
+            className="valet-btn-secondary valet-add-btn"
+            title={tx('New Valet button', 'Novo botão do Valet')}
+            aria-label={tx('New Valet button', 'Novo botão do Valet')}
             onClick={() => openValetSlotEditor()}
             {...blockHtml5DragProps}
           >
             <Plus size={12} />
-            <span>{tx('Button', 'Botão')}</span>
+            <span className="valet-add-label">{tx('Button', 'Botão')}</span>
           </button>
 
           <button
