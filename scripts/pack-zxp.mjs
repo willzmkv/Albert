@@ -15,6 +15,16 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const rootDir = path.resolve(__dirname, '..');
 
+/** One note per line from docs/releases/v<version>.updater-notes.txt (shown in the in-app updater); a generic line when absent. */
+function readUpdaterNotes(root, version) {
+  const file = path.join(root, 'docs', 'releases', `v${version}.updater-notes.txt`);
+  if (fs.existsSync(file)) {
+    const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (lines.length > 0) return lines;
+  }
+  return [`Albert ${version} release bundle.`];
+}
+
 async function main() {
   const skipBuild = process.argv.includes('--skip-build');
   const zipOnly = process.argv.includes('--zip-only');
@@ -67,7 +77,7 @@ async function main() {
   const manifestOut = {
     version,
     releasedAt: new Date().toISOString(),
-    notes: [`Albert ${version} release bundle.`],
+    notes: readUpdaterNotes(rootDir, version),
     minHostVersion: '22.0',
     packageUrl: `https://github.com/willzmkv/Albert/releases/download/v${version}/${zipName}`,
     sha256,

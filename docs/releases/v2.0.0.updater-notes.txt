@@ -1,0 +1,4 @@
+Effects e Effect Controls foram desativados: o Premiere 27 não permite aplicar um preset de transição salvo com os valores ajustados. Para esses presets, use o painel Effects do próprio Premiere.
+Novo painel Plates: crie, edite, reordene e aplique pilhas de efeitos do clipe. Seus Plates e presets salvos foram mantidos.
+Shell no estilo do Premiere, Trays com importação automática, conta-gotas de tela nativo e mais de 30 correções.
+Detalhes completos nas notas do release no GitHub.
