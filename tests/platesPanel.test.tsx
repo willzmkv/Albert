@@ -300,6 +300,38 @@ describe('PlatesPanel', () => {
     });
   });
 
+  describe('folding the sections away', () => {
+    const toggle = (name: RegExp) => screen.getByRole('button', { name });
+
+    it('folds the new-plate section and brings it back', () => {
+      render(<PlatesPanel />);
+      expect(screen.getByRole('checkbox', { name: /Gaussian Blur/ })).toBeTruthy();
+      fireEvent.click(toggle(/^Clip effects/));
+      expect(screen.queryByRole('checkbox', { name: /Gaussian Blur/ })).toBeNull();
+      expect(toggle(/^Clip effects/).getAttribute('aria-expanded')).toBe('false');
+      fireEvent.click(toggle(/^Clip effects/)); // panel state outlives the render
+      expect(screen.getByRole('checkbox', { name: /Gaussian Blur/ })).toBeTruthy();
+    });
+
+    it('folds the plates list but keeps the search in view, so the Trays can still be searched', () => {
+      render(<PlatesPanel />);
+      fireEvent.click(toggle(/^Plates \(/));
+      expect(screen.queryByText('Fundo Insert', { selector: '.plates-row-name' })).toBeNull();
+      expect(screen.getByLabelText('Search plates and Trays')).toBeTruthy();
+      fireEvent.click(toggle(/^Plates \(/));
+      expect(screen.getByText('Fundo Insert', { selector: '.plates-row-name' })).toBeTruthy();
+    });
+
+    it('shows the plates again while you search, even if their list is folded', () => {
+      render(<PlatesPanel />);
+      fireEvent.click(toggle(/^Plates \(/));
+      fireEvent.change(screen.getByLabelText('Search plates and Trays'), { target: { value: 'glow' } });
+      expect(screen.getByText('Glow Suave', { selector: '.plates-row-name' })).toBeTruthy();
+      fireEvent.change(screen.getByLabelText('Search plates and Trays'), { target: { value: '' } });
+      fireEvent.click(toggle(/^Plates \(/)); // panel state outlives the render
+    });
+  });
+
   describe('Trays, inside the Plates panel', () => {
     const trayFx = (effectName: string, matchName = effectName) => ({ effectName, matchName, isAudio: false, properties: [] });
     const mkTray = (id: string, name: string, folder: string, clips: Array<{ id: string; clipName: string; kind?: string; effects: ReturnType<typeof trayFx>[] }>, extra: Record<string, unknown> = {}) =>

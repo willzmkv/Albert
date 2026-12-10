@@ -77,6 +77,8 @@ export const PlatesPanel: React.FC<PlatesPanelProps> = ({ isVisibleInWorkspace =
 
   const [query, setQuery] = usePanelState('plates.query', '');
   const [collapsed, setCollapsed] = usePanelState<Record<string, boolean>>('plates.collapsedFolders', {});
+  const [newFolded, setNewFolded] = usePanelState<boolean>('plates.newFolded', false);
+  const [libraryFolded, setLibraryFolded] = usePanelState<boolean>('plates.libraryFolded', false);
   const [newName, setNewName] = useState('');
   const [newFolder, setNewFolder] = useState(PLATES_FOLDER_NAME);
   const [picked, setPicked] = useState<number[]>([]);
@@ -254,7 +256,10 @@ export const PlatesPanel: React.FC<PlatesPanelProps> = ({ isVisibleInWorkspace =
         {/* ---- new plate from the selected clip's effects ---- */}
         <section className="plates-section" aria-label={tx('New plate from the selected clip', 'Novo plate a partir do clipe selecionado')}>
           <header className="plates-section-head">
-            <span className="plates-section-title">{tx('Clip effects', 'Efeitos do clipe')}</span>
+            <button type="button" className="plates-section-toggle" aria-expanded={!newFolded} onClick={() => setNewFolded((v) => !v)}>
+              {newFolded ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+              <span className="plates-section-title">{tx('Clip effects', 'Efeitos do clipe')}</span>
+            </button>
             {clipEffectsState?.clipName && (
               <span className="plates-clip-name" title={clipEffectsState.clipName}>
                 {clipEffectsState.clipName}
@@ -262,7 +267,7 @@ export const PlatesPanel: React.FC<PlatesPanelProps> = ({ isVisibleInWorkspace =
             )}
           </header>
 
-          {!clipNodeId ? (
+          {newFolded ? null : !clipNodeId ? (
             <p className="plates-empty">
               {tx(
                 'Select a clip on the timeline to build a plate from its effects.',
@@ -334,9 +339,12 @@ export const PlatesPanel: React.FC<PlatesPanelProps> = ({ isVisibleInWorkspace =
         {/* ---- library ---- */}
         <section className="plates-section" aria-label={tx('Saved plates', 'Plates salvos')}>
           <header className="plates-section-head">
-            <span className="plates-section-title">
-              {tx('Plates', 'Plates')} ({shownCount === plateCount ? plateCount : `${shownCount}/${plateCount}`})
-            </span>
+            <button type="button" className="plates-section-toggle" aria-expanded={!libraryFolded} onClick={() => setLibraryFolded((v) => !v)}>
+              {libraryFolded ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+              <span className="plates-section-title">
+                {tx('Plates', 'Plates')} ({shownCount === plateCount ? plateCount : `${shownCount}/${plateCount}`})
+              </span>
+            </button>
           </header>
           <div className="plates-search">
             <Search size={12} />
@@ -354,7 +362,7 @@ export const PlatesPanel: React.FC<PlatesPanelProps> = ({ isVisibleInWorkspace =
             )}
           </div>
 
-          {plateCount === 0 ? (
+          {libraryFolded && !query ? null : plateCount === 0 ? (
             <p className="plates-empty">
               {tx(
                 'No plates yet. Select a clip with effects, tick the ones you want and save.',

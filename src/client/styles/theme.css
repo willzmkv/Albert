@@ -6128,7 +6128,6 @@ textarea {
   overflow-y: hidden;
 }
 
-.valet-subview-tabs,
 .trays-scope-toggle {
   display: inline-flex;
   align-items: center;
@@ -6140,7 +6139,6 @@ textarea {
   gap: 2px;
 }
 
-.valet-subtab,
 .trays-pill-btn {
   display: inline-flex;
   align-items: center;
@@ -6162,7 +6160,6 @@ textarea {
   flex-shrink: 0;
 }
 
-.valet-subtab.active,
 .trays-pill-btn.active {
   background: rgba(61, 139, 255, 0.22);
   color: #fff;
@@ -6601,11 +6598,6 @@ textarea {
   overflow-y: auto;
 }
 
-.valet-panel.is-ribbon .trays-subview {
-  gap: 4px;
-  padding: 4px 6px;
-}
-
 .trays-top-row,
 .trays-profile-row,
 .trays-inline-form,
@@ -6616,11 +6608,6 @@ textarea {
   flex-wrap: wrap;
   min-width: 0;
   gap: 6px;
-}
-
-.valet-panel.is-ribbon .trays-subview {
-  gap: 4px;
-  padding: 4px 6px;
 }
 
 .trays-top-row,
@@ -9145,7 +9132,6 @@ input[type='range'].pm-slider:focus-visible::-webkit-slider-thumb {
   border-bottom: 1px solid var(--bg-base);
 }
 
-.valet-panel .valet-subview-tabs,
 .valet-panel .trays-scope-toggle {
   background: transparent;
   border: none;
@@ -9154,7 +9140,6 @@ input[type='range'].pm-slider:focus-visible::-webkit-slider-thumb {
   gap: 14px;
 }
 
-.valet-panel .valet-subtab,
 .valet-panel .trays-pill-btn {
   height: 26px;
   padding: 0 2px;
@@ -9164,12 +9149,10 @@ input[type='range'].pm-slider:focus-visible::-webkit-slider-thumb {
   font-weight: 400;
 }
 
-.valet-panel .valet-subtab:hover,
 .valet-panel .trays-pill-btn:hover {
   color: var(--text-primary);
 }
 
-.valet-panel .valet-subtab.active,
 .valet-panel .trays-pill-btn.active {
   background: transparent;
   border-bottom-color: #fff;

@@ -178,7 +178,7 @@ export const App: React.FC = () => {
         <section
           className="albert-bottom-valet-dock"
           style={{ height: displayedDockHeight }}
-          aria-label={tx('Pinned Valet & Trays dock', 'Barra fixa Valet & Trays')}
+          aria-label={tx('Pinned Valet dock', 'Barra fixa do Valet')}
         >
           <div
             role="separator"

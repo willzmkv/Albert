@@ -106,7 +106,7 @@ A linha **1.1.x** (**1.1.1**) consolida o Albert como uma estação de trabalho 
 | **Edit (MOGRTs &amp; Dropdowns)** | <img src="docs/assets/albert-edit-dropdowns.gif" alt="Edit MOGRTs" width="420" /> |
 | **Effects &amp; Plates** (Effects desativado na v2.0.0) | <img src="docs/assets/albert-effects-plates.gif" alt="Effects e Plates" width="420" /> |
 | **Curves (Bezier Transform)** | <img src="docs/assets/albert-curves.gif" alt="Curves Editor" width="420" /> |
-| **Valet &amp; Trays** | <img src="docs/assets/albert-valet-trays.gif" alt="Valet e Trays" width="420" /> |
+| **Valet &amp; Trays** (os Trays agora ficam no painel Plates) | <img src="docs/assets/albert-valet-trays.gif" alt="Valet e Trays" width="420" /> |
 | **Etiquette (Nivelamento 24-bit)** | <img src="docs/assets/albert-etiquette.gif" alt="Etiquette Leveler" width="420" /> |
 | **Folio (Markdown Notebook)** | <img src="docs/assets/albert-folio.gif" alt="Folio Notebook" width="420" /> |
 | **Settings &amp; Self-Updater** | <img src="docs/assets/albert-settings-updater.gif" alt="Settings e Updater" width="420" /> |
@@ -139,6 +139,7 @@ A linha **1.1.x** (**1.1.1**) consolida o Albert como uma estação de trabalho 
 - **Pastas fixadas &amp; produtividade**: fixe pastas importantes no topo da árvore de efeitos (`pinnedEffectFolders`), filtre por categoria/áudio/vídeo/transição na gaveta retrátil, escolha a borda de aplicação para transições (`auto`, `start`, `end`, `both`), selecione múltiplos itens em lote e crie novos *Plates* direto da barra rápida inline.
 
 ### 5. Trays Vault &amp; Portabilidade Sem Plugins
+> Os Trays vivem na seção **Trays** do painel **Plates**: capturar a seleção da timeline, salvar importações automaticamente, perfis (Geral/Projeto, importar/exportar) e cada Tray como card com miniatura animada, em pastas que você organiza (selecionar, mover), com Inserir, Aplicar só efeitos, salvar os efeitos como plate, editar, fixar no Valet, duplicar, excluir e opções de inserção.
 - **Escopos Geral e por Projeto**: salve recortes complexos da timeline no cofre global (`%LOCALAPPDATA%/Albert/Trays`) ou dentro da pasta do projeto (`<pasta_do_prproj>/Trays/<nome_do_projeto>`), organizados em pastas, busca e perfis exportáveis (`albert-tray-profile` v1 / `.albertbricks`).
 - **Asset Vault (`trayAssetVault.ts`)**: copia de forma atômica arquivos `.aegraphic`, `.mogrt` e mídias de terceiros (incluindo estruturas do *Animation Composer* e *Mister Horse*) para `<trayDir>/assets/` com nomes baseados em hash SHA-256 de 12 caracteres (limites padrão de `256 MB` para MOGRTs/aegraphics e `150 MB` para mídias externas), removendo automaticamente arquivos sem referência ao excluir itens ou perfis.
 - **Empacotador `.aegraphic` → `.mogrt` (`mogrtPackager.ts`)**: analisa chunks RIFX AEP (`cdta`, `targetComp`), mapeia efeitos (`EFFECT_DISPLAY_TO_MATCH_NAME`), monta `definition.json` (`apiVersion: "1.4"`), gera miniatura PNG `640×360` e grava um `.mogrt` padrão PKZIP 2.0 DEFLATE em cache — dispensando a instalação de plugins externos para reproduzir ou mover seus Trays entre ilhas de edição.
@@ -154,7 +155,7 @@ A linha **1.1.x** (**1.1.1**) consolida o Albert como uma estação de trabalho 
 - **Curves**: editor visual Bezier acoplado ao efeito **Transform** (`AE.ADBE Geometry2`), com presets de curva, `ScrubbablePillInput` com limpeza segura em cancelamento/desfoque, leitura auxiliar via **UXP Bridge** e reconciliação não-destrutiva (`reconcileParamKeyframesWithCurveMeta`) que preserva as alças Bezier sem confundir keyframes densos com pontos de controle do editor.
 
 ### 7. Valet &amp; Conta-Gotas de Frame
-- **Barra de macro personalizável**: configure grade em colunas ou dock inferior permanente (`64–340 px`, ocultando o cabeçalho de painel do workspace e ativando modo *Ribbon* quando `<= 115 px`) com duas sub-abas: **Buttons** e **Trays**.
+- **Barra de macro personalizável**: configure grade em colunas ou dock inferior permanente (`64–340 px`, ocultando o cabeçalho de painel do workspace e ativando modo *Ribbon* quando `<= 115 px`) numa barra compacta de uma linha, com os controles ao lado dos botões e a altura do painel ajustada ao conteúdo (opção nas Configurações). Os **Trays** não ficam mais numa sub-aba do Valet: moraram para o painel **Plates**.
 - **3 camadas por botão**: cada slot aceita ações distintas em `Normal`, `Alt` e `Shift` — disparando ferramentas do Premiere (como sólidos/`solid`, Adjustment Layer e MOGRT de texto padrão), efeitos, `.prfpset`, *Plates*, MOGRTs ou *Trays* fixados.
 - **Color Picker DOM &amp; Frame Eyedropper (`ColorPickerField.tsx`)**: seletor completo feito em DOM (sem janelas modais instáveis do sistema dentro do CEP), com conta-gotas direto sobre o frame atual da sequência do Premiere Pro, navegação rápida (`-5f`, `-1f`, `Capture Frame`, `+1f`, `+5f`), upload de imagem de referência e lupa de precisão `9×9`.
 

@@ -474,7 +474,7 @@ export const SettingsModal: React.FC = () => {
 
           <div className="prop-row" style={{ borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: 10 }}>
             <span className="prop-label" style={{ fontWeight: 600 }}>
-              Valet &amp; Trays
+              Valet
             </span>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <label className="toggle-label">
@@ -485,8 +485,8 @@ export const SettingsModal: React.FC = () => {
                 />
                 <span>
                   {tx(
-                    'Pin Valet + Trays to bottom bar (hide pane header)',
-                    'Fixar Valet + Trays na barra inferior (ocultar cabeçalho)',
+                    'Pin the Valet to the bottom bar (hide pane header)',
+                    'Fixar o Valet na barra inferior (ocultar cabeçalho)',
                   )}
                 </span>
               </label>

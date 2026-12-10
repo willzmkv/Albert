@@ -173,7 +173,7 @@ describe('Concierge Modal & Store Integration', () => {
       expect(settingsHtml).toContain('aria-label="Personalizar atalho do Concierge"');
       expect(settingsHtml).toContain('Alt+Space');
       expect(settingsHtml).toContain('Ctrl+Shift+P');
-      expect(settingsHtml).toContain('Valet &amp; Trays');
+      expect(settingsHtml).not.toContain('Valet &amp; Trays'); // the Trays are no longer part of the Valet
       expect(settingsHtml).toContain('Atualizações');
       expect(settingsHtml).toContain('albert-update.json');
 
@@ -198,7 +198,7 @@ describe('Concierge Modal & Store Integration', () => {
         },
       });
       const ptHtml = renderToStaticMarkup(React.createElement(SettingsModal));
-      expect(ptHtml).toContain('Fixar Valet + Trays na barra inferior (ocultar cabeçalho)');
+      expect(ptHtml).toContain('Fixar o Valet na barra inferior (ocultar cabeçalho)');
       expect(ptHtml).toContain('Opcional — usa Basic Title do Premiere se vazio');
       expect(ptHtml).toContain('checked=""');
 
@@ -211,7 +211,7 @@ describe('Concierge Modal & Store Integration', () => {
         },
       });
       const enHtml = renderToStaticMarkup(React.createElement(SettingsModal));
-      expect(enHtml).toContain('Pin Valet + Trays to bottom bar (hide pane header)');
+      expect(enHtml).toContain('Pin the Valet to the bottom bar (hide pane header)');
       expect(enHtml).toContain('Auto-uses Premiere Basic Title when empty');
     } finally {
       useAlbertStore.setState({ config: prevCfg, settingsOpen: prevSettings });

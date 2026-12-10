@@ -87,7 +87,8 @@ describe('i18n Localization (English default & Português (Brasil))', () => {
     expect(settingsHtml).toContain('English (US)');
     expect(settingsHtml).toContain('aria-haspopup="listbox"');
     expect(settingsHtml).toContain('Asset &amp; MOGRT Folders');
-    expect(settingsHtml).toContain('Valet &amp; Trays');
+    expect(settingsHtml).toContain('Pin the Valet to the bottom bar');
+    expect(settingsHtml).not.toContain('Valet &amp; Trays');
     expect(settingsHtml).toContain('Updates (Albert v');
     expect(settingsHtml).toContain('Check now');
 
@@ -129,7 +130,8 @@ describe('i18n Localization (English default & Português (Brasil))', () => {
     expect(settingsHtml).toContain('Configurações — Albert');
     expect(settingsHtml).toContain('Idioma / Language');
     expect(settingsHtml).toContain('Pastas de Assets e MOGRTs');
-    expect(settingsHtml).toContain('Valet &amp; Trays');
+    expect(settingsHtml).toContain('Fixar o Valet na barra inferior');
+    expect(settingsHtml).not.toContain('Valet &amp; Trays');
     expect(settingsHtml).toContain('Atualizações (Albert v');
     expect(settingsHtml).toContain('Verificar agora');
 
