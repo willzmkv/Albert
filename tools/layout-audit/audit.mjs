@@ -30,6 +30,7 @@ const SCENARIOS = {
   'plates-trays': { tab: 'plates', setup: '', post: "(() => { const head = [...document.querySelectorAll('.plates-section')].pop()?.querySelector('.plates-folder-head'); if (head && head.getAttribute('aria-expanded') === 'false') head.click(); })();" },
   'plates-trays-move': { tab: 'plates', setup: '', post: "(() => { const sec = [...document.querySelectorAll('.plates-section')].pop(); const head = sec?.querySelector('.plates-folder-head'); if (head && head.getAttribute('aria-expanded') === 'false') head.click(); setTimeout(() => {}, 0); const boxes = sec ? [...sec.querySelectorAll('.plates-card-check')] : []; boxes.slice(0, 1).forEach((b) => { if (!b.checked) b.click(); }); })();" },
   'plates-edit': { tab: 'plates', setup: '', post: "document.querySelector('button[aria-label^=\"Edit \"]')?.click();" },
+  'valet-pane': { tab: null, setup: "st.getState().executeWorkspaceCommand({ type: 'split', direction: 'vertical', placement: 'after', module: 'valet' });" },
   'valet-dock': { tab: 'browse', setup: 'st.setState({ config: { ...st.getState().config, valetPinnedBottom: true, valetPinnedHeight: 96 } });' },
 };
 for (const id of ['controls-curves', 'effects-controls', 'effects-curves', 'edit-curves', 'etiquette-folio', 'studio']) {

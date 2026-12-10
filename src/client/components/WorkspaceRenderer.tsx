@@ -333,12 +333,18 @@ export const WorkspaceRenderer: React.FC = () => {
     window.addEventListener('pointercancel', cleanup);
   };
 
-  const renderNode = (node: WorkspaceNode): React.ReactNode => {
+  const valetFitHeight = useAlbertStore((s) => s.config.valetFitHeight !== false);
+  // a pane that is only the Valet takes the height of its buttons, so no empty space is left under them
+  const isValetOnlyGroup = (node: WorkspaceNode): boolean =>
+    node.kind === 'group' && node.tabIds.length === 1 && workspace.tabsById[node.tabIds[0]]?.module === 'valet';
+
+  const renderNode = (node: WorkspaceNode, fitHeight = false): React.ReactNode => {
     if (node.kind === 'group') {
       return (
         <WorkspaceGroupPane
           key={node.id}
           group={node}
+          fitHeight={fitHeight}
           workspace={workspace}
           isFocused={workspace.focusedGroupId === node.id}
           isMaximized={workspace.maximizedGroupId === node.id}
@@ -360,6 +366,11 @@ export const WorkspaceRenderer: React.FC = () => {
 
     const firstPct = `${Number((node.ratio * 100).toFixed(2))}%`;
     const secondPct = `${Number(((1 - node.ratio) * 100).toFixed(2))}%`;
+    const stacked = node.direction === 'vertical';
+    const fitSecond = valetFitHeight && stacked && isValetOnlyGroup(node.second);
+    const fitFirst = valetFitHeight && stacked && !fitSecond && isValetOnlyGroup(node.first);
+    const sizeOf = (fit: boolean, otherFit: boolean, pct: string): React.CSSProperties =>
+      fit ? { flex: '0 0 auto' } : otherFit ? { flexBasis: 0, flexGrow: 1 } : { flexBasis: pct };
 
     return (
       <div
@@ -367,13 +378,14 @@ export const WorkspaceRenderer: React.FC = () => {
         className={`ws-split ws-split-${node.direction === 'horizontal' ? 'h' : 'v'}`}
         data-split-id={node.id}
       >
-        <div className="ws-split-child" style={{ flexBasis: firstPct }}>
-          {renderNode(node.first)}
+        <div className="ws-split-child" style={sizeOf(fitFirst, fitSecond, firstPct)}>
+          {renderNode(node.first, fitFirst)}
         </div>
 
         <div
           className={`ws-splitter ws-splitter-${node.direction === 'horizontal' ? 'h' : 'v'}`}
           data-dragging={draggingSplitId === node.id ? 'true' : undefined}
+          data-fit={fitFirst || fitSecond ? 'true' : undefined}
           title={tx(
             'Drag to resize panes (double-click for 50/50)',
             'Arraste para redimensionar os painéis (duplo clique para 50/50)',
@@ -383,8 +395,8 @@ export const WorkspaceRenderer: React.FC = () => {
           {...blockHtml5DragProps}
         />
 
-        <div className="ws-split-child" style={{ flexBasis: secondPct }}>
-          {renderNode(node.second)}
+        <div className="ws-split-child" style={sizeOf(fitSecond, fitFirst, secondPct)}>
+          {renderNode(node.second, fitSecond)}
         </div>
       </div>
     );

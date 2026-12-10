@@ -276,6 +276,7 @@ function sanitizeConfig(raw: unknown, defaults: AlbertConfig): AlbertConfig {
   merged.valetInsertPlacement = sanitizeValetInsertPlacement(raw.valetInsertPlacement);
   merged.valetStaggerFrames = sanitizeValetStaggerFrames(raw.valetStaggerFrames);
   merged.valetPinnedBottom = raw.valetPinnedBottom === true;
+  merged.valetFitHeight = raw.valetFitHeight !== false;
   merged.experimentalPanels = raw.experimentalPanels === true;
   merged.valetPinnedHeight = sanitizeValetPinnedHeight(raw.valetPinnedHeight);
   merged.pinnedEffectFolders = sanitizePinnedEffectFolders(raw.pinnedEffectFolders);
@@ -850,6 +851,7 @@ export class ConfigStore {
       valetInsertPlacement: DEFAULT_VALET_INSERT_PLACEMENT,
       valetStaggerFrames: DEFAULT_VALET_STAGGER_FRAMES,
       valetPinnedBottom: false,
+      valetFitHeight: true,
       experimentalPanels: false,
       valetPinnedHeight: 96,
       pinnedEffectFolders: [],

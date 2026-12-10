@@ -681,6 +681,17 @@ describe('ConfigStore', () => {
     expect(fallbackCfg.language).toBe('en');
   });
 
+  it('has the Valet fit the height of its buttons by default, and keeps it off once switched off', () => {
+    const dataDir = path.join(tmpDir, 'data-valet-fit');
+    const store = new ConfigStore({ dataDir, defaultLibraryCandidates: [] });
+    const cfg = store.loadConfig();
+    expect(cfg.valetFitHeight).toBe(true);
+    store.saveConfig({ ...cfg, valetFitHeight: false });
+    expect(new ConfigStore({ dataDir, defaultLibraryCandidates: [] }).loadConfig().valetFitHeight).toBe(false);
+    store.saveConfig({ ...cfg, valetFitHeight: 'nope' as unknown as boolean });
+    expect(new ConfigStore({ dataDir, defaultLibraryCandidates: [] }).loadConfig().valetFitHeight).toBe(true);
+  });
+
   it('keeps the user folders for Tray effects, dropping unsafe keys, blanks and non-strings, and trimming long names', () => {
     const dataDir = path.join(tmpDir, 'data-tray-effect-folders');
     const store = new ConfigStore({ dataDir, defaultLibraryCandidates: [] });

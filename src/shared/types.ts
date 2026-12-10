@@ -236,6 +236,8 @@ export interface AlbertConfig {
   valetTextMogrtPath?: string;
   valetStaggerFrames?: number;
   valetPinnedBottom?: boolean;
+  /** The Valet pane takes the height of its buttons when it is the only tab of a stacked pane (default on). */
+  valetFitHeight?: boolean;
   /** Dev branch only: show the Effects and Effect Controls panels (see shared/features.ts). */
   experimentalPanels?: boolean;
   valetPinnedHeight?: number;

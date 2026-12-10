@@ -23,8 +23,9 @@ const blockHtml5DragProps = {
   },
 };
 
-export const ValetPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
+export const ValetPanel: React.FC<{ isVisibleInWorkspace?: boolean; fit?: boolean }> = ({
   isVisibleInWorkspace = true,
+  fit = false,
 }) => {
   const { lang, tx } = useI18n();
   const valetProfiles = useAlbertStore((s) => s.valetProfiles);
@@ -200,7 +201,8 @@ export const ValetPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
     window.addEventListener('pointercancel', onUp);
   };
 
-  const isRibbon = panelSize.height > 0 && panelSize.height <= 115;
+  // a pane that takes the height of its content is always the one-row bar (its height follows from the buttons)
+  const isRibbon = fit || (panelSize.height > 0 && panelSize.height <= 115);
   const isNarrow = panelSize.width > 0 && panelSize.width < 440;
   const isCompact = panelSize.width > 0 && panelSize.width < 310;
 
@@ -288,6 +290,7 @@ export const ValetPanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
   const panelClasses = [
     'valet-panel',
     isRibbon ? 'is-ribbon' : '',
+    fit ? 'is-fit' : '',
     isNarrow ? 'is-narrow' : '',
     isCompact ? 'is-compact' : '',
   ]

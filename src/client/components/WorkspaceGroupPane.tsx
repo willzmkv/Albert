@@ -39,6 +39,8 @@ const blockHtml5DragProps = {
 
 export interface WorkspaceGroupPaneProps {
   group: WorkspaceGroupNode;
+  /** The pane takes the height of its content (the Valet bar) instead of a share of the split. */
+  fitHeight?: boolean;
   workspace: WorkspaceLayoutState;
   isFocused: boolean;
   isMaximized: boolean;
@@ -79,6 +81,7 @@ const MODULE_CHOICES: ReadonlyArray<{ id: WorkspaceModuleId; label: string }> = 
 
 export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
   group,
+  fitHeight = false,
   workspace,
   isFocused,
   isMaximized,
@@ -300,6 +303,7 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
     isFocused ? 'is-focused' : '',
     isMaximized ? 'is-maximized' : '',
     isSwapSource ? 'is-swap-source' : '',
+    fitHeight ? 'is-fit-height' : '',
     paneWidthTier === 'narrow' ? 'ws-pane-narrow' : '',
     paneWidthTier === 'compact' ? 'ws-pane-narrow ws-pane-compact' : '',
     paneWidthTier === 'tiny' ? 'ws-pane-narrow ws-pane-compact ws-pane-tiny' : '',
@@ -424,7 +428,7 @@ export const WorkspaceGroupPane: React.FC<WorkspaceGroupPaneProps> = ({
           <FolioPanel key={activeSpec.id} isVisibleInWorkspace={isVisible} />
         )}
         {activeSpec?.module === 'valet' && (
-          <ValetPanel key={activeSpec.id} isVisibleInWorkspace={isVisible} />
+          <ValetPanel key={activeSpec.id} isVisibleInWorkspace={isVisible} fit={fitHeight} />
         )}
 
         {hoverDropZone && (

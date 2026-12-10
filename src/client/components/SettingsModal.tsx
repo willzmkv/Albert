@@ -491,6 +491,20 @@ export const SettingsModal: React.FC = () => {
                 </span>
               </label>
 
+              <label className="toggle-label">
+                <input
+                  type="checkbox"
+                  checked={config.valetFitHeight !== false}
+                  onChange={(e) => updateConfig({ valetFitHeight: e.target.checked })}
+                />
+                <span>
+                  {tx(
+                    'Valet pane takes the height of its buttons (no empty space below)',
+                    'Painel do Valet com a altura dos botões (sem espaço vazio embaixo)',
+                  )}
+                </span>
+              </label>
+
               <label className="tray-opt-field">
                 <span>
                   {tx(

@@ -6229,6 +6229,35 @@ textarea {
   display: none;
 }
 
+/* A pane that is only the Valet takes the height of its buttons: nothing is left empty under them, and the divider
+   above it has nothing to resize. */
+.ws-group.is-fit-height {
+  /* inside the split child (a row): full width, and the height is whatever the content needs */
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ws-group.is-fit-height .ws-pane-body {
+  flex: 0 0 auto;
+  overflow: visible;
+}
+
+.ws-group.is-fit-height .valet-panel,
+.valet-panel.is-fit {
+  flex: 0 0 auto;
+  height: auto;
+  overflow: visible;
+}
+
+.valet-panel.is-fit .valet-buttons-body {
+  flex: 0 0 auto;
+  overflow: visible;
+}
+
+.ws-splitter[data-fit='true'] {
+  pointer-events: none;
+}
+
 .valet-mod-badge {
   font-size: 10px;
   font-weight: 700;

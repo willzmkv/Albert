@@ -3597,6 +3597,7 @@ const DEFAULT_CONFIG: AlbertConfig = {
   valetTextMogrtPath: '',
   valetStaggerFrames: 3,
   valetPinnedBottom: false,
+  valetFitHeight: true,
   valetPinnedHeight: 96,
   pinnedEffectFolders: [],
   trayEffectFolders: {},
