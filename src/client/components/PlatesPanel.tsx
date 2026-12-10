@@ -160,6 +160,7 @@ export const PlatesPanel: React.FC<PlatesPanelProps> = ({ isVisibleInWorkspace =
 
   // dragging a plate onto the Premiere timeline / a clip uses the same bricks mechanism as the Effects panel did
   const activeDragRef = useRef<{ payload: ReturnType<typeof buildPresetDragPayload>; tempBricksPath: string | null } | null>(null);
+  const dragGhostRef = useRef<HTMLDivElement | null>(null);
   const handleDragStart = (e: React.DragEvent, plate: EffectStackPreset) => {
     e.stopPropagation();
     if (applyingEffects) {
@@ -192,6 +193,10 @@ export const PlatesPanel: React.FC<PlatesPanelProps> = ({ isVisibleInWorkspace =
       : null;
     if (bricksPath && e.dataTransfer?.setData) e.dataTransfer.setData('com.adobe.cep.dnd.file.0', bricksPath);
     activeDragRef.current = { payload, tempBricksPath: bricksPath };
+    if (dragGhostRef.current && e.dataTransfer?.setDragImage) {
+      dragGhostRef.current.textContent = payload.label;
+      e.dataTransfer.setDragImage(dragGhostRef.current, 10, 10);
+    }
   };
 
   const handleDragEnd = () => {
@@ -234,6 +239,7 @@ export const PlatesPanel: React.FC<PlatesPanelProps> = ({ isVisibleInWorkspace =
 
   return (
     <div className="plates-panel">
+      <div ref={dragGhostRef} className="effects-drag-ghost" aria-hidden="true" />
       {effectsError && (
         <div className="plates-error" role="alert">
           <span>{effectsError}</span>
@@ -379,6 +385,7 @@ export const PlatesPanel: React.FC<PlatesPanelProps> = ({ isVisibleInWorkspace =
                         key={plate.id}
                         plate={plate}
                         busy={applyingEffects}
+                        bricksEnabled={Boolean(bricksEnabled)}
                         editing={editing?.id === plate.id}
                         confirmingDelete={confirmDeleteId === plate.id}
                         onApply={() => void applyEffectStackPreset(plate)}
@@ -426,6 +433,7 @@ export const PlatesPanel: React.FC<PlatesPanelProps> = ({ isVisibleInWorkspace =
 interface PlateRowProps {
   plate: EffectStackPreset;
   busy: boolean;
+  bricksEnabled: boolean;
   editing: boolean;
   confirmingDelete: boolean;
   onApply: () => void;
@@ -440,6 +448,7 @@ interface PlateRowProps {
 const PlateRow: React.FC<PlateRowProps> = ({
   plate,
   busy,
+  bricksEnabled,
   editing,
   confirmingDelete,
   onApply,
@@ -456,16 +465,23 @@ const PlateRow: React.FC<PlateRowProps> = ({
     <div className={`plates-row-wrap ${editing ? 'is-editing' : ''}`}>
       <div
         className="plates-row"
-        draggable={!busy}
+        draggable={bricksEnabled && !busy}
         onDragStart={onDragStart}
         onDragEnd={onDragEnd}
         onDoubleClick={() => {
           if (!busy) onApply();
         }}
-        title={tx(
-          `${plate.name}: ${effectNames}. Double-click to apply to the selected clip, or drag it onto a clip.`,
-          `${plate.name}: ${effectNames}. Clique duplo aplica ao clipe selecionado; ou arraste sobre um clipe.`,
-        )}
+        title={
+          bricksEnabled
+            ? tx(
+                `${plate.name}: ${effectNames}. Double-click to apply to the selected clip, or drag it onto a clip.`,
+                `${plate.name}: ${effectNames}. Clique duplo aplica ao clipe selecionado; ou arraste sobre um clipe.`,
+              )
+            : tx(
+                `${plate.name}: ${effectNames}. Double-click to apply to the selected clip. Dragging onto a clip needs Bricks on in Settings.`,
+                `${plate.name}: ${effectNames}. Clique duplo aplica ao clipe selecionado. Arrastar sobre um clipe exige Bricks ligado nas Configurações.`,
+              )
+        }
       >
         <Layers size={12} className="plates-row-icon" />
         <span className="plates-row-name">{plate.name}</span>

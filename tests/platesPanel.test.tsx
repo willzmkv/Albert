@@ -238,6 +238,25 @@ describe('PlatesPanel', () => {
       expect(fn.finishEffectBricksDrop.mock.calls[0][0]).toMatchObject({ label: 'Fundo Insert', droppedInsideAlbert: false, tempBricksPath: 'C:\\tmp\\plate.albertbricks' });
     });
 
+    it('shows the plate name as the drag image', () => {
+      render(<PlatesPanel />);
+      const el = row('Fundo Insert').querySelector('.plates-row') as HTMLElement;
+      const data = { setData: vi.fn(), setDragImage: vi.fn(), effectAllowed: '', dropEffect: '' };
+      fireEvent(el, createEvent.dragStart(el, { dataTransfer: data }));
+      expect(data.setDragImage).toHaveBeenCalledTimes(1);
+      const ghost = data.setDragImage.mock.calls[0][0] as HTMLElement;
+      expect(ghost.textContent).toBe('Fundo Insert');
+    });
+
+    it('is not draggable, and says why, while Bricks is off', () => {
+      const s = useAlbertStore.getState();
+      useAlbertStore.setState({ config: { ...s.config, bricksEnabled: false } } as never);
+      render(<PlatesPanel />);
+      const el = row('Fundo Insert').querySelector('.plates-row') as HTMLElement;
+      expect(el.getAttribute('draggable')).toBe('false');
+      expect(el.getAttribute('title')).toMatch(/Bricks on in Settings/);
+    });
+
     it('does not start a drag while effects are being applied', () => {
       useAlbertStore.setState({ applyingEffects: true });
       render(<PlatesPanel />);
