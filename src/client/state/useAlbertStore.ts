@@ -198,6 +198,7 @@ import {
   toggleFolioTaskInFile,
   trashFolioNote as trashFolioNoteFile,
 } from '../../node/folioStore';
+import { createPlaybackGuard } from './playbackGuard';
 import { buildEnrichedPropertyTree, patchPropertyTreeValue } from './selectionEnricher';
 import { isTransitionPresetWithParams } from '../../shared/effectsUtils';
 import { disabledModulesFor } from '../../shared/features';
@@ -1094,6 +1095,8 @@ const inFlightEnsureTransformByClip = new Map<string, Promise<number | null>>();
 const inFlightUniformScaleFixByComp = new Map<string, Promise<void>>();
 const clipEffectsSyncSubscribers = new Set<symbol>();
 let clipEffectsSyncTimer: ReturnType<typeof setInterval> | null = null;
+/** Shared by every panel that polls the host, so they read the playhead once between them. */
+export const playbackGuard = createPlaybackGuard(() => hostApi.getPlayheadSample());
 const initialEffectBaselinesByClip = new Map<string, Map<string, ClipEffectComponentInfo>>();
 
 function recordInitialBaselines(state: ClipEffectsSelectionState | null | undefined): void {
@@ -7506,7 +7509,10 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
           if (st.effectsInteractionDepth > 0 || st.applyingEffects || st.previewingCurveSegment) {
             return;
           }
-          void st.refreshClipEffects({ fromPoll: true });
+          // Playback: the reads would compete with it on Premiere's main thread. They resume when it stops.
+          void playbackGuard.isPlaying().then((playing) => {
+            if (!playing && clipEffectsSyncTimer) void get().refreshClipEffects({ fromPoll: true });
+          });
         }, 600);
       }
     }

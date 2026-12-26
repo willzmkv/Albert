@@ -99,7 +99,7 @@ export function filePathToUrl(filePath: string): string {
   return encodeURI(`file://${normalized}`).replace(/#/g, '%23');
 }
 
-export const EXPECTED_HOST_VERSION = '2026-12-09-v49';
+export const EXPECTED_HOST_VERSION = '2026-12-25-v50';
 
 export interface SequenceSnapshotInfo {
   hasProject: boolean;
@@ -1267,6 +1267,8 @@ export const hostApi = {
       skipped: string[];
       warnings?: string[];
     }>('dropBricksEffect', payload),
+  getPlayheadSample: () =>
+    callJsx<{ sequenceId: string | null; seconds: number | null }>('getPlayheadSample'),
   getEtiquetteState: () => callJsx<EtiquetteHostState>('getEtiquetteState'),
   planEtiquetteTargets: (payload: { scope: EtiquetteScope; trackIndices?: number[] }) =>
     callJsx<{ ok: boolean; scope: EtiquetteScope; targets: EtiquetteRenderTarget[] }>(

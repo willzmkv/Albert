@@ -15,7 +15,7 @@ import {
   ETIQUETTE_PEAK_PRESETS,
   ETIQUETTE_TARGET_PRESETS,
 } from '../../shared/etiquetteDsp';
-import { useAlbertStore } from '../state/useAlbertStore';
+import { playbackGuard, useAlbertStore } from '../state/useAlbertStore';
 import { usePanelState } from '../state/usePanelState';
 import { useI18n } from '../useI18n';
 import { PmSelect } from './PremiereMenu';
@@ -54,10 +54,14 @@ export const EtiquettePanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
     if (!isVisibleInWorkspace || !inPremiere) return;
     void refreshEtiquetteState();
 
+    let disposed = false;
     const timer = globalThis.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       if (useAlbertStore.getState().etiquetteRunning) return;
-      void refreshEtiquetteState();
+      void playbackGuard.isPlaying().then((playing) => {
+        if (playing || disposed || useAlbertStore.getState().etiquetteRunning) return;
+        void refreshEtiquetteState();
+      });
     }, 750);
 
     const onFocus = () => {
@@ -68,6 +72,7 @@ export const EtiquettePanel: React.FC<{ isVisibleInWorkspace?: boolean }> = ({
     window.addEventListener('focus', onFocus);
 
     return () => {
+      disposed = true;
       globalThis.clearInterval(timer);
       window.removeEventListener('focus', onFocus);
     };

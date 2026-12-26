@@ -512,16 +512,17 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
     expect(env.getScaleKeys().get(kfRes.result.ticks)).toBe(85);
   });
 
-  it('bumps hostVersion to 2026-12-09-v49 and exposes ensureTransformEffect, removeClipEffectKeyframe, resetClipEffectComponent + concierge/etiquette/folio via $.albert and hostApi', async () => {
+  it('bumps hostVersion to 2026-12-25-v50 and exposes ensureTransformEffect, removeClipEffectKeyframe, resetClipEffectComponent + concierge/etiquette/folio via $.albert and hostApi', async () => {
     const env = createMockPremiereEnv();
     const initRes = JSON.parse(env.albert.initialize()).result;
-    expect(EXPECTED_HOST_VERSION).toBe('2026-12-09-v49');
+    expect(EXPECTED_HOST_VERSION).toBe('2026-12-25-v50');
     expect(initRes.hostVersion).toBe(EXPECTED_HOST_VERSION);
     expect(typeof env.albert.ensureTransformEffect).toBe('function');
     expect(typeof env.albert.removeClipEffectKeyframe).toBe('function');
     expect(typeof env.albert.resetClipEffectComponent).toBe('function');
     expect(typeof env.albert.applyEffectPayloadFile).toBe('function');
     expect(typeof env.albert.getConciergeTargetState).toBe('function');
+    expect(typeof env.albert.getPlayheadSample).toBe('function');
     expect(typeof env.albert.getEtiquetteState).toBe('function');
     expect(typeof env.albert.planEtiquetteTargets).toBe('function');
     expect(typeof env.albert.renderEtiquetteTracks).toBe('function');
@@ -1101,11 +1102,11 @@ describe('jsx Host API integration (VM mocked Premiere)', () => {
     expect(restoredText).toBe(JSON.stringify({ textEditValue: 'Keep Me' }));
   });
 
-  it('exposes Valet & Trays host endpoints on $.albert in compiled JSX and syncs version 2026-12-09-v49', () => {
+  it('exposes Valet & Trays host endpoints on $.albert in compiled JSX and syncs version 2026-12-25-v50', () => {
     const env = createMockPremiereEnv();
     const initRes = JSON.parse(env.albert.initialize()).result;
-    expect(EXPECTED_HOST_VERSION).toBe('2026-12-09-v49');
-    expect(initRes.hostVersion).toBe('2026-12-09-v49');
+    expect(EXPECTED_HOST_VERSION).toBe('2026-12-25-v50');
+    expect(initRes.hostVersion).toBe('2026-12-25-v50');
 
     expect(typeof env.albert.getSequenceSnapshotInfo).toBe('function');
     expect(typeof env.albert.executeValetTool).toBe('function');

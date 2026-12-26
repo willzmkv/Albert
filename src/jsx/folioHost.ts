@@ -107,6 +107,18 @@ export function getFolioProjectStateAction(): Record<string, unknown> {
   };
 }
 
+/** Read by the panels to notice playback, so it must stay cheap: no clip or track is touched. */
+export function getPlayheadSampleAction(): Record<string, unknown> {
+  var proj = typeof app !== 'undefined' && app && app.project ? app.project : null;
+  var seq = proj ? proj.activeSequence : null;
+  var pos = seq && typeof seq.getPlayerPosition === 'function' ? seq.getPlayerPosition() : null;
+  var seconds = pos ? Number(pos.seconds) : NaN;
+  return {
+    sequenceId: seq ? String(seq.sequenceID || '') : null,
+    seconds: isFinite(seconds) ? seconds : null
+  };
+}
+
 export function getFolioPlayheadAction(): Record<string, unknown> {
   var proj = typeof app !== 'undefined' && app && app.project ? app.project : null;
   var seq = proj ? proj.activeSequence : null;

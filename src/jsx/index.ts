@@ -47,6 +47,7 @@ import {
 import {
   getFolioPlayheadAction,
   getFolioProjectStateAction,
+  getPlayheadSampleAction,
   goToFolioLocationAction,
   listFolioSequencesAction,
 } from './folioHost';
@@ -126,7 +127,7 @@ function onProjectChanged(): void {
   }
 }
 
-var ALBERT_HOST_VERSION = '2026-12-09-v49';
+var ALBERT_HOST_VERSION = '2026-12-25-v50';
 
 function enableQeIfPresent(): void {
   try {
@@ -320,6 +321,9 @@ $.albert = {
   }),
   dropBricksEffect: wrapCall(function (opts) {
     return dropBricksEffectAction(opts);
+  }),
+  getPlayheadSample: wrapCall(function () {
+    return getPlayheadSampleAction();
   }),
   getEtiquetteState: wrapCall(function () {
     return getEtiquetteStateAction();
