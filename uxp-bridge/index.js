@@ -8,6 +8,10 @@
   var POLL_TIMEOUT_MS = 12000;
   var QUEUE_ACTIVE_MS = 60;
   var QUEUE_IDLE_MS = 150;
+  // While the long poll works, commands arrive through it at once and the file queue is only the fallback.
+  // Listing the folder every 60 ms then keeps Premiere's script thread busy for nothing.
+  var QUEUE_FALLBACK_MS = 1000;
+  var HTTP_POLL_HEALTHY_MS = POLL_TIMEOUT_MS + 6000;
   var MAX_TRACKED_REQ_IDS = 500;
 
   var networkDisabledForSession = false;
@@ -16,6 +20,7 @@
   var lastHeartbeatAt = 0;
   var lastWorkAt = 0;
   var lastHttpFailureAt = 0;
+  var lastHttpPollOkAt = 0;
   var lastFailedEndpointKey = '';
   var HTTP_FAILURE_COOLDOWN_MS = 10000;
   var handledIdsList = [];
@@ -1983,10 +1988,17 @@
     });
   }
 
+  function queueDelayMs(now) {
+    if (lastHttpPollOkAt > 0 && now - lastHttpPollOkAt < HTTP_POLL_HEALTHY_MS) return QUEUE_FALLBACK_MS;
+    var activeRecently = now - lastWorkAt < 3000 || cachedEndpoint !== null;
+    return activeRecently ? QUEUE_ACTIVE_MS : QUEUE_IDLE_MS;
+  }
+
   async function runHttpPollLoop(lfs, storage, bridgeDir, queueFolder) {
     while (!networkDisabledForSession && typeof fetch === 'function') {
       var ep = await getFreshEndpoint(lfs, storage, bridgeDir);
       if (!ep || isEndpointInHttpCooldown(ep)) {
+        lastHttpPollOkAt = 0;
         await delayMs(1000);
         continue;
       }
@@ -1999,6 +2011,7 @@
           POLL_TIMEOUT_MS + 5000
         );
         clearEndpointHttpFailure();
+        lastHttpPollOkAt = resp && (resp.status === 200 || resp.status === 204) ? Date.now() : 0;
         if (resp && resp.status === 200) {
           var data = null;
           try {
@@ -2022,6 +2035,7 @@
         }
         await delayMs(resp && resp.status === 204 ? 1 : 500);
       } catch (errPoll) {
+        lastHttpPollOkAt = 0;
         if (isPermissionNetworkError(errPoll)) {
           networkDisabledForSession = true;
           break;
@@ -2040,8 +2054,7 @@
       try {
         await sendHeartbeats(lfs, storage, bridgeDir, bridgeFolder);
       } catch (errHbLoop) {}
-      var activeRecently = Date.now() - lastWorkAt < 3000 || cachedEndpoint !== null;
-      await delayMs(activeRecently ? QUEUE_ACTIVE_MS : QUEUE_IDLE_MS);
+      await delayMs(queueDelayMs(Date.now()));
     }
   }
 
