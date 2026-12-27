@@ -15,4 +15,7 @@ const PremiereBuild* IdentifyPremiere(uint8_t* base, char* reason, int reasonSiz
 // on the calling thread alone are safe.
 bool InstallHook(uint8_t* target, void* replacement, uint32_t prologueBytes, void* volatile* original);
 
+// Same, for one entry of a virtual table.
+bool InstallSlot(void** slot, void* replacement, void* volatile* original);
+
 }  // namespace albert_live

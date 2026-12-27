@@ -1,7 +1,9 @@
 // Curve rules, the hook, and the build table. With a path to Premiere's exe,
 // also checks the table against that file without running it.
 #include "curve.hpp"
+#include "ease.hpp"
 #include "image.hpp"
+#include "path.hpp"
 
 #include <windows.h>
 #include <cmath>
@@ -52,6 +54,17 @@ static void TestCurve() {
 
   c = Ramp();
   CHECK(MakeHold(c, 0) && Near(Evaluate(c, half), 0) && !MakeBezier(c, 0, true, false));
+  {
+    // Read from Premiere 27.0: easing out of 50 into a hold keyframe at 150.
+    Curve h;
+    h.keys.resize(2);
+    h.keys[0].value = 50;
+    h.keys[1].value = 150;
+    h.keys[1].time = 2 * kTicksPerSecond;
+    EasyEase(h, 0, false, true);
+    MakeHold(h, 1);
+    CHECK(Near(Evaluate(h, kTicksPerSecond / 2), 61.779, 1e-3) && Near(Evaluate(h, kTicksPerSecond), 85.637, 1e-3));
+  }
   CHECK(MakeLinear(c, 0) && Near(Evaluate(c, half), 50));
 
   c.point = true;
@@ -66,6 +79,125 @@ static void TestCurve() {
   a.spatialMode = b.spatialMode = kBezier;
   a.tangent[3] = 0.5522847498; b.tangent[0] = 0.5522847498;
   CHECK(Near(PathLength(a, b), 1.5707963, 5e-4));
+}
+
+static bool SameShape(const Curve& a, const Curve& b, double tolerance) {
+  const int64_t from = a.keys.front().time, to = a.keys.back().time;
+  for (int i = 0; i <= 200; ++i) {
+    const int64_t t = from + (to - from) / 200 * i;
+    if (!Near(Evaluate(a, t), Evaluate(b, t), tolerance)) {
+      printf("  differs at %d/200: %g %g\n", i, Evaluate(a, t), Evaluate(b, t));
+      return false;
+    }
+  }
+  return true;
+}
+
+static Curve TwoKeys(double from, double to, double seconds) {
+  Curve c;
+  c.keys.resize(2);
+  c.keys[0].value = from;
+  c.keys[1].value = to;
+  c.keys[1].time = static_cast<int64_t>(seconds * kTicksPerSecond);
+  return c;
+}
+
+static void TestSplit() {
+  Curve c = TwoKeys(10, 60, 2);
+  SetHandle(c, 0, kOut, 0.7, -20);
+  SetHandle(c, 1, kIn, 0.45, -35);
+  Curve cut = c;
+  const int at = SplitAt(cut, static_cast<int64_t>(0.6 * kTicksPerSecond), kPoint);
+  CHECK(at == 1 && cut.keys.size() == 3 && cut.keys[1].kind == kPoint);
+  CHECK(SameShape(c, cut, 1e-4));
+  Curve line = TwoKeys(0, 8, 1), halved = line;
+  CHECK(SplitAt(halved, line.keys[1].time / 4, kPoint) == 1);
+  CHECK(SameShape(line, halved, 1e-6));
+
+  Curve turned = c;
+  CHECK(SplitTurns(turned, 0) && turned.keys.size() == 4);
+  CHECK(SameShape(c, turned, 1e-4));
+  double low, high;
+  Reach(c, 0, low, high);
+  CHECK(low < 10 && high > 60 && Near(turned.keys[1].value, low) && Near(turned.keys[2].value, high));
+  Curve back = turned;
+  CHECK(JoinTurns(back, 0, 3) && back.keys.size() == 2);
+  CHECK(Near(back.keys[0].influence[kOut], 0.7, 1e-3) && Near(back.keys[1].influence[kIn], 0.45, 1e-3));
+
+  Key k;
+  k.kind = kPeak;
+  MarkKind(k);
+  CHECK(KindOf(k) == kPeak && Near(k.influence[0], kLinearInfluence, 1e-10));
+  CHECK(KindOf(Key()) == kUserKey);
+}
+
+static void TestEases() {
+  CHECK(StandardEases().size() == 15);
+  for (const Ease& e : StandardEases()) {
+    CHECK(ValidEaseShape(e));
+    const Curve shape = EasePreview(e);
+    CHECK(shape.keys.size() == e.nodes.size());
+    Curve c = TwoKeys(100, 40, 3);
+    int right = 1;
+    CHECK(!ApplyEase(c, 0, right, e) && right == static_cast<int>(e.nodes.size()) - 1);
+    for (int i = 0; i <= 50; ++i) {
+      const double want = 100 - 60 * Evaluate(shape, shape.keys.back().time / 50 * i);
+      CHECK(Near(Evaluate(c, c.keys.back().time / 50 * i), want, 1e-3));
+    }
+    Ease again;
+    CHECK(CaptureEase(c, 0, right, again));
+    int same = right;
+    Curve twice = c;
+    CHECK(!ApplyEase(twice, 0, same, again) && same == right && SameShape(c, twice, 1e-6));
+  }
+  Curve flat = TwoKeys(5, 5, 1);
+  int right = 1;
+  CHECK(ApplyEase(flat, 0, right, StandardEases()[0]) != nullptr);
+
+  std::vector<Ease> mine(StandardEases().begin() + 9, StandardEases().begin() + 13), read;
+  mine[0].name = L"Minha \"curva\" \\ ação";
+  CHECK(ReadPresets(WritePresets(mine), read) && read.size() == 4);
+  CHECK(read[0].name == mine[0].name && Near(read[0].nodes[1].velocity[kIn], -1.9));
+  CHECK(read[3].nodes.size() == mine[3].nodes.size());
+  CHECK(!ReadPresets("{\"version\":1}", read) && !ReadPresets("{\"presets\":[{", read) && !ReadPresets("", read));
+}
+
+static void TestPath() {
+  Curve c = TwoKeys(0, 0, 2);
+  c.point = true;
+  c.keys[0].x = 0.25; c.keys[0].y = 0.25;
+  c.keys[1].x = 0.75; c.keys[1].y = 0.5;
+  const FrameSize hd = {1920, 1080};
+  Curve graph = PathToGraph(c, hd);
+  CHECK(Near(graph.keys[1].value, std::hypot(960, 270), 1e-6));
+  for (const Ease& e : StandardEases()) {
+    Curve g = graph;
+    int right = 1;
+    CHECK(!ApplyEase(g, 0, right, e));
+    Curve native;
+    CHECK(!GraphToPath(g, native));
+    for (const Key& k : native.keys) CHECK(k.velocity[0] >= 0 && k.velocity[1] >= 0);
+    for (Key& k : native.keys) {  // As Premiere gives them back.
+      MarkKind(k);
+      k.kind = KindOf(k);
+    }
+    const Curve shown = PathToGraph(native, hd);
+    CHECK(shown.keys.size() == g.keys.size());
+    CHECK(SameShape(g, shown, 1.0));
+  }
+  CHECK(PathIsStraight(c));
+  Key third = c.keys[1];
+  third.time *= 2;
+  third.x = 0.5; third.y = 0.9;
+  c.keys.push_back(third);
+  CHECK(RoundPath(c) && !PathIsStraight(c));
+  Curve g = PathToGraph(c, hd), native;
+  CHECK(!GraphToPath(g, native));
+  CHECK(Near(native.keys[2].value, PathLength(c.keys[0], c.keys[1]) + PathLength(c.keys[1], c.keys[2]), 1e-9));
+  SetHandle(g, 0, kOut, 0.5, -300);
+  CHECK(GraphToPath(g, native) != nullptr);
+  StraightenPath(c);
+  CHECK(PathIsStraight(c));
 }
 
 __attribute__((noinline, aligned(16))) static int Victim(volatile int* p) {
@@ -124,6 +256,9 @@ static void TestImage(const char* premiere) {
 
 int main(int argc, char** argv) {
   TestCurve();
+  TestSplit();
+  TestEases();
+  TestPath();
   TestHook();
   TestImage(argc > 1 ? argv[1] : nullptr);
   printf(gFailures ? "%d failures\n" : "ok\n", gFailures);

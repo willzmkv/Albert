@@ -50,9 +50,21 @@ const PremiereBuild* IdentifyPremiere(uint8_t* base, char* reason, int reasonSiz
       return nullptr;
     }
   }
-  for (const TypeEntry* t : {&build->scriptObject, &build->liveParam}) {
+  for (const ClassEntry& c : build->classes) {
+    if (strcmp(RttiName(base, size, c.rva, pointerBase), c.name) != 0) {
+      snprintf(reason, reasonSize, "different panel class at %x", c.rva);
+      return nullptr;
+    }
+  }
+  for (const SlotEntry& s : build->slots) {
+    if (!Readable(base, size, s.rva, 8) || *reinterpret_cast<uint64_t*>(base + s.rva) - pointerBase != s.target) {
+      snprintf(reason, reasonSize, "different panel function at %x", s.rva);
+      return nullptr;
+    }
+  }
+  for (const TypeEntry* t : {&build->scriptObject, &build->liveParam, &build->rowItem, &build->rowParameter}) {
     if (!Readable(base, size, t->rva, 0x100) || strcmp(reinterpret_cast<char*>(base + t->rva + 0x10), t->name) != 0) {
-      snprintf(reason, reasonSize, "different script class at %x", t->rva);
+      snprintf(reason, reasonSize, "different object class at %x", t->rva);
       return nullptr;
     }
   }
@@ -113,6 +125,15 @@ bool InstallHook(uint8_t* target, void* replacement, uint32_t prologueBytes, voi
   InterlockedExchange64(reinterpret_cast<volatile LONG64*>(target), patch);
   VirtualProtect(target, 8, before, &ignored);
   FlushInstructionCache(GetCurrentProcess(), target, 8);
+  return true;
+}
+
+bool InstallSlot(void** slot, void* replacement, void* volatile* original) {
+  DWORD before = 0;
+  if (!VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &before)) return false;
+  *original = *slot;
+  InterlockedExchangePointer(slot, replacement);
+  VirtualProtect(slot, sizeof *slot, before, &before);
   return true;
 }
 

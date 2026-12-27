@@ -4,6 +4,7 @@
 //   property.getValueAtKey(time, 41707, command, ...)
 // Without this module Premiere treats it as an ordinary call and ignores the
 // extra arguments, so scripts must check for the hello reply first.
+#include "graph.hpp"
 #include "image.hpp"
 #include "keyframes.hpp"
 
@@ -222,6 +223,7 @@ extern "C" __declspec(dllexport) int AlbertNativeStart() {
   if (InstallHook(PremiereCode(kScriptGetValueAtKey), reinterpret_cast<void*>(&HookedGetValueAtKey), gBuild->scriptHookBytes, &gOriginal)) {
     gEnabled = 1;
     snprintf(gStatus, sizeof gStatus, "ready");
+    InstallPanel(gBase, gBuild, gMainThread, {GraphTick});
   } else {
     snprintf(gStatus, sizeof gStatus, "off: the code was busy");
   }
@@ -230,6 +232,7 @@ extern "C" __declspec(dllexport) int AlbertNativeStart() {
 }
 
 extern "C" __declspec(dllexport) const char* AlbertNativeStatus() { return gStatus; }
+extern "C" __declspec(dllexport) const char* AlbertNativePanelStatus() { return PanelStatus(); }
 extern "C" __declspec(dllexport) const char* AlbertNativeLastError() { return gLastError; }
 
 BOOL WINAPI DllMain(HINSTANCE self, DWORD why, void*) {

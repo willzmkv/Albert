@@ -1,7 +1,7 @@
 #pragma once
 // Everything that depends on one exact build of Premiere Pro. A build that is
 // not listed here gets no native feature at all.
-// tools/check-build.mjs verifies this table against an installed Premiere.
+// albert_native_test verifies this table against an installed Premiere.
 #include <stdint.h>
 
 namespace albert_live {
@@ -22,6 +22,17 @@ enum CodeId {
   kUndoExecute,
   kPointKeyframeInit,
   kKeyframeCreate,
+  kButtonCreate,
+  kNameCreate,
+  kNamesCopy,
+  kNamesDestroy,
+  kButtonImages,
+  kDelete,
+  kParentView,
+  kShowTimeline,
+  kRowTime,
+  kFreeText,
+  kFrameSize,
   kCodeCount
 };
 
@@ -39,6 +50,24 @@ struct TableEntry {
   const char* rttiPrefix;
 };
 
+// Virtual functions of the Effect Controls panel that we wrap.
+enum SlotId { kSlotHeaderDestroy, kSlotHeaderLayout, kSlotHeaderRefresh, kSlotPanelCommand, kSlotCount };
+
+struct SlotEntry {
+  SlotId id;
+  uint32_t rva;
+  uint32_t target;
+};
+
+// Classes of the Effect Controls panel, by virtual table.
+enum ClassId { kPanelView, kPanelHeader, kPanelList, kPanelKeyframes, kPanelKeyframesView, kClassCount };
+
+struct ClassEntry {
+  ClassId id;
+  uint32_t rva;
+  const char* name;
+};
+
 struct TypeEntry {
   uint32_t rva;
   const char* name;
@@ -51,6 +80,13 @@ struct PremiereBuild {
   TableEntry tables[kTableCount];
   TypeEntry scriptObject;
   TypeEntry liveParam;
+  ClassEntry classes[kClassCount];
+  SlotEntry slots[kSlotCount];
+  TypeEntry rowItem;
+  TypeEntry rowParameter;
+  uint32_t buttonInsets;
+  uint32_t interfacesBegin;  // Where virtual tables may live.
+  uint32_t interfacesEnd;
   uint32_t compoundClass;
   uint32_t scriptHookBytes;
 };

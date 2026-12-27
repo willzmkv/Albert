@@ -1,5 +1,6 @@
 #include "keyframes.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <initializer_list>
 #include <string.h>
@@ -70,6 +71,7 @@ bool Decode(const NativeKey* native, int table, Key& key) {
   key.velocity[kOut] = native->velocityOut;
   key.influence[kIn] = native->influenceIn;
   key.influence[kOut] = native->influenceOut;
+  key.kind = KindOf(key);
   switch (table) {
     case kKeyDouble: key.value = native->number; return true;
     case kKeyFloat: key.value = native->single; return true;
@@ -96,11 +98,47 @@ bool SameValue(const Key& a, const Key& b) {
          a.spatialFlags == b.spatialFlags && memcmp(a.tangent, b.tangent, sizeof a.tangent) == 0;
 }
 
-bool ValidEase(const Key& k) {
+bool ValidKey(const Key& k) {
+  if (!std::isfinite(k.value) || !std::isfinite(k.x) || !std::isfinite(k.y)) return false;
   for (int side = kIn; side <= kOut; ++side) {
     if (!std::isfinite(k.velocity[side]) || !(k.influence[side] >= 0 && k.influence[side] <= 1)) return false;
   }
   return true;
+}
+
+void Encode(const Key& k, int table, NativeKey* native) {
+  Key marked = k;
+  MarkKind(marked);
+  native->time = k.time;
+  native->mode = k.mode;
+  native->flags = k.flags;
+  native->velocityIn = SavableVelocity(k.velocity[kIn]);
+  native->velocityOut = SavableVelocity(k.velocity[kOut]);
+  native->influenceIn = marked.influence[kIn];
+  native->influenceOut = marked.influence[kOut];
+  switch (table) {
+    case kKeyDouble: native->number = k.value; break;
+    case kKeyFloat: native->single = static_cast<float>(k.value); break;
+    case kKeyUInt: native->natural = static_cast<uint32_t>(std::max(0ll, llround(k.value))); break;
+    case kKeyInt: native->integer = static_cast<int32_t>(llround(k.value)); break;
+    default:
+      native->point.x = k.x;
+      native->point.y = k.y;
+      native->point.spatialMode = k.spatialMode;
+      native->point.spatialFlags = k.spatialFlags;
+      memcpy(native->point.tangent, k.tangent, sizeof k.tangent);
+  }
+}
+
+const Key* KeyAt(const Curve& c, int64_t time) {
+  auto at = std::lower_bound(c.keys.begin(), c.keys.end(), time, [](const Key& k, int64_t t) { return k.time < t; });
+  return at != c.keys.end() && at->time == time ? &*at : nullptr;
+}
+
+bool Same(const Curve& c, const Key& a, const Key& b) {
+  Key other = b;
+  if (c.point) other.value = a.value;  // Distance is ours, not Premiere's.
+  return SameEase(a, b) && SameValue(a, other);
 }
 
 struct Commit {
@@ -121,33 +159,45 @@ const char* Run(Commit& c, const InterfaceRef& param, const Curve& before, const
   Code<void* (*)(InterfaceRef*, const InterfaceRef*)>(kKeyframeOwnerFromParam)(&c.owner, &param);
   if (!c.owner.Valid()) return "this property cannot change";
 
-  for (size_t i = 0; i < after.keys.size(); ++i) {
-    if (SameEase(before.keys[i], after.keys[i])) continue;
-    FetchKey(param.iface, &c.key, after.keys[i].time);
-    auto* native = static_cast<NativeKey*>(c.key.object);
-    Key now;
-    if (!native || !Decode(native, TableOf(native), now)) return "a keyframe is missing";
-    Key expected = before.keys[i];
-    if (after.point) expected.value = now.value;  // Distance is ours, not Premiere's.
-    if (!SameEase(now, expected) || !SameValue(now, expected)) return "a keyframe has changed meanwhile";
-
-    const Key& k = after.keys[i];
-    native->mode = k.mode;
-    native->flags = k.flags;
-    native->velocityIn = SavableVelocity(k.velocity[kIn]);
-    native->velocityOut = SavableVelocity(k.velocity[kOut]);
-    native->influenceIn = k.influence[kIn];
-    native->influenceOut = k.influence[kOut];
-
-    // Arguments passed by value belong to the callee, which releases them.
-    SharedRef given = c.key;
-    Retain(given.block);
-    Virtual<void* (*)(void*, InterfaceRef*, SharedRef*, int)>(c.owner.iface, 0x50)(c.owner.iface, &c.action, &given, 0);
+  // Arguments passed by value belong to the callee, which releases them.
+  auto add = [&c]() -> const char* {
     if (!c.action.iface) return "Premiere made no action";
     InterfaceRef added = c.action;
     Retain(added.block);
     Virtual<void (*)(void*, InterfaceRef*)>(c.compound.iface, 0)(c.compound.iface, &added);
     Clear(c.action);
+    return nullptr;
+  };
+  for (const Key& old : before.keys) {
+    const Key* next = KeyAt(after, old.time);
+    if (next && Same(after, *next, old)) continue;
+    FetchKey(param.iface, &c.key, old.time);
+    auto* native = static_cast<NativeKey*>(c.key.object);
+    const int table = native ? TableOf(native) : -1;
+    Key now;
+    if (!native || !Decode(native, table, now)) return "a keyframe is missing";
+    if (!Same(after, now, old)) return "a keyframe has changed meanwhile";
+    if (next) {
+      Encode(*next, table, native);
+      SharedRef given = c.key;
+      Retain(given.block);
+      Virtual<void* (*)(void*, InterfaceRef*, SharedRef*, int)>(c.owner.iface, 0x50)(c.owner.iface, &c.action, &given, 0);
+    } else {
+      Virtual<void* (*)(void*, InterfaceRef*, int64_t, int64_t)>(c.owner.iface, 0x48)(c.owner.iface, &c.action, old.time, old.time + 1);
+    }
+    if (const char* error = add()) return error;
+    Clear(c.key);
+  }
+  for (const Key& k : after.keys) {
+    if (KeyAt(before, k.time)) continue;
+    // Premiere hands out copies, so a neighbour's copy becomes the new keyframe.
+    FetchKey(param.iface, &c.key, before.keys.front().time);
+    auto* native = static_cast<NativeKey*>(c.key.object);
+    const int table = native ? TableOf(native) : -1;
+    if (table < 0) return "a keyframe is missing";
+    Encode(k, table, native);
+    Virtual<void* (*)(void*, InterfaceRef*, const NativeKey*, int)>(c.owner.iface, 0x58)(c.owner.iface, &c.action, native, 0);
+    if (const char* error = add()) return error;
     Clear(c.key);
   }
 
@@ -241,11 +291,12 @@ const char* ReadCurve(const InterfaceRef& param, Curve& out) {
 }
 
 const char* CommitCurve(const InterfaceRef& param, const Curve& before, const Curve& after) {
-  if (before.keys.size() != after.keys.size()) return "keyframes were added or removed";
-  bool changed = false;
+  if (before.keys.empty() || after.keys.empty()) return "no keyframes";
+  bool changed = before.keys.size() != after.keys.size();
   for (size_t i = 0; i < after.keys.size(); ++i) {
-    if (!ValidEase(after.keys[i])) return "a number is out of range";
-    changed |= !SameEase(before.keys[i], after.keys[i]);
+    if (!ValidKey(after.keys[i])) return "a number is out of range";
+    if (i && after.keys[i].time <= after.keys[i - 1].time) return "two keyframes share a time";
+    if (!changed) changed = before.keys[i].time != after.keys[i].time || !Same(after, before.keys[i], after.keys[i]);
   }
   if (!changed) return nullptr;
 
@@ -263,6 +314,24 @@ const char* CommitCurve(const InterfaceRef& param, const Curve& before, const Cu
     if (now.keys[i].time != after.keys[i].time || now.keys[i].mode != after.keys[i].mode) return "Premiere did not keep it";
   }
   return nullptr;
+}
+
+static void NameGuarded(void* param, wchar_t* out, size_t size) {
+  struct { union { wchar_t inside[8]; wchar_t* far_; }; uint64_t size, capacity; } text = {};
+  text.capacity = 7;
+  __try {
+    Virtual<void* (*)(void*, void*)>(param, 0)(param, &text);
+    if (text.size > text.capacity || text.size > 500) return;
+    wcsncpy(out, text.capacity > 7 ? text.far_ : text.inside, size - 1);
+    if (text.capacity > 7) Code<void (*)(void*, size_t)>(kFreeText)(text.far_, text.capacity * 2 + 2);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  }
+}
+
+std::wstring PropertyName(const InterfaceRef& param) {
+  wchar_t name[128] = L"";
+  if (param.Valid()) NameGuarded(param.iface, name, 128);
+  return name[0] ? name : L"Property";
 }
 
 }  // namespace albert_live
