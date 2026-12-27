@@ -5,10 +5,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, createEvent, fireEvent, render, screen } from '@testing-library/react';
 import { AssetGrid } from '../src/client/components/AssetGrid';
 import { useAlbertStore } from '../src/client/state/useAlbertStore';
+import { albertCreatedClipsSince } from '../src/client/hostActivity';
+import { hostApi } from '../src/client/cepBridge';
+import { resetNativeAssetDragForTests } from '../src/client/workspace/assetDragBridge';
 import type { AssetItem } from '../src/shared/types';
 
 // B-04: a MOGRT dragged inside Albert (dropped on a tray, a Valet slot, the search box...) must never be placed on the
 // timeline, and its temporary .albertbricks file must be removed in every ending of the drag.
+
+const nativeStatus = vi.hoisted(() => ({ current: null as { native?: string; pid?: number } | null }));
+vi.mock('../src/node/controlSurfaceClient', async (original) => ({
+  ...(await original<object>()),
+  readControlSurfaceStatus: () => nativeStatus.current,
+}));
+
+vi.mock('../src/node/zipEntry', () => ({ readZipEntrySync: (file: string) => (file.includes('Lower Third') ? '{"def":1}' : null) }));
 
 const mogrt = { id: 'm1', kind: 'mogrt', name: 'Lower Third', path: 'C:\\lib\\Lower Third.mogrt', durationSeconds: 5 } as unknown as AssetItem;
 const video = { id: 'v1', kind: 'video', name: 'Clip', path: 'C:\\lib\\clip.mp4' } as unknown as AssetItem;
@@ -20,6 +31,8 @@ describe('AssetGrid drag and drop', () => {
   let prev: Record<string, unknown>;
 
   beforeEach(() => {
+    nativeStatus.current = null;
+    resetNativeAssetDragForTests();
     vi.stubGlobal(
       'IntersectionObserver',
       class {
@@ -128,6 +141,68 @@ describe('AssetGrid drag and drop', () => {
     render(<AssetGrid filteredItemsOverride={[mogrt, video]} />);
     expect(card('Lower Third').getAttribute('draggable')).toBe('false');
     expect(card('Clip').getAttribute('draggable')).toBe('true');
+  });
+
+  it('hands library files to the native module, with or without Bricks', () => {
+    nativeStatus.current = { native: 'ready, library drag', pid: process.pid };
+    const free = vi.spyOn(hostApi, 'freeSourceTracks').mockResolvedValue({ ok: true });
+    for (const bricksEnabled of [false, true]) {
+      useAlbertStore.setState({ config: { ...useAlbertStore.getState().config, bricksEnabled } });
+      render(<AssetGrid filteredItemsOverride={[mogrt, video]} />);
+      expect(card('Lower Third').getAttribute('draggable')).toBe('true');
+      const m = start(card('Lower Third'));
+      expect(m.prevented).toBe(false);
+      expect(m.data.setData.mock.calls).toEqual([
+        ['application/x-albert-definition', '{"def":1}'],
+        ['application/x-albert-asset', 'template\nC:\\lib\\Lower Third.mogrt'],
+      ]);
+      fireEvent.dragEnd(card('Lower Third'));
+      const v = start(card('Clip'));
+      expect(v.data.setData).toHaveBeenCalledWith('application/x-albert-asset', 'media\nC:\\lib\\clip.mp4');
+      cleanup();
+    }
+    expect(free).toHaveBeenCalledTimes(4);
+    free.mockRestore();
+    // Premiere placed the clip by itself: the Bricks route would insert it a second time.
+    expect(prepare).not.toHaveBeenCalled();
+    expect(finish).not.toHaveBeenCalled();
+  });
+
+  it('tells the import watch that the clip of a drag is Albert\'s own, also when the card goes away', () => {
+    nativeStatus.current = { native: 'ready, library drag', pid: process.pid };
+    vi.spyOn(hostApi, 'freeSourceTracks').mockResolvedValue({ ok: true });
+    const future = Date.now() + 60_000;
+    const { unmount } = render(<AssetGrid filteredItemsOverride={[mogrt, video]} />);
+    for (const name of ['Lower Third', 'Clip']) {
+      start(card(name));
+      expect(albertCreatedClipsSince(future)).toBe(true);
+      fireEvent.dragEnd(card(name));
+      expect(albertCreatedClipsSince(future)).toBe(false);
+      expect(albertCreatedClipsSince(Date.now() - 1000)).toBe(true);
+    }
+    start(card('Clip'));
+    unmount();
+    expect(albertCreatedClipsSince(future)).toBe(false);
+  });
+
+  it('does not start a MOGRT drag when the file cannot be read and Bricks is off', () => {
+    nativeStatus.current = { native: 'ready, library drag', pid: process.pid };
+    prepare.mockReturnValue(null);
+    useAlbertStore.setState({ config: { ...useAlbertStore.getState().config, bricksEnabled: false } });
+    render(<AssetGrid filteredItemsOverride={[{ ...mogrt, name: 'Broken', path: 'C:\\lib\\broken.mogrt' } as AssetItem]} />);
+    const { prevented, data } = start(card('Broken'));
+    expect(prevented).toBe(true);
+    expect(data.setData).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the module took no drags', { native: 'ready', pid: process.pid }],
+    ['Premiere is gone and left its status file', { native: 'ready, library drag', pid: 2 ** 30 }],
+  ])('keeps the previous MOGRT behavior when %s', (_why, status) => {
+    nativeStatus.current = status;
+    useAlbertStore.setState({ config: { ...useAlbertStore.getState().config, bricksEnabled: false } });
+    render(<AssetGrid filteredItemsOverride={[mogrt]} />);
+    expect(card('Lower Third').getAttribute('draggable')).toBe('false');
   });
 
   it('inserts on double click and filters through the labelled search box', () => {

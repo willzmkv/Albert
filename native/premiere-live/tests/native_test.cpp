@@ -1,6 +1,7 @@
 // Curve rules, the hook, and the build table. With a path to Premiere's exe,
 // also checks the table against that file without running it.
 #include "curve.hpp"
+#include "dragdata.hpp"
 #include "ease.hpp"
 #include "image.hpp"
 #include "path.hpp"
@@ -238,18 +239,79 @@ static void TestHook() {
   WaitForMultipleObjects(4, threads, TRUE, 5000);
 }
 
+// Chromium's layout: payload size, number of pairs, then type and text of each.
+static std::vector<uint8_t> WebData(const std::vector<std::wstring>& texts) {
+  std::vector<uint8_t> out(8);
+  for (const std::wstring& text : texts) {
+    const uint32_t count = static_cast<uint32_t>(text.size());
+    const size_t at = out.size();
+    out.resize(at + 4 + ((count * 2 + 3) & ~3u));
+    memcpy(&out[at], &count, 4);
+    memcpy(&out[at + 4], text.data(), count * 2);
+  }
+  const uint32_t payload = static_cast<uint32_t>(out.size() - 4), pairs = static_cast<uint32_t>(texts.size() / 2);
+  memcpy(&out[0], &payload, 4);
+  memcpy(&out[4], &pairs, 4);
+  return out;
+}
+
+static AssetDrag Dragged(const std::wstring& text, const std::wstring& definition = L"{}") {
+  const std::vector<uint8_t> data = WebData({L"com.adobe.cep.dnd.file.0", L"C:\\x.mp4", kAssetDragType, text, kDefinitionDragType, definition});
+  return ParseAssetDrag(data.data(), data.size());
+}
+
+static void TestDrag() {
+  AssetDrag d = Dragged(L"media\nD:\\\u00c1udio\\a b.wav\nC:/clips/b.mp4");
+  CHECK(d.kind == DragKind::kMedia && d.paths.size() == 2);
+  CHECK(d.paths.size() == 2 && d.paths[0] == L"D:\\\u00c1udio\\a b.wav" && d.paths[1] == L"C:\\clips\\b.mp4");
+  CHECK(Dragged(L"template\nC:\\t.mogrt").kind == DragKind::kTemplate && Dragged(L"template\nC:\\t.mogrt").definition == L"{}");
+  CHECK(Dragged(L"template\nC:\\t.mogrt", L"").kind == DragKind::kNone);
+  for (const wchar_t* bad : {L"", L"media", L"media\n", L"media\nclip.mp4", L"other\nC:\\a.mp4", L"template\nC:\\a.mogrt\nC:\\b.mogrt",
+                             L"media\nC:\\a.mp4\nb.mp4", L"media\nC:\\a\tb.mp4"}) {
+    CHECK(Dragged(bad).kind == DragKind::kNone && Dragged(bad).paths.empty());
+  }
+  const std::vector<uint8_t> other = WebData({L"com.adobe.cep.dnd.file.0", L"C:\\x.mp4"});
+  CHECK(ParseAssetDrag(other.data(), other.size()).kind == DragKind::kNone);
+  // Cut short or with false sizes, it must be refused without reading past the end.
+  const std::vector<uint8_t> whole = WebData({kAssetDragType, L"media\nC:\\clip.mp4"});
+  for (size_t size = 0; size < whole.size() - 2; ++size) {
+    const std::vector<uint8_t> part(whole.begin(), whole.begin() + size);
+    CHECK(ParseAssetDrag(part.data(), part.size()).kind == DragKind::kNone);
+  }
+  for (const size_t at : {size_t{0}, size_t{4}, size_t{8}}) {
+    std::vector<uint8_t> bad = whole;
+    memset(&bad[at], 0xff, 4);
+    CHECK(ParseAssetDrag(bad.data(), bad.size()).kind == DragKind::kNone);
+  }
+  CHECK(AssetListJson({L"C:\\a.mp4"}) == L"[{\"InPoint\":0,\"OutPoint\":0,\"Path\":\"C:\\\\a.mp4\"}]");
+  CHECK(LongPath(L"C:\\a") == L"\\\\?\\C:\\a" && LongPath(L"\\\\nas\\a") == L"\\\\?\\UNC\\nas\\a");
+
+  const HostStrings<wchar_t> list({L"ab", L"a much longer text than the inside size"});
+  auto* const* view = static_cast<const uint64_t* const*>(list.Get());
+  CHECK(view[1] - view[0] == 8 && view[2] == view[1]);
+  CHECK(view[0][2] == 2 && view[0][3] >= 8 && wcscmp(reinterpret_cast<const wchar_t*>(view[0][0]), L"ab") == 0);
+  CHECK(view[0][6] == 39 && view[0][7] >= 39);
+}
+
 static void TestImage(const char* premiere) {
   char reason[96] = "";
   CHECK(!IdentifyPremiere(reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr)), reason, sizeof reason));
   CHECK(strstr(reason, "unknown Premiere build"));
   if (!premiere) return;
-  // Maps the sections and runs no code. Wine leaves out the relocations.
+  // Maps the sections and runs no code. Under Wine the pointers inside may be
+  // relative to another address than the one it got, so one known entry tells
+  // which, and the whole table has to agree with it.
   HMODULE image = LoadLibraryExA(premiere, nullptr, DONT_RESOLVE_DLL_REFERENCES);
   CHECK(image != nullptr);
   if (!image) return;
   auto* base = reinterpret_cast<uint8_t*>(image);
-  const PremiereBuild* build = IdentifyPremiere(base, reason, sizeof reason);
-  if (!build) build = IdentifyPremiere(base, reason, sizeof reason, 0x140000000);
+  const PremiereBuild* build = nullptr;
+  for (int i = 0; i < kBuildCount && !build; ++i) {
+    const SlotEntry& known = kBuilds[i].slots[0];
+    const auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(base + reinterpret_cast<IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    if (nt->FileHeader.TimeDateStamp != kBuilds[i].timestamp) continue;
+    build = IdentifyPremiere(base, reason, sizeof reason, *reinterpret_cast<uint64_t*>(base + known.rva) - known.target);
+  }
   printf("premiere: %s\n", build ? build->version : reason);
   CHECK(build != nullptr);
 }
@@ -260,6 +322,7 @@ int main(int argc, char** argv) {
   TestEases();
   TestPath();
   TestHook();
+  TestDrag();
   TestImage(argc > 1 ? argv[1] : nullptr);
   printf(gFailures ? "%d failures\n" : "ok\n", gFailures);
   return gFailures != 0;

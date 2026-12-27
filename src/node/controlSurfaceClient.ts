@@ -38,6 +38,8 @@ export interface ControlSurfaceStatusSnapshot {
   commandCount?: number;
   matchedAdjustmentCommands?: DiscoveredControlSurfaceCommand[];
   lastError?: string;
+  /** State of AlbertNative.dll: "ready, library drag", or why its features are off. */
+  native?: string;
 }
 
 export interface ControlSurfacePipeReply {

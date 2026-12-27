@@ -3,11 +3,13 @@ import { Camera, Film, Image as ImageIcon, Layers, Music, Pin, Plus, Replace, Se
 import type { LucideIcon } from 'lucide-react';
 import type { AssetItem, MediaKind } from '../../shared/types';
 import { filePathToUrl } from '../cepBridge';
+import { trackOwnInsert } from '../hostActivity';
 import { useAlbertStore } from '../state/useAlbertStore';
 import { usePanelState } from '../state/usePanelState';
 import { useI18n } from '../useI18n';
 import { trayBrowseItems } from '../../shared/trayBrowse';
 import { TrayBrowseGrid } from './TrayBrowseGrid';
+import { isNativeAssetDragReady, writeAssetDrag } from '../workspace/assetDragBridge';
 
 const PAGE_SIZE = 80;
 /** Thumbnail size range (px, minimum column width) controlled by the footer zoom slider. */
@@ -84,9 +86,11 @@ const AssetCard: React.FC<{ item: AssetItem; selected: boolean; onSelect: (id: s
     }
   };
 
-  const canDrag = item.kind !== 'mogrt' || bricksEnabled;
+  // Hovering renders the card again, so this is up to date before any drag can start.
+  const canDrag = item.kind !== 'mogrt' || bricksEnabled || isNativeAssetDragReady();
 
   const bricksDragRef = useRef<{ tempBricksPath: string; droppedInsideAlbert: boolean } | null>(null);
+  const endNativeDragRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     const handleDocumentDrop = () => {
@@ -95,6 +99,7 @@ const AssetCard: React.FC<{ item: AssetItem; selected: boolean; onSelect: (id: s
     document.addEventListener('drop', handleDocumentDrop, true);
     return () => {
       document.removeEventListener('drop', handleDocumentDrop, true);
+      endNativeDragRef.current?.();
       // Unmounted mid-drag: still drop the temp .albertbricks file, never place anything.
       const pending = bricksDragRef.current;
       bricksDragRef.current = null;
@@ -105,7 +110,9 @@ const AssetCard: React.FC<{ item: AssetItem; selected: boolean; onSelect: (id: s
 
   const handleDragStart = (e: React.DragEvent) => {
     e.stopPropagation();
-    if (item.kind === 'mogrt') {
+    if (item.kind === 'mogrt' && isNativeAssetDragReady() && writeAssetDrag(e.dataTransfer, item)) {
+      endNativeDragRef.current = trackOwnInsert(); // Premiere places the clip by itself.
+    } else if (item.kind === 'mogrt') {
       const bricksPath = prepareBricksDrag(item);
       if (!bricksPath) {
         e.preventDefault();
@@ -114,15 +121,19 @@ const AssetCard: React.FC<{ item: AssetItem; selected: boolean; onSelect: (id: s
       bricksDragRef.current = { tempBricksPath: bricksPath, droppedInsideAlbert: false };
       e.dataTransfer.setData('com.adobe.cep.dnd.file.0', bricksPath);
     } else {
+      writeAssetDrag(e.dataTransfer, item);
+      endNativeDragRef.current = trackOwnInsert();
       e.dataTransfer.setData('com.adobe.cep.dnd.file.0', item.path);
     }
     e.dataTransfer.dropEffect = 'copy';
   };
 
   const handleDragEnd = () => {
+    endNativeDragRef.current?.();
+    endNativeDragRef.current = null;
     const drag = bricksDragRef.current;
     bricksDragRef.current = null;
-    if (item.kind === 'mogrt' && (bricksEnabled || drag)) {
+    if (item.kind === 'mogrt' && (drag || (bricksEnabled && !isNativeAssetDragReady()))) {
       finishBricksDrop(item, {
         tempBricksPath: drag?.tempBricksPath ?? null,
         droppedInsideAlbert: drag?.droppedInsideAlbert ?? false,

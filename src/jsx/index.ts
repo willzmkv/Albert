@@ -3,6 +3,7 @@ import {
   captureClipPreviewFrameAction,
   captureMogrtPreviewAction,
   dropBricksMogrtAction,
+  freeSourceTracksAction,
   insertMediaAction,
   insertMogrtAction,
   replaceSelectedMogrtAction,
@@ -187,6 +188,9 @@ $.albert = {
   }),
   insertMedia: wrapCall(function (opts) {
     return insertMediaAction(opts);
+  }),
+  freeSourceTracks: wrapCall(function () {
+    return freeSourceTracksAction();
   }),
   dropBricks: wrapCall(function (opts) {
     return dropBricksMogrtAction(opts);

@@ -1022,6 +1022,7 @@ export const hostApi = {
     callJsx<{ ok: boolean; clipNodeId: string | null }>('insertMogrt', payload),
   replaceMogrt: (payload: InsertMogrtPayload) => callJsx<{ ok: boolean }>('replaceMogrt', payload),
   insertMedia: (payload: InsertMediaPayload) => callJsx<{ ok: boolean }>('insertMedia', payload),
+  freeSourceTracks: () => callJsx<{ ok: boolean }>('freeSourceTracks'),
   dropBricks: (payload: { mogrtPath: string; withAudio: boolean }) =>
     callJsx<{ ok: boolean; clipNodeId?: string | null }>('dropBricks', payload),
   captureClipPreviewFrame: (payload: {

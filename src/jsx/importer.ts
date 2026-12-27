@@ -499,6 +499,26 @@ export function revertBricksDropAndLocateAnchor(seq: any): {
   };
 }
 
+/**
+ * Lets the next file dragged into the timeline use every kind of track. Premiere takes the tracks from the item selected
+ * in the Project panel, and each drop selects what it imported: after a sound, it refuses videos. Its own Media Browser
+ * has the same problem. Selecting a sequence frees the tracks, and they stay free once nothing is selected.
+ */
+export function freeSourceTracksAction(): { ok: boolean } {
+  var a = app as any;
+  var seq = app.project ? app.project.activeSequence : null;
+  if (!seq || !seq.projectItem || !a.getProjectViewIDs || !a.setProjectViewSelection) return { ok: false };
+  var ids = a.getProjectViewIDs() || [];
+  var done = false;
+  for (var i = 0; i < ids.length; i++) {
+    var project = a.getProjectFromViewID ? a.getProjectFromViewID(ids[i]) : null;
+    if (project && project.documentID !== app.project.documentID) continue;
+    if (a.setProjectViewSelection([seq.projectItem], ids[i])) done = true;
+    a.setProjectViewSelection([], ids[i]);
+  }
+  return { ok: done };
+}
+
 export function dropBricksMogrtAction(opts: {
   mogrtPath: string;
   withAudio?: boolean;

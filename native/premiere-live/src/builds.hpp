@@ -50,8 +50,18 @@ struct TableEntry {
   const char* rttiPrefix;
 };
 
-// Virtual functions of the Effect Controls panel that we wrap.
-enum SlotId { kSlotHeaderDestroy, kSlotHeaderLayout, kSlotHeaderRefresh, kSlotPanelCommand, kSlotCount };
+// Virtual functions that we wrap, in the Effect Controls panel and in the
+// target that receives every drag into Premiere.
+enum SlotId {
+  kSlotHeaderDestroy,
+  kSlotHeaderLayout,
+  kSlotHeaderRefresh,
+  kSlotPanelCommand,
+  kSlotDropTargetEnter,
+  kSlotDropTargetLeave,
+  kSlotDropTargetDrop,
+  kSlotCount
+};
 
 struct SlotEntry {
   SlotId id;
@@ -59,8 +69,8 @@ struct SlotEntry {
   uint32_t target;
 };
 
-// Classes of the Effect Controls panel, by virtual table.
-enum ClassId { kPanelView, kPanelHeader, kPanelList, kPanelKeyframes, kPanelKeyframesView, kClassCount };
+// Classes of the Effect Controls panel and the drop target, by virtual table.
+enum ClassId { kPanelView, kPanelHeader, kPanelList, kPanelKeyframes, kPanelKeyframesView, kDropTarget, kClassCount };
 
 struct ClassEntry {
   ClassId id;

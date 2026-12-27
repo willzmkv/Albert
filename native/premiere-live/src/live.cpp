@@ -4,6 +4,7 @@
 //   property.getValueAtKey(time, 41707, command, ...)
 // Without this module Premiere treats it as an ordinary call and ignores the
 // extra arguments, so scripts must check for the hello reply first.
+#include "drag.hpp"
 #include "graph.hpp"
 #include "image.hpp"
 #include "keyframes.hpp"
@@ -222,7 +223,9 @@ extern "C" __declspec(dllexport) int AlbertNativeStart() {
   BindPremiere(gBase, gBuild);
   if (InstallHook(PremiereCode(kScriptGetValueAtKey), reinterpret_cast<void*>(&HookedGetValueAtKey), gBuild->scriptHookBytes, &gOriginal)) {
     gEnabled = 1;
-    snprintf(gStatus, sizeof gStatus, "ready");
+    // The panel looks for these words before it relies on this module for drags.
+    const bool drag = InstallDrag(gBase, gBuild, gMainThread);
+    snprintf(gStatus, sizeof gStatus, drag ? "ready, library drag" : "ready");
     InstallPanel(gBase, gBuild, gMainThread, {GraphTick});
   } else {
     snprintf(gStatus, sizeof gStatus, "off: the code was busy");
