@@ -6,6 +6,7 @@ import {
   freeSourceTracksAction,
   insertMediaAction,
   insertMogrtAction,
+  openInSourceMonitorAction,
   replaceSelectedMogrtAction,
 } from './importer';
 import {
@@ -188,6 +189,9 @@ $.albert = {
   }),
   insertMedia: wrapCall(function (opts) {
     return insertMediaAction(opts);
+  }),
+  openInSourceMonitor: wrapCall(function (opts) {
+    return openInSourceMonitorAction(opts);
   }),
   freeSourceTracks: wrapCall(function () {
     return freeSourceTracksAction();

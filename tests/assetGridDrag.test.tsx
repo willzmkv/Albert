@@ -177,6 +177,32 @@ describe('AssetGrid drag and drop', () => {
     expect(data.setData).toHaveBeenCalledWith('application/x-albert-definition', '{"def":1,"hasaudio":false}');
   });
 
+  it('leaves the sound of a video out when "With Audio" is off, but not a sound itself', () => {
+    nativeStatus.current = { native: 'ready, library drag', pid: process.pid };
+    vi.spyOn(hostApi, 'freeSourceTracks').mockResolvedValue({ ok: true });
+    useAlbertStore.setState({ config: { ...useAlbertStore.getState().config, includeAudioOnInsert: false } });
+    const sound = { id: 'a1', kind: 'audio', name: 'Whoosh', path: 'C:\\lib\\whoosh.wav' } as unknown as AssetItem;
+    render(<AssetGrid filteredItemsOverride={[video, sound]} />);
+    expect(start(card('Clip')).data.setData).toHaveBeenCalledWith('application/x-albert-asset', 'media-silent\nC:\\lib\\clip.mp4');
+    expect(start(card('Whoosh')).data.setData).toHaveBeenCalledWith('application/x-albert-asset', 'media\nC:\\lib\\whoosh.wav');
+  });
+
+  it('opens videos and sounds in the Source Monitor from the right-click menu', async () => {
+    const open = vi.spyOn(hostApi, 'openInSourceMonitor').mockResolvedValue({ ok: true });
+    render(<AssetGrid filteredItemsOverride={[mogrt, video]} />);
+    fireEvent.contextMenu(card('Lower Third'));
+    expect(screen.queryByRole('menu')).toBeNull();
+    fireEvent.contextMenu(card('Clip'));
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    fireEvent.contextMenu(card('Clip'));
+    fireEvent.click(screen.getByRole('menuitem'));
+    expect(open).toHaveBeenCalledWith({ filePath: 'C:\\lib\\clip.mp4' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(insert).not.toHaveBeenCalled();
+    open.mockRestore();
+  });
+
   it('changes only the sound in the definition of a silent MOGRT', () => {
     const rest = '"duration":{"scale":25,"value":9007199254740993},"text":"é \\"x\\""';
     expect(

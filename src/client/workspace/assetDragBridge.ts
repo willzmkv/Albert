@@ -56,16 +56,17 @@ export function silentDefinition(definition: string): string {
 }
 
 /** False when the file cannot be offered to the native module: the drag then carries nothing for it. */
-export function writeAssetDrag(dt: DataTransfer, item: AssetItem, templateAudio = true): boolean {
+export function writeAssetDrag(dt: DataTransfer, item: AssetItem, withAudio = true): boolean {
   if (item.kind === 'mogrt') {
     const definition = readZipEntrySync(item.path, 'definition.json');
     if (!definition) return false;
-    dt.setData(ALBERT_DEFINITION_DND_MIME, templateAudio ? definition : silentDefinition(definition));
+    dt.setData(ALBERT_DEFINITION_DND_MIME, withAudio ? definition : silentDefinition(definition));
   }
   // The timeline may answer with "move" or "copy"; refusing either would cancel the drop.
   dt.effectAllowed = 'copyMove';
   // Runs while the pointer is still on its way to the timeline. If it fails, the drag still works after most items.
   if (isNativeAssetDragReady()) hostApi.freeSourceTracks().catch(() => {});
-  dt.setData(ALBERT_ASSET_DND_MIME, `${item.kind === 'mogrt' ? 'template' : 'media'}\n${item.path}`);
+  const media = item.kind === 'video' && !withAudio ? 'media-silent' : 'media';
+  dt.setData(ALBERT_ASSET_DND_MIME, `${item.kind === 'mogrt' ? 'template' : media}\n${item.path}`);
   return true;
 }

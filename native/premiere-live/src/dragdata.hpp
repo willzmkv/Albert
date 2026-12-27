@@ -13,11 +13,13 @@ enum class DragKind { kNone, kMedia, kTemplate };
 struct AssetDrag {
   DragKind kind = DragKind::kNone;
   std::vector<std::wstring> paths;
+  bool videoOnly = false;  // Of media.
   std::wstring definition;  // Of a template: its definition.json, word for word.
 };
 
-// The type Albert's panel sets on the drag. Its text is "media" or "template"
-// on the first line, then one absolute path per line.
+// The type Albert's panel sets on the drag. Its text is "media", "media-silent"
+// (leaves the sound of videos out) or "template" on the first line, then one
+// absolute path per line.
 constexpr wchar_t kAssetDragType[] = L"application/x-albert-asset";
 // Set as well for a template, which the timeline refuses without it.
 constexpr wchar_t kDefinitionDragType[] = L"application/x-albert-definition";

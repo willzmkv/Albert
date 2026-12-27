@@ -78,7 +78,15 @@ describe('insertAsset (store action)', () => {
     useAlbertStore.getState().updateConfig({ transitionCutMode: true });
     await useAlbertStore.getState().insertAsset(item({ kind: 'video', path: 'C:\\m\\clip.mp4' }));
     expect(insertMogrt).not.toHaveBeenCalled();
-    expect(insertMedia).toHaveBeenCalledWith({ filePath: 'C:\\m\\clip.mp4', kind: 'video', asTransition: true });
+    expect(insertMedia).toHaveBeenCalledWith({ filePath: 'C:\\m\\clip.mp4', kind: 'video', asTransition: true, withAudio: true });
+  });
+
+  it('leaves the sound out of videos only when audio is off', async () => {
+    const { insertMedia } = mocks();
+    useAlbertStore.getState().updateConfig({ includeAudioOnInsert: false });
+    await useAlbertStore.getState().insertAsset(item({ kind: 'video', path: 'C:\\m\\clip.mp4' }));
+    await useAlbertStore.getState().insertAsset(item({ kind: 'audio', path: 'C:\\m\\a.wav' }));
+    expect(insertMedia.mock.calls.map(([p]) => p.withAudio)).toEqual([false, true]);
   });
 
   it('shows the host error and clears it on the next insert', async () => {

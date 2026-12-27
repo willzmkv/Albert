@@ -634,6 +634,7 @@ interface AlbertStoreState {
   requestPreview: (item: AssetItem) => Promise<void>;
   captureMogrtCardPreview: (item: AssetItem) => Promise<void>;
   insertAsset: (item: AssetItem, replaceSelected?: boolean) => Promise<void>;
+  openInSourceMonitor: (item: AssetItem) => Promise<void>;
   prepareBricksDrag: (item: AssetItem) => string | null;
   finishBricksDrop: (
     item: AssetItem,
@@ -4754,6 +4755,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
           filePath: item.path,
           kind: item.kind,
           asTransition: config.transitionCutMode,
+          withAudio: item.kind !== 'video' || config.includeAudioOnInsert,
         });
       }
       await get().refreshSelection();
@@ -4762,6 +4764,15 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
           set((s) => ({ previews: { ...s.previews, [item.id]: poster } })),
         );
       }
+    } catch (err) {
+      set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  openInSourceMonitor: async (item) => {
+    set({ errorMessage: null });
+    try {
+      await hostApi.openInSourceMonitor({ filePath: item.path });
     } catch (err) {
       set({ errorMessage: err instanceof Error ? err.message : String(err) });
     }

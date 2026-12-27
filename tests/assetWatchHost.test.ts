@@ -134,3 +134,93 @@ describe('freeSourceTracks', () => {
     expect(calls).toEqual([]);
   });
 });
+
+describe('insertMedia without sound', () => {
+  function load(audioTracks: number) {
+    const jsxCode = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'dist', 'jsx', 'albert-ppro.jsx'), 'utf8');
+    const item = { nodeId: 'item', type: 1, name: 'clip.mp4', getMediaPath: () => 'C:\\clip.mp4' };
+    const clip = (nodeId: string, start: number, end: number, projectItem: unknown) => ({
+      nodeId,
+      projectItem,
+      start: { ticks: String(start * 1000), seconds: start },
+      end: { ticks: String(end * 1000), seconds: end },
+      removed: false,
+      remove() {
+        this.removed = true;
+      },
+    });
+    type Clip = ReturnType<typeof clip>;
+    const track = (clips: Clip[]) => ({ clips: Object.assign(clips, { numItems: clips.length }) });
+    const push = (t: ReturnType<typeof track>, c: Clip) => {
+      t.clips.push(c);
+      t.clips.numItems = t.clips.length;
+    };
+    // The user already has the same file here, and the insert cuts it in two.
+    const old = clip('old', 0, 20, item);
+    const audio = Array.from({ length: audioTracks }, () => track([])) as ReturnType<typeof track>[] & { numTracks: number };
+    push(audio[0], old);
+    audio.numTracks = audioTracks;
+    const video = Object.assign([track([])], { numTracks: 1 });
+    const seq = {
+      videoTracks: video,
+      audioTracks: audio,
+      getPlayerPosition: () => ({ ticks: '5000', seconds: 5 }),
+      insertClip: (_item: unknown, _pos: unknown, v: number, a: number) => {
+        push(video[v], clip('newV', 5, 10, item));
+        push(audio[a], clip('newA', 5, 10, item));
+        push(audio[0], clip('oldRight', 10, 25, item));
+        return true;
+      },
+    };
+    const bin = { type: 2, name: 'Albert Files', children: Object.assign([item], { numItems: 1 }) };
+    const removedTracks: number[] = [];
+    const sandbox: Record<string, unknown> = {
+      $: {},
+      Time: class {},
+      ProjectItemType: { BIN: 2 },
+      app: { enableQE: () => {}, project: { activeSequence: seq, rootItem: { children: Object.assign([bin], { numItems: 1 }) } } },
+      qe: {
+        project: {
+          getActiveSequence: () => ({
+            addTracks: () => {
+              audio.push(track([]));
+              audio.numTracks = audio.length;
+            },
+            removeAudioTrack: (i: number) => removedTracks.push(i),
+          }),
+        },
+      },
+      ExternalObject: class {},
+      CSXSEvent: class {
+        dispatch() {}
+      },
+    };
+    vm.runInNewContext(jsxCode, sandbox);
+    const { albert } = sandbox.$ as { albert: Record<string, (arg: string) => string> };
+    const insert = (withAudio: boolean) => {
+      const res = JSON.parse(albert.insertMedia(JSON.stringify({ filePath: 'C:\\clip.mp4', kind: 'video', withAudio })));
+      expect(res.result).toEqual({ ok: true });
+      const all = [...video, ...audio].flatMap((t) => [...t.clips]);
+      return all.filter((c) => c.removed).map((c) => c.nodeId);
+    };
+    return { insert, removedTracks };
+  }
+
+  it('removes only the sound it inserted, never the clips of the user', () => {
+    const { insert, removedTracks } = load(2);
+    expect(insert(false)).toEqual(['newA']);
+    expect(removedTracks).toEqual([]);
+  });
+
+  it('also removes the track it had to create for that sound', () => {
+    const { insert, removedTracks } = load(1);
+    expect(insert(false)).toEqual(['newA']);
+    expect(removedTracks).toEqual([1]);
+  });
+
+  it('keeps the sound when asked to', () => {
+    const { insert, removedTracks } = load(1);
+    expect(insert(true)).toEqual([]);
+    expect(removedTracks).toEqual([]);
+  });
+});

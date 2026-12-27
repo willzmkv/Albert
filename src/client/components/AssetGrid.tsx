@@ -8,6 +8,7 @@ import { useAlbertStore } from '../state/useAlbertStore';
 import { usePanelState } from '../state/usePanelState';
 import { useI18n } from '../useI18n';
 import { trayBrowseItems } from '../../shared/trayBrowse';
+import { ContextMenu } from './PremiereMenu';
 import { TrayBrowseGrid } from './TrayBrowseGrid';
 import { isNativeAssetDragReady, writeAssetDrag } from '../workspace/assetDragBridge';
 
@@ -49,7 +50,9 @@ const AssetCard: React.FC<{ item: AssetItem; selected: boolean; onSelect: (id: s
   const bricksEnabled = useAlbertStore((s) => s.config.bricksEnabled);
   const hasSelectedMogrt = useAlbertStore((s) => (s.selectionRaw?.editableClips.length ?? 0) > 0);
   const openValetSlotEditor = useAlbertStore((s) => s.openValetSlotEditor);
+  const openInSourceMonitor = useAlbertStore((s) => s.openInSourceMonitor);
 
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
   const [hovered, setHovered] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
@@ -122,7 +125,7 @@ const AssetCard: React.FC<{ item: AssetItem; selected: boolean; onSelect: (id: s
       bricksDragRef.current = { tempBricksPath: bricksPath, droppedInsideAlbert: false };
       e.dataTransfer.setData('com.adobe.cep.dnd.file.0', bricksPath);
     } else {
-      writeAssetDrag(e.dataTransfer, item);
+      writeAssetDrag(e.dataTransfer, item, includeAudioOnInsert);
       endNativeDragRef.current = trackOwnInsert();
       e.dataTransfer.setData('com.adobe.cep.dnd.file.0', item.path);
     }
@@ -146,7 +149,15 @@ const AssetCard: React.FC<{ item: AssetItem; selected: boolean; onSelect: (id: s
   const webpUrl = preview?.previewWebpPath ? filePathToUrl(preview.previewWebpPath) : null;
   const webmUrl = preview?.previewVideoPath ? filePathToUrl(preview.previewVideoPath) : null;
 
+  const handleContextMenu = (e: React.MouseEvent) => {
+    if (item.kind !== 'video' && item.kind !== 'audio') return;
+    e.preventDefault();
+    onSelect(item.id);
+    setMenuAt({ x: e.clientX, y: e.clientY });
+  };
+
   return (
+    <>
     <div
       ref={cardRef}
       className={`asset-card${selected ? ' selected' : ''}`}
@@ -157,6 +168,7 @@ const AssetCard: React.FC<{ item: AssetItem; selected: boolean; onSelect: (id: s
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
       onDoubleClick={() => insertAsset(item, false)}
+      onContextMenu={handleContextMenu}
     >
       <div className="card-thumb">
         <span className="kind-badge">{item.kind}</span>
@@ -292,6 +304,20 @@ const AssetCard: React.FC<{ item: AssetItem; selected: boolean; onSelect: (id: s
         </div>
       </div>
     </div>
+    {menuAt && (
+      <ContextMenu
+        at={menuAt}
+        onClose={() => setMenuAt(null)}
+        entries={[
+          {
+            id: 'source-monitor',
+            label: tx('Open in Source Monitor', 'Abrir no Source Monitor'),
+            onSelect: () => void openInSourceMonitor(item),
+          },
+        ]}
+      />
+    )}
+    </>
   );
   },
 );

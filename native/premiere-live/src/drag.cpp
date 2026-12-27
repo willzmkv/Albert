@@ -147,6 +147,8 @@ void* volatile gDrop = nullptr;
 IDataObject* gCurrent = nullptr;
 // Premiere may still read the lists after a drop, so they last until the next drag.
 std::shared_ptr<const Offer> gLastOffer;
+void* volatile gSetDraggedClips = nullptr;
+bool gVideoOnly = false;
 
 std::string Utf8(const std::wstring& text) {
   const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
@@ -198,7 +200,17 @@ std::shared_ptr<const Offer> MakeOffer(const AssetDrag& drag) {
 void Forget() {
   IDataObject* old = gCurrent;
   gCurrent = nullptr;
+  gVideoOnly = false;
   if (old) old->Release();
+}
+
+// The timeline prepares the clips of a drag here, and is told whether to take
+// the video and the sound. The Source Monitor chooses them, with its buttons to
+// drag only one of the two. For files the timeline always asks for both.
+uint8_t HookedSetDraggedClips(void* drag, void* clips, void* parts, uint8_t video, uint8_t audio, uint8_t data, void* out) {
+  if (GetCurrentThreadId() == gThread && gVideoOnly) audio = 0;
+  auto original = reinterpret_cast<uint8_t (*)(void*, void*, void*, uint8_t, uint8_t, uint8_t, void*)>(gSetDraggedClips);
+  return original(drag, clips, parts, video, audio, data, out);
 }
 
 // Premiere keeps the object from DragEnter for every later DragOver without
@@ -216,6 +228,7 @@ HRESULT __stdcall HookedEnter(void* target, IDataObject* data, DWORD keys, POINT
     if (drag.kind != DragKind::kNone) {
       gLastOffer = MakeOffer(drag);
       data = gCurrent = new HostData(gLastOffer);
+      gVideoOnly = drag.videoOnly;
     }
   }
   return reinterpret_cast<EnterCall>(gEnter)(target, data, keys, at, effect);
@@ -244,6 +257,12 @@ bool InstallDrag(uint8_t* base, const PremiereBuild* build, DWORD mainThread) {
   gThread = mainThread;
   gWebFormat = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(L"Chromium Web Custom MIME Data Format"));
   if (!gWebFormat) return false;
+  for (const CodeEntry& code : build->code) {
+    if (code.id == kSetDraggedClips &&
+        !InstallHook(base + code.rva, reinterpret_cast<void*>(&HookedSetDraggedClips), build->setDraggedClipsHookBytes, &gSetDraggedClips)) {
+      return false;
+    }
+  }
   // Leaving and dropping first: entering is what starts to need them.
   const struct { SlotId id; void* hook; void* volatile* original; } hooks[] = {
       {kSlotDropTargetLeave, reinterpret_cast<void*>(&HookedLeave), &gLeave},

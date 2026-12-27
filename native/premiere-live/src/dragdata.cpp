@@ -66,7 +66,10 @@ AssetDrag ParseText(const std::wstring& text) {
     line = next;
   }
   if (drag.paths.empty()) return {};
-  if (kind == L"media") drag.kind = DragKind::kMedia;
+  if (kind == L"media" || kind == L"media-silent") {
+    drag.kind = DragKind::kMedia;
+    drag.videoOnly = kind == L"media-silent";
+  }
   else if (kind == L"template" && drag.paths.size() == 1) drag.kind = DragKind::kTemplate;
   else return {};
   return drag;

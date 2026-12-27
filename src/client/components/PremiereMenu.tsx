@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronRight } from 'lucide-react';
 
@@ -39,6 +39,8 @@ interface MenuLayerProps {
   placement: 'below' | 'side';
   align: 'start' | 'end';
   minWidth?: number;
+  /** Leaves out the column of ticks. */
+  plain?: boolean;
   onCloseAll: () => void;
   onCloseSelf?: () => void;
 }
@@ -49,6 +51,7 @@ const MenuLayer: React.FC<MenuLayerProps> = ({
   placement,
   align,
   minWidth,
+  plain,
   onCloseAll,
   onCloseSelf,
 }) => {
@@ -173,9 +176,11 @@ const MenuLayer: React.FC<MenuLayerProps> = ({
                 entry.onSelect?.();
               }}
             >
-              <span className="pm-check" aria-hidden="true">
-                {entry.checked ? <Check size={12} strokeWidth={2.5} /> : null}
-              </span>
+              {!plain && (
+                <span className="pm-check" aria-hidden="true">
+                  {entry.checked ? <Check size={12} strokeWidth={2.5} /> : null}
+                </span>
+              )}
               <span className="pm-label">{entry.label}</span>
               {entry.shortcut && <span className="pm-shortcut">{entry.shortcut}</span>}
               {hasChildren && <ChevronRight size={12} className="pm-chevron" />}
@@ -291,6 +296,43 @@ export const MenuButton: React.FC<MenuButtonProps> = ({
       )}
     </>
   );
+};
+
+export interface ContextMenuProps {
+  entries: MenuEntry[];
+  at: { x: number; y: number };
+  onClose: () => void;
+}
+
+/** The same menu, opened at the pointer by a right click. Rendered while open. */
+export const ContextMenu: React.FC<ContextMenuProps> = ({ entries, at, onClose }) => {
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  const anchor = useMemo(() => ({ left: at.x, right: at.x, top: at.y, bottom: at.y }), [at.x, at.y]);
+
+  useEffect(() => {
+    const close = () => closeRef.current();
+    const onOutside = (e: Event) => {
+      if (!(e.target instanceof Element && e.target.closest('[data-pm-layer]'))) close();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    window.addEventListener('pointerdown', onOutside, true);
+    window.addEventListener('scroll', onOutside, true);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', close);
+    window.addEventListener('blur', close);
+    return () => {
+      window.removeEventListener('pointerdown', onOutside, true);
+      window.removeEventListener('scroll', onOutside, true);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', close);
+      window.removeEventListener('blur', close);
+    };
+  }, []);
+
+  return <MenuLayer entries={entries} anchor={anchor} placement="below" align="start" plain onCloseAll={onClose} />;
 };
 
 export interface DropdownOption {

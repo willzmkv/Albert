@@ -33,6 +33,7 @@ enum CodeId {
   kRowTime,
   kFreeText,
   kFrameSize,
+  kSetDraggedClips,
   kCodeCount
 };
 
@@ -99,6 +100,7 @@ struct PremiereBuild {
   uint32_t interfacesEnd;
   uint32_t compoundClass;
   uint32_t scriptHookBytes;
+  uint32_t setDraggedClipsHookBytes;
 };
 
 extern const PremiereBuild kBuilds[];

@@ -330,9 +330,41 @@ export function replaceSelectedMogrtAction(opts: {
   return { ok: true };
 }
 
+function audioClipIds(seq: any): Record<string, boolean> {
+  var ids: Record<string, boolean> = {};
+  for (var t = 0; t < seq.audioTracks.numTracks; t++) {
+    var clips = seq.audioTracks[t].clips;
+    for (var c = 0; c < clips.numItems; c++) ids[String(clips[c].nodeId)] = true;
+  }
+  return ids;
+}
+
+/** Inserting may also split clips of the user in two, so a new id alone does not make a clip ours. */
+function removeInsertedAudio(seq: any, item: any, startTicks: string, before: Record<string, boolean>): void {
+  for (var t = 0; t < seq.audioTracks.numTracks; t++) {
+    var clips = seq.audioTracks[t].clips;
+    for (var c = clips.numItems - 1; c >= 0; c--) {
+      var clip = clips[c];
+      if (before[String(clip.nodeId)] || String(clip.start.ticks) !== startTicks) continue;
+      if (clip.projectItem && clip.projectItem.nodeId === item.nodeId) clip.remove(false, false);
+    }
+  }
+}
+
+/** Shows a file in the Source Monitor without adding it to the project. */
+export function openInSourceMonitorAction(opts: { filePath: string }): { ok: boolean } {
+  var file = new File(String(opts.filePath || ''));
+  if (!file.exists) throw new Error('Arquivo n\u00e3o encontrado: ' + opts.filePath);
+  if (!(app as any).sourceMonitor.openFilePath(String(file.fsName))) {
+    throw new Error('O Premiere n\u00e3o abriu o arquivo no Source Monitor: ' + opts.filePath);
+  }
+  return { ok: true };
+}
+
 export function insertMediaAction(opts: {
   filePath: string;
   kind: 'video' | 'audio' | 'image';
+  withAudio?: boolean;
 }): { ok: boolean } {
   var project = app.project;
   var seq = project ? project.activeSequence : null;
@@ -368,8 +400,14 @@ export function insertMediaAction(opts: {
 
   var vTrack = needVideo ? free.videoTrackIndex : 0;
   var aTrack = needAudio ? free.audioTrackIndex : 0;
+  var silent = opts.kind === 'video' && opts.withAudio === false;
+  var audioBefore = silent ? audioClipIds(seq) : {};
   var inserted = seq.insertClip(item, pos, vTrack, aTrack);
   if (!inserted) throw new Error('Falha ao inserir clipe na timeline');
+  if (silent) {
+    removeInsertedAudio(seq, item, String(pos.ticks), audioBefore);
+    if (free.neededAudioTracks > 0) removeTempAudioTrackSafe(aTrack);
+  }
 
   return { ok: true };
 }

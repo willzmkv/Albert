@@ -266,6 +266,7 @@ static void TestDrag() {
   CHECK(d.paths.size() == 2 && d.paths[0] == L"D:\\\u00c1udio\\a b.wav" && d.paths[1] == L"C:\\clips\\b.mp4");
   CHECK(Dragged(L"template\nC:\\t.mogrt").kind == DragKind::kTemplate && Dragged(L"template\nC:\\t.mogrt").definition == L"{}");
   CHECK(Dragged(L"template\nC:\\t.mogrt", L"").kind == DragKind::kNone);
+  CHECK(!d.videoOnly && Dragged(L"media-silent\nC:\\a.mp4").videoOnly && Dragged(L"media-silent\nC:\\a.mp4").kind == DragKind::kMedia);
   for (const wchar_t* bad : {L"", L"media", L"media\n", L"media\nclip.mp4", L"other\nC:\\a.mp4", L"template\nC:\\a.mogrt\nC:\\b.mogrt",
                              L"media\nC:\\a.mp4\nb.mp4", L"media\nC:\\a\tb.mp4"}) {
     CHECK(Dragged(bad).kind == DragKind::kNone && Dragged(bad).paths.empty());

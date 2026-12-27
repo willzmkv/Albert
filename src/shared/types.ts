@@ -262,6 +262,8 @@ export interface InsertMediaPayload {
   filePath: string;
   kind: Exclude<MediaKind, 'mogrt'>;
   asTransition?: boolean;
+  /** False leaves the sound of a video out. */
+  withAudio?: boolean;
 }
 
 export interface AnimatedKeyframeSnapshot {
