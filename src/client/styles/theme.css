@@ -10429,3 +10429,56 @@ input[type='range'].pm-slider:focus-visible::-webkit-slider-thumb {
   overflow-wrap: anywhere;
   pointer-events: none;
 }
+
+/* Bar between the curve graph and the presets: gives the room of one to the other */
+.curves-presets-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 10px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: ns-resize;
+  touch-action: none;
+  flex-shrink: 0;
+}
+
+.curves-presets-bar::before {
+  content: '';
+  width: 36px;
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.curves-presets-bar:hover::before,
+.curves-presets-bar:focus-visible::before,
+.curves-presets-bar[data-dragging='true']::before {
+  background: var(--accent);
+}
+
+.curves-root .curves-presets-section {
+  gap: 4px;
+}
+
+.curves-root .curves-presets-section[data-view='icons'] .curves-presets-grid {
+  grid-template-columns: repeat(auto-fill, minmax(32px, 1fr));
+  gap: 3px;
+}
+
+.curves-root .curves-presets-section[data-view='icons'] .curves-preset-card {
+  min-height: 24px;
+  padding: 2px;
+  border-radius: 4px;
+}
+
+.curves-root .curves-presets-section[data-view='icons'] .curves-preset-mini-svg {
+  width: 26px;
+  height: 16px;
+}
+
+.curves-root .curves-presets-section[data-view='icons'] .curves-preset-name {
+  display: none;
+}

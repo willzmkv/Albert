@@ -45,6 +45,8 @@ import {
   clampInspectorRatio,
   clampSplitRatio,
   computeAdaptiveCanvasSize,
+  CURVES_PRESETS_VIEWS,
+  type CurvesPresetsView,
   computeMarqueeSelectedAnchors,
   curvesMatch,
   DEFAULT_CURVES_LAYOUT_PREFS,
@@ -758,11 +760,13 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
       ? normalizeCurvesLayoutPrefs(storeCurvesLayoutPrefs)
       : readCurvesLayoutPrefs(),
   );
+  const presetsView = layoutPrefs.presetsView ?? 'full';
+  const presetsBarDraggedRef = useRef(false);
   const layoutMountedRef = useRef(false);
   const lastDiskCurvesPrefsJsonRef = useRef<string | null>(null);
   const [draggingPaneId, setDraggingPaneId] = useState<CurvesPaneId | null>(null);
   const [dragOverPaneId, setDragOverPaneId] = useState<CurvesPaneId | null>(null);
-  const [activeSplitter, setActiveSplitter] = useState<'main' | 'inspector' | null>(null);
+  const [activeSplitter, setActiveSplitter] = useState<'main' | 'inspector' | 'presets' | null>(null);
   const [viewWindow, setViewWindow] = useState<TimelineViewportWindow>({ start: 0, end: 1 });
   const [motionCollapsed, setMotionCollapsed] = useState<boolean>(false);
   const [samples, setSamples] = useState<number>(0);
@@ -1152,6 +1156,18 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
       const presetsEl = editorEl?.querySelector('.curves-presets-section') as HTMLElement | null;
       const footerEl = editorEl?.querySelector('.curves-footer') as HTMLElement | null;
 
+      let spacingHeight: number | undefined;
+      if (editorEl) {
+        const style = getComputedStyle(editorEl);
+        const px = (value: string) => Number.parseFloat(value) || 0;
+        spacingHeight = Math.ceil(
+          px(style.rowGap) * (editorEl.childElementCount - 1) +
+            px(style.paddingTop) +
+            px(style.paddingBottom) +
+            (stageEl.offsetHeight - (svgRef.current?.getBoundingClientRect().height ?? stageEl.offsetHeight)),
+        );
+      }
+
       const nextSize = computeAdaptiveCanvasSize({
         containerWidth: measuredContainerW,
         stageWidth: stageRect.width,
@@ -1165,6 +1181,8 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
         addingPreset,
         coordsOpen,
         layoutMode: layoutPrefs.layoutMode,
+        presetsView,
+        spacingHeight,
       });
 
       setCanvasSize((prev) =>
@@ -1214,6 +1232,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
     animatedControlIds.length,
     layoutPrefs.layoutMode,
     layoutPrefs.paneOrder[0],
+    presetsView,
   ]);
 
   // Generous vertical headroom so Overshoot (y > 1) & anticipation (y < 0) stay well inside the dark card
@@ -1481,6 +1500,51 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', cleanup);
+  };
+
+  const setPresetsView = (view: CurvesPresetsView) =>
+    setLayoutPrefs((prev) => ((prev.presetsView ?? 'full') === view ? prev : { ...prev, presetsView: view }));
+
+  /** Down gives the room of the presets to the graph, one size at a time; up brings them back. */
+  const startPresetsBarDrag = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    cleanupTimelineDragRef.current?.();
+    presetsBarDraggedRef.current = false;
+    const targetEl = e.currentTarget;
+    const pointerId = e.pointerId;
+    const startY = e.clientY;
+    const startIndex = CURVES_PRESETS_VIEWS.indexOf(presetsView);
+    capturePointerSafe(targetEl, pointerId);
+    setActiveSplitter('presets');
+
+    const onMove = (ev: PointerEvent) => {
+      const dy = ev.clientY - startY;
+      if (Math.abs(dy) > 4) presetsBarDraggedRef.current = true;
+      const steps = Math.sign(dy) * Math.floor((Math.abs(dy) + 20) / 40);
+      const index = Math.max(0, Math.min(CURVES_PRESETS_VIEWS.length - 1, startIndex + steps));
+      setPresetsView(CURVES_PRESETS_VIEWS[index]);
+    };
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+      releasePointerSafe(targetEl, pointerId);
+      setActiveSplitter(null);
+      if (cleanupTimelineDragRef.current === cleanup) cleanupTimelineDragRef.current = null;
+    };
+    cleanupTimelineDragRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
+  };
+
+  const handlePresetsBarClick = () => {
+    const dragged = presetsBarDraggedRef.current;
+    presetsBarDraggedRef.current = false;
+    if (dragged) return;
+    const next = (CURVES_PRESETS_VIEWS.indexOf(presetsView) + 1) % CURVES_PRESETS_VIEWS.length;
+    setPresetsView(CURVES_PRESETS_VIEWS[next]);
   };
 
   const startInspectorSplitterDrag = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -3618,7 +3682,21 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
             </div>
 
             {/* 6. Presets 6-column Grid + Inline Save */}
-            <div className="curves-presets-section">
+            <div className="curves-presets-section" data-view={presetsView}>
+              <button
+                type="button"
+                className="curves-presets-bar"
+                data-dragging={activeSplitter === 'presets' ? 'true' : undefined}
+                title={tx(
+                  'Drag down for a larger graph (presets become small, then hide), up to bring them back. A click goes to the next size.',
+                  'Arraste para baixo para aumentar o gráfico (os presets ficam pequenos e depois somem) e para cima para trazê-los de volta. Um clique passa para o próximo tamanho.',
+                )}
+                aria-label={tx('Size of the curve graph', 'Tamanho do gráfico da curva')}
+                onPointerDown={startPresetsBarDrag}
+                onClick={handlePresetsBarClick}
+                {...blockHtml5DragProps}
+              />
+              {presetsView !== 'hidden' && (
               <div className="curves-presets-grid">
                 {CURVE_BUILTIN_PRESETS.map((preset) => (
                   <PresetCurveCard
@@ -3648,11 +3726,12 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                   aria-label={tx('Save new curve preset', 'Salvar novo preset de curva')}
                   onClick={() => setAddingPreset((v) => !v)}
                 >
-                  <Plus size={15} />
+                  <Plus size={presetsView === 'icons' ? 12 : 15} />
                 </button>
               </div>
+              )}
 
-              {addingPreset && (
+              {addingPreset && presetsView !== 'hidden' && (
                 <form className="curves-preset-inline-form" onSubmit={handleSavePresetSubmit}>
                   <input
                     ref={presetInputRef}

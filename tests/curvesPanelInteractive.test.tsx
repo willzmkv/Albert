@@ -226,6 +226,28 @@ describe('CurvesPanel interactions', () => {
     expect(fireEvent.mouseDown(screen.getByLabelText('Scale'))).toBe(true);
   });
 
+  it('gives the room of the presets to the graph: small images, then hidden, then back', () => {
+    render(<CurvesPanel />);
+    const bar = btn(/Size of the curve graph/);
+    const view = () => document.querySelector('.curves-presets-section')!.getAttribute('data-view');
+    const start = view();
+    fireEvent.click(bar);
+    expect(view()).toBe('icons');
+    expect(screen.getByTitle(/^Snappy/)).toBeTruthy();
+    fireEvent.click(bar);
+    expect(view()).toBe('hidden');
+    expect(screen.queryByTitle(/^Snappy/)).toBeNull();
+    fireEvent.click(bar);
+    expect(view()).toBe('full');
+    fireEvent.pointerDown(bar, { button: 0, pointerId: 1, clientY: 100 });
+    fireEvent.pointerMove(window, { pointerId: 1, clientY: 190 });
+    fireEvent.pointerUp(window, { pointerId: 1, clientY: 190 });
+    fireEvent.click(bar); // the click that ends a drag changes nothing
+    expect(view()).toBe('hidden');
+    fireEvent.click(bar);
+    expect(view()).toBe(start);
+  });
+
   it('zooms with the wheel without scrolling the panel', () => {
     render(<CurvesPanel />);
     const wheel = new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true });

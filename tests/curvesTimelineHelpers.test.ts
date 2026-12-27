@@ -731,6 +731,21 @@ describe('curvesTimelineHelpers', () => {
     expect(wideTall.width).toBe(440);
     expect(wideTall.height).toBe(320);
 
+    // With the presets reduced, the graph takes all the height there is
+    const wideLarge = computeAdaptiveCanvasSize({
+      containerWidth: 1000,
+      stageWidth: 450,
+      editorPaneHeight: 620,
+      paneHeaderHeight: 24,
+      headerHeight: 28,
+      presetsHeight: 10,
+      footerHeight: 36,
+      presetsView: 'hidden',
+    });
+    expect(wideLarge.height).toBe(620 - 24 - 28 - 10 - 36 - 20);
+    expect(normalizeCurvesLayoutPrefs({ presetsView: 'icons' }).presetsView).toBe('icons');
+    expect(normalizeCurvesLayoutPrefs({ presetsView: 'other' })).toEqual(DEFAULT_CURVES_LAYOUT_PREFS);
+
     // Target toggle pills height reserves extra vertical space smoothly without narrowing width
     const withTargetPills = computeAdaptiveCanvasSize({
       containerWidth: 900,

@@ -645,12 +645,18 @@ export function resolveDeleteOrUnbakeAction(opts: {
 
 export type CurvesPaneId = 'inspector' | 'editor';
 export type CurvesLayoutMode = 'split' | 'stacked';
+/** How much room the preset buttons take from the curve graph: image and name, a row of small images, or none. */
+export type CurvesPresetsView = 'full' | 'icons' | 'hidden';
+
+export const CURVES_PRESETS_VIEWS: readonly CurvesPresetsView[] = ['full', 'icons', 'hidden'];
 
 export interface CurvesLayoutPrefs {
   paneOrder: [CurvesPaneId, CurvesPaneId];
   splitRatio: number;
   inspectorRatio: number;
   layoutMode: CurvesLayoutMode;
+  /** Absent means 'full'. */
+  presetsView?: CurvesPresetsView;
   /** 2 once the wider-timeline defaults were applied; prefs without it may still hold the old defaults. */
   layoutVersion?: number;
 }
@@ -755,6 +761,8 @@ export function normalizeCurvesLayoutPrefs(raw: unknown): CurvesLayoutPrefs {
   );
   // Prefs written before the marker that still equal the old defaults were never adjusted by the user: upgrade
   // them once. The marker is stored with the prefs, so a value the user picks later is never rewritten.
+  const presetsView =
+    obj.presetsView === 'icons' || obj.presetsView === 'hidden' ? { presetsView: obj.presetsView as CurvesPresetsView } : {};
   const needsMigration = obj.layoutVersion !== CURRENT_LAYOUT_VERSION;
   if (
     needsMigration &&
@@ -766,10 +774,18 @@ export function normalizeCurvesLayoutPrefs(raw: unknown): CurvesLayoutPrefs {
       splitRatio: DEFAULT_CURVES_LAYOUT_PREFS.splitRatio,
       inspectorRatio: DEFAULT_CURVES_LAYOUT_PREFS.inspectorRatio,
       layoutMode,
+      ...presetsView,
       layoutVersion: CURRENT_LAYOUT_VERSION,
     };
   }
-  return { paneOrder, splitRatio, inspectorRatio, layoutMode, layoutVersion: CURRENT_LAYOUT_VERSION };
+  return {
+    paneOrder,
+    splitRatio,
+    inspectorRatio,
+    layoutMode,
+    ...presetsView,
+    layoutVersion: CURRENT_LAYOUT_VERSION,
+  };
 }
 
 export interface AdaptiveCanvasSizeOptions {
@@ -785,6 +801,9 @@ export interface AdaptiveCanvasSizeOptions {
   addingPreset?: boolean;
   coordsOpen?: boolean;
   layoutMode?: CurvesLayoutMode;
+  presetsView?: CurvesPresetsView;
+  /** Gaps and paddings around the graph, used when it takes all the room there is. */
+  spacingHeight?: number;
 }
 
 export interface AdaptiveCanvasSizeResult {
@@ -814,10 +833,12 @@ export function computeAdaptiveCanvasSize(
     };
   }
 
-  const maxByWidth = Math.max(168, Math.min(620, Math.floor(opts.stageWidth - 10)));
+  // With the presets reduced, the person asked for a larger graph: it takes all the room there is.
+  const large = opts.presetsView === 'icons' || opts.presetsView === 'hidden';
+  const maxByWidth = Math.max(168, Math.min(large ? 1600 : 620, Math.floor(opts.stageWidth - 10)));
   if (!isWide || opts.layoutMode === 'stacked') {
-    const width = Math.max(180, Math.min(520, maxByWidth));
-    const height = Math.max(130, Math.min(280, Math.round(width * 0.78)));
+    const width = Math.max(180, Math.min(large ? 1600 : 520, maxByWidth));
+    const height = Math.max(130, Math.min(large ? 460 : 280, Math.round(width * (large ? 1 : 0.78))));
     return {
       width,
       height,
@@ -851,9 +872,9 @@ export function computeAdaptiveCanvasSize(
         : defaultPresetsH;
     const footerH =
       typeof opts.footerHeight === 'number' && opts.footerHeight > 0 ? opts.footerHeight : 36;
-    const reserved = paneHeaderH + headerH + pillsH + presetsH + footerH + 20;
+    const reserved = paneHeaderH + headerH + pillsH + presetsH + footerH + (large ? (opts.spacingHeight ?? 20) : 20);
     const availableH = Math.max(132, Math.floor(opts.editorPaneHeight - reserved));
-    const maxHeight = Math.min(320, Math.max(148, Math.round(width * 0.9)));
+    const maxHeight = large ? availableH : Math.min(320, Math.max(148, Math.round(width * 0.9)));
     return {
       width,
       height: Math.max(132, Math.min(maxHeight, availableH)),
