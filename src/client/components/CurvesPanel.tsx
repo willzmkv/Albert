@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as d3 from 'd3';
 import {
   ArrowLeftRight,
@@ -34,6 +34,7 @@ import {
 import { resolveTargetTransformComponent, useAlbertStore } from '../state/useAlbertStore';
 import { isKeyboardEditableTarget } from './effectControlsHelpers';
 import { useI18n } from '../useI18n';
+import { useKeepFocus } from '../useKeepFocus';
 import {
   buildMiniCurveSvgPath,
   buildNormalizedPositionFromAxisEdit,
@@ -680,6 +681,23 @@ interface KeyframeDragPreviewState {
   offsetRatio: number;
 }
 
+/**
+ * Ref for an element whose wheel events go to `handler`. React listens to the wheel passively, so its own handlers
+ * cannot keep the panel from scrolling while the timeline zooms.
+ */
+function useActiveWheel(handler: React.MutableRefObject<(e: WheelEvent) => void>): (el: HTMLElement | null) => void {
+  const elRef = useRef<HTMLElement | null>(null);
+  const onWheel = useCallback((e: WheelEvent) => handler.current(e), [handler]);
+  return useCallback(
+    (el) => {
+      elRef.current?.removeEventListener('wheel', onWheel);
+      elRef.current = el;
+      el?.addEventListener('wheel', onWheel, { passive: false });
+    },
+    [onWheel],
+  );
+}
+
 export const CurvesPanel: React.FC<CurvesPanelProps> = ({
   initialMotionMenuOpen = false,
   initialCoordsOpen = false,
@@ -781,6 +799,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
     return w <= 300 ? 'compact-300' : w <= 360 ? 'compact-360' : 'none';
   });
   const rootRef = useRef<HTMLDivElement | null>(null);
+  useKeepFocus(rootRef);
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const motionPaneRef = useRef<HTMLElement | null>(null);
   const editorPaneRef = useRef<HTMLElement | null>(null);
@@ -1970,19 +1989,20 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
     startPanZoomDrag(e, 'pan', jumped);
   };
 
-  const handleTimelineWheel = (e: React.WheelEvent<HTMLElement>) => {
-    if (!hasVideoClip) return;
+  const handleTimelineWheel = (e: WheelEvent) => {
+    const viewportEl = timelineScrollRef.current;
+    if (!hasVideoClip || !viewportEl) return;
     const absX = Math.abs(e.deltaX);
     const absY = Math.abs(e.deltaY);
     if (zoom > 1.01 && absX > absY && absX > 0) {
-      const width = Math.max(120, e.currentTarget.clientWidth);
+      const width = Math.max(120, viewportEl.clientWidth);
       const span = viewWindow.end - viewWindow.start;
       const deltaRatio = (e.deltaX / width) * span;
       setViewWindow((prev) => panTimelineWindow(prev, deltaRatio));
       return;
     }
     if (e.shiftKey && zoom > 1.01 && absY > 0) {
-      const width = Math.max(120, e.currentTarget.clientWidth);
+      const width = Math.max(120, viewportEl.clientWidth);
       const span = viewWindow.end - viewWindow.start;
       const deltaRatio = (e.deltaY / width) * span;
       setViewWindow((prev) => panTimelineWindow(prev, deltaRatio));
@@ -1995,6 +2015,15 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
       setViewWindow((prev) => zoomTimelineWindowAtAnchor(prev, factor, playheadRatio));
     }
   };
+
+  const handleTimelineWheelRef = useRef(handleTimelineWheel);
+  handleTimelineWheelRef.current = handleTimelineWheel;
+  const wheelOnLanes = useActiveWheel(handleTimelineWheelRef);
+  const wheelOnZoomBar = useActiveWheel(handleTimelineWheelRef);
+  const setTimelineViewport = useCallback((el: HTMLDivElement | null) => {
+    timelineScrollRef.current = el;
+    wheelOnLanes(el);
+  }, [wheelOnLanes]);
 
   const zoomTimelineByStep = (factor: number) => {
     if (!hasVideoClip) return;
@@ -2014,6 +2043,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
       opacity: (prev.opacity ?? 0) + 1,
     }));
     setSelectedAnchorTicks(null);
+    setMarqueeAnchorTicksByControl({});
     setApplying(true);
     try {
       await resetCurvesTransformEffect({
@@ -2979,9 +3009,8 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                 {/* Right Column: Synchronized Ruler + 4 Lanes + Unified Pan/Zoom Bar */}
                 <div className="curves-timeline-col">
                   <div
-                    ref={timelineScrollRef}
+                    ref={setTimelineViewport}
                     className="curves-lanes-viewport"
-                    onWheel={handleTimelineWheel}
                   >
                     <div
                       ref={timelineCanvasRef}
@@ -3147,7 +3176,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
                         `Timeline viewport (${zoom.toFixed(1)}x) — wheel or +/- zooms at playhead, drag handles to adjust, or double-click track for 1x`,
                         `Janela da timeline (${zoom.toFixed(1)}x) — roda do mouse ou +/- amplia na agulha, alças ajustam ou clique duplo na barra para 1x`,
                       )}
-                      onWheel={handleTimelineWheel}
+                      ref={wheelOnZoomBar}
                       {...blockHtml5DragProps}
                     >
                       <button
@@ -3735,7 +3764,8 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
       tabIndex={-1}
       className={rootClassName}
       onKeyDown={(e) => handleCurvesRootKeyDown(e)}
-      onPointerDown={(e) => {
+      // In the capture phase: the timeline stops the event, and without focus here the Delete key does nothing.
+      onPointerDownCapture={(e) => {
         if (!isKeyboardEditableTarget(e.target)) {
           rootRef.current?.focus({ preventScroll: true });
         }

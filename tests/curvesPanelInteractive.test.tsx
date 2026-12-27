@@ -207,6 +207,32 @@ describe('CurvesPanel interactions', () => {
     await vi.waitFor(() => expect(fn.removeCurvesTransformKeyframe.mock.calls.length + fn.removeCurvesTransformKeyframes.mock.calls.length).toBe(1));
   });
 
+  it('takes the focus when the timeline is pressed, so that Delete works after a box selection', () => {
+    render(<CurvesPanel />);
+    const root = document.querySelector('.curves-root') as HTMLElement;
+    const lane = document.querySelector('.curves-track-lane') as HTMLElement;
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.pointerDown(lane, { button: 0, pointerId: 1, clientX: 10, clientY: 10 });
+    expect(document.activeElement).toBe(root);
+    fireEvent.pointerUp(lane, { button: 0, pointerId: 1, clientX: 10, clientY: 10 });
+  });
+
+  it('keeps the focus on the panel when a button is pressed, since most turn off while the panel works', () => {
+    render(<CurvesPanel />);
+    const del = btn(/Delete selected keyframes/);
+    fireEvent.pointerDown(del, { button: 0, pointerId: 1 });
+    expect(fireEvent.mouseDown(del)).toBe(false); // false: the browser does not move the focus to the button
+    expect(document.activeElement).toBe(document.querySelector('.curves-root'));
+    expect(fireEvent.mouseDown(screen.getByLabelText('Scale'))).toBe(true);
+  });
+
+  it('zooms with the wheel without scrolling the panel', () => {
+    render(<CurvesPanel />);
+    const wheel = new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true });
+    fireEvent(document.querySelector('.curves-lanes-viewport') as HTMLElement, wheel);
+    expect(wheel.defaultPrevented).toBe(true);
+  });
+
   it('previews the active segment on Premiere and stops the preview', async () => {
     render(<CurvesPanel />);
     fireEvent.click(screen.getByTitle(/Continuously scrub this segment/));

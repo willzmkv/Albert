@@ -59,6 +59,7 @@ import type { PausedEffect } from '../../shared/pausedEffects';
 // Survives tab switches (the panel unmounts when its tab is not active).
 let lastEcScrollTop = 0;
 import { useI18n } from '../useI18n';
+import { useKeepFocus } from '../useKeepFocus';
 
 export interface EffectControlsPanelProps {
   /** Override visibility detection when hosted inside WorkspaceGroupPane (split/tabs). */
@@ -171,6 +172,7 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
   const dragEnterDepthRef = useRef<number>(0);
 
   const panelRef = useRef<HTMLDivElement | null>(null);
+  useKeepFocus(panelRef);
   const lastClipIdRef = useRef<string | null>(null);
   const lastCompIndicesRef = useRef<Set<number>>(new Set());
   const dragGhostRef = useRef<HTMLDivElement | null>(null);
@@ -225,6 +227,7 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
 
   const handleSelectKeyframe = (kfId: string, additive: boolean, offsetRatio?: number) => {
     focusPanel();
+    setSelectedCompIndex(null); // Delete is for the keyframe now: pressed twice, it must not remove the effect.
     setSelectedKfIds((prev) => toggleEffectKeyframeSelection(prev, kfId, additive));
     if (!additive && typeof offsetRatio === 'number' && Number.isFinite(offsetRatio)) {
       void scrubClipPlayhead(clamp01(offsetRatio));
@@ -500,7 +503,8 @@ export const EffectControlsPanel: React.FC<EffectControlsPanelProps> = ({
       tabIndex={-1}
       className={`effects-container effect-controls-panel ${effectDropActive ? 'ec-external-drop-active' : ''}`}
       onKeyDown={(e) => handlePanelKeyDown(e)}
-      onPointerDown={(e) => {
+      // In the capture phase: the timeline stops the event, and without focus here the Delete key does nothing.
+      onPointerDownCapture={(e) => {
         if (!isKeyboardEditableTarget(e.target)) {
           focusPanel();
         }
@@ -1262,14 +1266,14 @@ const EffectKeyframeCurveSvg: React.FC<{
                   stroke={strokeColor}
                   strokeWidth={pt.outOfTrim || isSelected || isDragging ? '1.2' : '0.9'}
                   onPointerDown={(e) => handlePointPointerDown(e, ch.min, ch.max, pt)}
-                >
-                  <title>
-                    {tx(
+                  // An attribute, not a <title> child: see tooltips.ts.
+                  {...{
+                    title: tx(
                       `${ch.label}: ${valLabel} | t=${pt.relSeconds.toFixed(2)}s${trimTag} — click to select, drag to edit or press Delete`,
                       `${ch.label}: ${valLabel} | t=${pt.relSeconds.toFixed(2)}s${trimTag} — clique para selecionar, arraste para editar ou pressione Delete`,
-                    )}
-                  </title>
-                </rect>
+                    ),
+                  }}
+                />
               );
             }),
           )}
@@ -1688,6 +1692,31 @@ interface EffectParamControlProps {
   onOpenCurves: () => void;
 }
 
+/** A number field that shows what is being typed, so that it can be emptied or hold a lone "-" for a moment. */
+const NumberField: React.FC<Omit<React.InputHTMLAttributes<HTMLInputElement>, 'value'> & { value: number }> = ({
+  value,
+  onChange,
+  onBlur,
+  ...rest
+}) => {
+  const [typed, setTyped] = useState<string | null>(null);
+  return (
+    <input
+      {...rest}
+      type="number"
+      value={typed ?? value}
+      onChange={(e) => {
+        setTyped(e.target.value);
+        onChange?.(e);
+      }}
+      onBlur={(e) => {
+        setTyped(null);
+        onBlur?.(e);
+      }}
+    />
+  );
+};
+
 const EffectParamControl: React.FC<EffectParamControlProps> = ({
   stateKey,
   componentMatchName,
@@ -1960,8 +1989,7 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
               )}
 
               {param.kind === 'number' && !isBlendMode && (
-                <input
-                  type="number"
+                <NumberField
                   step={bounds.step}
                   className="ec-val-input"
                   value={fmt(numVal, 2)}
@@ -2003,8 +2031,7 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
 
               {pt && (
                 <>
-                  <input
-                    type="number"
+                  <NumberField
                     step={1}
                     className="ec-val-input"
                     aria-label={`${param.displayName} X (px)`}
@@ -2017,8 +2044,7 @@ const EffectParamControl: React.FC<EffectParamControlProps> = ({
                     }}
                     {...blockHtml5DragProps}
                   />
-                  <input
-                    type="number"
+                  <NumberField
                     step={1}
                     className="ec-val-input"
                     aria-label={`${param.displayName} Y (px)`}

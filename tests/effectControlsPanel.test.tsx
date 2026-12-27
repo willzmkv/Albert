@@ -82,6 +82,45 @@ describe('EffectControlsPanel keyboard handling', () => {
     expect(removeClipEffect).toHaveBeenCalledWith(1);
   });
 
+  it('selecting a keyframe unselects the effect, so that a second Delete cannot remove it', () => {
+    const blur = {
+      ...comp(1, 'Blur'),
+      properties: [
+        {
+          paramIndex: 0,
+          displayName: 'Amount',
+          kind: 'number' as const,
+          value: 5,
+          isTimeVarying: true,
+          keyCount: 1,
+          keyframes: [{ ticks: '1000', offsetRatio: 0.5, relSeconds: 2.5, value: 5, interp: 0 }],
+        },
+      ],
+    };
+    useAlbertStore.setState({
+      scrubClipPlayhead: async () => undefined,
+      clipEffectsState: { ...useAlbertStore.getState().clipEffectsState!, components: [blur] },
+    } as never);
+    render(<EffectControlsPanel isVisibleInWorkspace />);
+    select('Blur');
+    expect(card('Blur').className).toContain('ec-card-selected');
+    if (!document.querySelector('.ec-kf-diamond')) select('Blur');
+    const kf = document.querySelector('.ec-kf-diamond') as HTMLElement;
+    fireEvent.pointerDown(kf, { button: 0, clientX: 5, clientY: 5 });
+    fireEvent.pointerUp(window, { button: 0, clientX: 5, clientY: 5 });
+    expect(document.activeElement).toBe(panel());
+    fireEvent.keyDown(panel(), { key: 'Delete' });
+    fireEvent.keyDown(panel(), { key: 'Delete' });
+    expect(useAlbertStore.getState().removeClipEffectKeyframes).toHaveBeenCalledTimes(1);
+    expect(removeClipEffect).not.toHaveBeenCalled();
+    const field = document.querySelector('.ec-val-input') as HTMLInputElement;
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: '' } });
+    expect(field.value).toBe('');
+    fireEvent.blur(field);
+    expect(field.value).toBe('5');
+  });
+
   it('never deletes a built-in effect (Motion)', () => {
     render(<EffectControlsPanel isVisibleInWorkspace />);
     select('Motion');
