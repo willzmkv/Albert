@@ -1,4 +1,5 @@
 #include "AlbertControlSurface.hpp"
+#include "NativeModule.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -308,6 +309,7 @@ SPErr AlbertControlSurface::Update() {
   unsigned long long count = mUpdateCounter.fetch_add(1) + 1;
   if (!mInitialUpdateLogged) {
     mInitialUpdateLogged = true;
+    StartNativeModule();
     WriteStatusFile(mHostCommandSuite != nullptr);
   }
   DrainPendingExecJobsOnMainThread();
@@ -467,7 +469,8 @@ void AlbertControlSurface::WriteStatusFile(bool connected, const std::string& la
       mUpdateCounter.load(),
       mCommandCount.load(),
       adjCopy,
-      lastError);
+      lastError,
+      NativeModuleStatus());
   WriteAtomicTextFileW(dir, L"status.json", json);
 }
 
@@ -862,7 +865,9 @@ void AlbertControlSurface::HandleSinglePipeClient(HANDLE pipeHandle) {
         mUpdateCounter.load(),
         mCommandCount.load(),
         adjCopy,
-        suiteReady ? "" : "HostCommandSuite unavailable");
+        suiteReady ? "" : "HostCommandSuite unavailable",
+        NativeModuleStatus(),
+        NativeModuleLastError());
   } else {
     auto job = std::make_shared<PendingExecJob>();
     job->request = req;

@@ -181,7 +181,8 @@ inline std::string BuildStatusJson(
     unsigned long long updateCounter,
     unsigned int commandCount,
     const std::vector<DiscoveredCommand>& adjCommands,
-    const std::string& lastError = "") {
+    const std::string& lastError = "",
+    const std::string& nativeStatus = "") {
   std::ostringstream oss;
   oss << "{\"version\":1"
       << ",\"pluginId\":\"Albert.ControlSurface\""
@@ -193,6 +194,9 @@ inline std::string BuildStatusJson(
       << ",\"matchedAdjustmentCommands\":" << BuildDiscoveredContextsJson(adjCommands);
   if (!lastError.empty()) {
     oss << ",\"lastError\":\"" << JsonEscape(lastError) << "\"";
+  }
+  if (!nativeStatus.empty()) {
+    oss << ",\"native\":\"" << JsonEscape(nativeStatus) << "\"";
   }
   oss << "}\n";
   return oss.str();
@@ -208,7 +212,9 @@ inline std::string BuildExecAckJson(
     unsigned long long updateCounter,
     unsigned int commandCount,
     const std::vector<DiscoveredCommand>& adjCommands,
-    const std::string& errorMessage = "") {
+    const std::string& errorMessage = "",
+    const std::string& nativeStatus = "",
+    const std::string& nativeError = "") {
   std::ostringstream oss;
   oss << "{\"ok\":" << (ok ? "true" : "false")
       << ",\"id\":\"" << JsonEscape(id) << "\""
@@ -223,6 +229,12 @@ inline std::string BuildExecAckJson(
       << ",\"matchedAdjustmentCommands\":" << BuildDiscoveredContextsJson(adjCommands);
   if (!errorMessage.empty()) {
     oss << ",\"error\":\"" << JsonEscape(errorMessage) << "\"";
+  }
+  if (!nativeStatus.empty()) {
+    oss << ",\"native\":\"" << JsonEscape(nativeStatus) << "\"";
+  }
+  if (!nativeError.empty()) {
+    oss << ",\"nativeError\":\"" << JsonEscape(nativeError) << "\"";
   }
   oss << "}\n";
   return oss.str();

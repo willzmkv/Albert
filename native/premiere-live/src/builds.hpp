@@ -1,0 +1,61 @@
+#pragma once
+// Everything that depends on one exact build of Premiere Pro. A build that is
+// not listed here gets no native feature at all.
+// tools/check-build.mjs verifies this table against an installed Premiere.
+#include <stdint.h>
+
+namespace albert_live {
+
+enum CodeId {
+  kScriptGetValueAtKey,
+  kScriptReturnNumber,
+  kScriptArgumentTime,
+  kRuntimeCast,
+  kLockCreate,
+  kLockEnter,
+  kLockLeave,
+  kCompoundCreate,
+  kCompoundQuery,
+  kCompoundAsAction,
+  kKeyframeOwnerFromParam,
+  kUndoOwnerFromParam,
+  kUndoExecute,
+  kPointKeyframeInit,
+  kKeyframeCreate,
+  kCodeCount
+};
+
+struct CodeEntry {
+  CodeId id;
+  uint32_t rva;
+  uint8_t bytes[24];
+};
+
+enum TableId { kKeyDouble, kKeyFloat, kKeyUInt, kKeyInt, kKeyPoint, kTableCount };
+
+struct TableEntry {
+  TableId id;
+  uint32_t rva;
+  const char* rttiPrefix;
+};
+
+struct TypeEntry {
+  uint32_t rva;
+  const char* name;
+};
+
+struct PremiereBuild {
+  const char* version;
+  uint32_t timestamp;
+  CodeEntry code[kCodeCount];
+  TableEntry tables[kTableCount];
+  TypeEntry scriptObject;
+  TypeEntry liveParam;
+  uint32_t compoundClass;
+  uint32_t scriptHookBytes;
+};
+
+extern const PremiereBuild kBuilds[];
+extern const int kBuildCount;
+
+}  // namespace albert_live

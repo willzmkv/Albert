@@ -4,7 +4,9 @@ project(AlbertControlSurface VERSION 1.0.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-set(PR_SDK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../bricks-importer/sdk/Premiere Pro 27.0 C++ SDK")
+if(NOT DEFINED PR_SDK_ROOT)
+  set(PR_SDK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../bricks-importer/sdk/Premiere Pro 27.0 C++ SDK")
+endif()
 if(NOT EXISTS "${PR_SDK_ROOT}/Examples/Headers/adobesdk/controlsurface/ControlSurfaceTypes.h")
   message(FATAL_ERROR "Premiere Pro 27.0 C++ SDK headers not found under ${PR_SDK_ROOT}")
 endif()
@@ -15,6 +17,8 @@ add_library(Albert_ControlSurface SHARED
   src/AlbertControlSurfacePlugin.cpp
   src/AlbertControlSurface.cpp
   src/AlbertControlSurface.hpp
+  src/NativeModule.cpp
+  src/NativeModule.hpp
   src/PipeProtocol.hpp
   "${SDK_WRAPPER_DIR}/ControlSurfaceBase.cpp"
   "${SDK_WRAPPER_DIR}/ControlSurfaceCommandBase.cpp"
