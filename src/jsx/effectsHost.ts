@@ -923,6 +923,8 @@ function inferMissingInterpFromSamplesEs3(
 
   var tolMatch = kind === 'point2d' ? 1e-5 : 1e-4;
   var tolLinear = kind === 'point2d' ? 5e-5 : 1e-3;
+  // Premiere jumps over a step of a fraction of a pixel, which would read as Hold.
+  var tolStep = kind === 'point2d' ? 3e-4 : tolMatch;
   var fracs = [0.25, 0.5, 0.85];
   var holdSegments = 0;
   var otherSegments = 0;
@@ -938,7 +940,7 @@ function inferMissingInterpFromSamplesEs3(
 
     var v0 = toNumericVecEs3(cur.value, kind);
     var v1 = toNumericVecEs3(nxt.value, kind);
-    if (!v0 || !v1 || numericVecsCloseEs3(v0, v1, tolMatch)) continue;
+    if (!v0 || !v1 || numericVecsCloseEs3(v0, v1, tolStep)) continue;
 
     var allMatchStart = true;
     var allMatchLinear = true;

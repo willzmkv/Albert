@@ -204,14 +204,13 @@ function isLinearSampleKey(interp: number | undefined): boolean {
   return interp === undefined || interp === 0;
 }
 
-const BEZIER_INTERP = 5;
-
 /**
- * Premiere bends the path of a point (Position) at every key, in proportion to the neighbours. Where a curve is slow,
- * near its ends, the bend is longer than the step between two frames, and those frames read as Bezier.
+ * The mode of a point (Position) is read from the path between two keys, and between two frames that says nothing:
+ * Premiere bends the path at every key, further than the step where the curve is slow (reads as Bezier), and jumps
+ * over steps of a fraction of a pixel (reads as Hold). Only the values tell whether such a frame belongs to a curve.
  */
-function isBentFrame(kf: ReconcilableKeyframe): boolean {
-  return kf.interp === BEZIER_INTERP && Array.isArray(kf.value);
+function isMisreadFrame(kf: ReconcilableKeyframe): boolean {
+  return Array.isArray(kf.value) && !isLinearSampleKey(kf.interp);
 }
 
 function stepLength(a: unknown, b: unknown): number {
@@ -295,7 +294,7 @@ function findValidatedSegmentEndIndex<T extends ReconcilableKeyframe>(
         for (let m = startIdx + 1; m < j; m++) {
           const midEntry = sorted[m];
           if (
-            (!isLinearSampleKey(midEntry.kf.interp) && !isBentFrame(midEntry.kf)) ||
+            (!isLinearSampleKey(midEntry.kf.interp) && !isMisreadFrame(midEntry.kf)) ||
             !Number.isFinite(midEntry.ticksNum) ||
             midEntry.ticksNum <= startNum ||
             midEntry.ticksNum >= endNum
@@ -561,20 +560,17 @@ export function reconcileWithExternalDenseCollapse<T extends ReconcilableKeyfram
     // Check if an untracked dense run starts at index i
     let runEnd = i;
     let sawLinear = false;
-    let inBentTail = false;
+    let inSlowTail = false;
     while (runEnd < baseSegments.length && isTightEdge(runEnd)) {
       if (runEnd > i) {
         const kf = anchors[runEnd];
         const isLinear = isLinearSampleKey(kf.interp);
-        if (!isLinear && !isBentFrame(kf)) break;
-        // Bent frames at the end of a curve get closer and closer; the key where they stop doing so is its end.
-        if (sawLinear && !isLinear) inBentTail = true;
-        if (
-          inBentTail &&
-          stepLength(kf.value, anchors[runEnd + 1].value) >= stepLength(anchors[runEnd - 1].value, kf.value)
-        ) {
-          break;
-        }
+        if (!isLinear && !isMisreadFrame(kf)) break;
+        // Frames at the end of a curve get closer and closer; the key where they stop doing so is its end.
+        const slowing =
+          stepLength(kf.value, anchors[runEnd + 1].value) < stepLength(anchors[runEnd - 1].value, kf.value);
+        if (inSlowTail && !slowing) break;
+        if (sawLinear && !isLinear && slowing) inSlowTail = true;
         if (isLinear) sawLinear = true;
       }
       runEnd++;

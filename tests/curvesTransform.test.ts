@@ -227,12 +227,10 @@ describe('curvesTransform', () => {
     expect(fallbackValue.anchors).toHaveLength(validDomKeys.length);
     expect(fallbackValue.segments.every((s) => s.appliedCurve === undefined)).toBe(true);
 
-    // External Premiere edit introducing a non-linear Bezier key inside segment -> fallback to raw DOM keys
-    const editedMidInterp = validDomKeys.slice();
-    editedMidInterp[3] = { ...editedMidInterp[3], interp: 4 };
-    const fallbackInterp = reconcileParamKeyframesWithCurveMeta(editedMidInterp, meta);
-    expect(fallbackInterp.anchors).toHaveLength(validDomKeys.length);
-    expect(fallbackInterp.segments.every((s) => s.appliedCurve === undefined)).toBe(true);
+    // The mode of a Position frame says nothing (see isMisreadFrame): with the same values it is still the curve
+    const otherMidInterp = validDomKeys.slice();
+    otherMidInterp[3] = { ...otherMidInterp[3], interp: 4 };
+    expect(reconcileParamKeyframesWithCurveMeta(otherMidInterp, meta).anchors).toHaveLength(2);
   });
 
   it('returns raw DOM keys and unannotated segments when metaRecord is absent', () => {
@@ -600,6 +598,17 @@ describe('curvesTransform', () => {
     const untracked = reconcileWithExternalDenseCollapse(keys, undefined, tpf);
     expect(untracked.anchors.map((k) => k.ticks)).toEqual(wanted);
     expect(untracked.segments.map((s) => Boolean(s.isExternalDense))).toEqual([true, true, false]);
+  });
+
+  it('shows a slow, short Position curve as its two keyframes', () => {
+    // Vertical position and mode of each frame, as read in Premiere from a move of 17 pixels in a 4K sequence.
+    const frames = [0.5, 0.4999745, 0.49991815, 0.49982488, 0.49968691, 0.49949405, 0.49923315, 0.49888775, 0.4984395, 0.49787464, 0.49720002, 0.49646153, 0.49573394, 0.49507795, 0.4945171, 0.49404891, 0.49366124, 0.49334084, 0.49307618, 0.49285788, 0.4926785, 0.49253214, 0.49241408, 0.49232055, 0.49224845, 0.49219526, 0.49215886, 0.49213748, 0.49212962];
+    const modes = [4, 4, 4, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 5, 5, 5, 0, 0, 0, 4, 0];
+    const keys = frames.map((y, i) => ({ ticks: String(i * 8471331994), value: [0.5, y], interp: modes[i] }));
+    const res = reconcileWithExternalDenseCollapse(keys, undefined, 8471331994);
+    expect(res.anchors).toEqual([keys[0], keys[keys.length - 1]]);
+    const linearFirst = keys.map((k, i) => (i === 1 ? { ...k, interp: 0 } : k));
+    expect(reconcileWithExternalDenseCollapse(linearFirst, undefined, 8471331994).anchors).toHaveLength(2);
   });
 
   it('collapses untracked >=5-key dense external/Smoothify runs into 2 endpoint anchors without disturbing tracked or <=4-key runs', () => {
