@@ -30,6 +30,7 @@ import * as fontEnumerator from '../src/node/fontEnumerator';
 import {
   makeCurveMetaKey,
   resolveTargetTransformComponent,
+  trayForInsert,
   useAlbertStore,
 } from '../src/client/state/useAlbertStore';
 import { createSinglePaneWorkspace, getGroupOrder, getPaneTitleForTab } from '../src/client/workspace/workspaceTree';
@@ -4856,8 +4857,8 @@ describe('useAlbertStore Etapa 4 Valet, Trays & Updater Actions', () => {
       useAlbertStore.setState({ config: { ...prevConfig, bricksEnabled: false } });
       expect(st.prepareTrayBricksDrag(tray)).toBeNull();
 
-      // Enabled: creates 0.034s .albertbricks file with hasVideo/hasAudio
-      useAlbertStore.setState({ config: { ...prevConfig, bricksEnabled: true } });
+      // Enabled: creates an .albertbricks file as long as the Tray (1 s at 30 fps) with hasVideo/hasAudio
+      useAlbertStore.setState({ config: { ...prevConfig, bricksEnabled: true, includeAudioOnInsert: true } });
       const bricks1 = st.prepareTrayBricksDrag(tray);
       expect(bricks1).toBeTruthy();
       expect(fs.existsSync(bricks1!)).toBe(true);
@@ -4867,8 +4868,23 @@ describe('useAlbertStore Etapa 4 Valet, Trays & Updater Actions', () => {
       expect(parsed1.streams[0]).toMatchObject({
         hasVideo: true,
         hasAudio: true,
-        videoFrameCount: 1,
+        videoFrameCount: 30,
       });
+
+      // "With Audio" off: neither the placeholder nor the Tray that goes to Premiere has sound
+      useAlbertStore.setState({ config: { ...prevConfig, bricksEnabled: true, includeAudioOnInsert: false } });
+      const silent = st.prepareTrayBricksDrag(tray)!;
+      expect(JSON.parse(fs.readFileSync(silent, 'utf8')).streams[0]).toMatchObject({ hasVideo: true, hasAudio: false });
+      dropSpy.mockResolvedValueOnce({ ok: true, dropped: false, insertedCount: 0, skippedClips: [], warnings: [] });
+      await st.finishTrayBricksDrop({ tray, tempBricksPath: silent, droppedInsideAlbert: false });
+      const sent = dropSpy.mock.calls[0][0];
+      expect(sent.tray!.clips.map((c) => c.id)).toEqual(['c-vid']);
+      expect(sent.fullLengthBlock).toBe(true);
+      expect(tray.clips).toHaveLength(2);
+      const onlySound = { ...tray, clips: [tray.clips[1]] };
+      expect(trayForInsert(onlySound, false)).toBe(onlySound);
+      dropSpy.mockClear();
+      useAlbertStore.setState({ config: { ...prevConfig, bricksEnabled: true, includeAudioOnInsert: true } });
 
       // 1. droppedInsideAlbert: skips hostApi.dropBricksTray and cleans temp file
       await st.finishTrayBricksDrop({

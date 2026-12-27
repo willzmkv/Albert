@@ -4541,19 +4541,24 @@ function resolvePlacementContextFromOpts(
         if (cEndTk > trayTotalTicks) trayTotalTicks = cEndTk;
       }
     }
-    var snapRadiusTicks = effIsDrop
-      ? Math.max(Math.round(0.6 * HOST_TICKS_PER_SEC), Math.round(trayTotalTicks / 2))
-      : Math.round(HOST_TICKS_PER_SEC * 0.25);
+    // The dragged block had the length of the Tray, so its cut goes to a cut that the block covers, or stays in place.
+    var fullBlock = effIsDrop && opts.fullLengthBlock === true;
+    var snapRadiusTicks = Math.round(HOST_TICKS_PER_SEC * 0.25);
+    if (fullBlock) {
+      snapRadiusTicks = Math.round(trayTotalTicks / 2);
+    } else if (effIsDrop) {
+      snapRadiusTicks = Math.max(Math.round(0.6 * HOST_TICKS_PER_SEC), Math.round(trayTotalTicks / 2));
+    }
     var cutRes = resolveTransitionCutAnchorTicks(
       seq,
-      baseRefTicks,
+      fullBlock ? baseRefTicks + cutOffsetTicks : baseRefTicks,
       cutOffsetTicks,
       trayTotalTicks,
       snapRadiusTicks,
       prePlacedExcludedRefs
     );
-    anchorTicks = cutRes.anchorTicks;
-    if (effIsDrop && !cutRes.snapped) {
+    anchorTicks = fullBlock && !cutRes.snapped ? baseRefTicks : cutRes.anchorTicks;
+    if (effIsDrop && !fullBlock && !cutRes.snapped) {
       warnings.push(
         'Nenhum corte pr\u00f3ximo ao ponto de drop; Tray inserido na posi\u00e7\u00e3o solta.'
       );
@@ -5169,7 +5174,8 @@ export function dropBricksTrayAction(rawOpts: unknown): Record<string, unknown> 
   if (anchor.hasVideoHit) forcedDropTracks.videoTrack = anchor.foundVTrack;
   if (anchor.hasAudioHit) forcedDropTracks.audioTrack = anchor.foundATrack;
 
-  var res = insertTraySelectionCore(opts, anchor.dropCenterTicks, true, forcedDropTracks);
+  var dropTicks = opts.fullLengthBlock === true ? Number(anchor.foundStartTicks) : anchor.dropCenterTicks;
+  var res = insertTraySelectionCore(opts, dropTicks, true, forcedDropTracks);
   res.dropped = true;
   return res;
 }

@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, createEvent, fireEvent, render, screen, within } from '@testing-library/react';
 import { PlatesPanel } from '../src/client/components/PlatesPanel';
 import { useAlbertStore } from '../src/client/state/useAlbertStore';
+import { resetNativeAssetDragForTests } from '../src/client/workspace/assetDragBridge';
+import * as controlSurface from '../src/node/controlSurfaceClient';
 
 const comp = (displayName: string, matchName = displayName, params = 2) => ({
   displayName,
@@ -649,6 +651,38 @@ describe('PlatesPanel', () => {
         openFolder();
         expect(card('Glow pop').getAttribute('draggable')).toBe('false');
         openFolder();
+      });
+
+      it('is draggable through the native module while Bricks is off', () => {
+        withTrays();
+        useAlbertStore.setState({ config: { ...useAlbertStore.getState().config, bricksEnabled: false } } as never);
+        fn.prepareTrayBricksDrag.mockReturnValue('C:\\tmp\\tray.albertbricks');
+        const ready = vi.spyOn(controlSurface, 'readControlSurfaceStatus').mockReturnValue({ native: 'library drag', pid: process.pid } as never);
+        resetNativeAssetDragForTests();
+        try {
+          render(<PlatesPanel />);
+          openFolder();
+          const el = card('Glow pop');
+          expect(el.getAttribute('draggable')).toBe('true');
+          const data = { setData: vi.fn(), setDragImage: vi.fn(), effectAllowed: '', dropEffect: '' };
+          fireEvent(el, createEvent.dragStart(el, { dataTransfer: data }));
+          expect(data.setData).toHaveBeenCalledWith('application/x-albert-asset', 'media\nC:\\tmp\\tray.albertbricks');
+          fireEvent.dragEnd(el);
+          openFolder();
+        } finally {
+          ready.mockRestore();
+          resetNativeAssetDragForTests();
+        }
+      });
+
+      it('has a "With Audio" option, shared with the library', () => {
+        withTrays();
+        useAlbertStore.setState({ config: { ...useAlbertStore.getState().config, includeAudioOnInsert: true } } as never);
+        render(<PlatesPanel />);
+        const box = screen.getByRole('checkbox', { name: /With Audio|Com Áudio/ }) as HTMLInputElement;
+        expect(box.checked).toBe(true);
+        fireEvent.click(box);
+        expect(useAlbertStore.getState().config.includeAudioOnInsert).toBe(false);
       });
 
       it('hands Premiere a Bricks file and has the host place the Tray when it is dropped outside Albert', () => {

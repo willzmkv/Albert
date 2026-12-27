@@ -229,6 +229,7 @@ import {
   type WorkspacePresetId,
 } from '../workspace/workspaceTree';
 import type { WorkspaceCommand } from '../workspace/workspaceCommands';
+import { isNativeAssetDragReady } from '../workspace/assetDragBridge';
 import { coalesce } from '../coalesce';
 import {
   buildComponentResetParams,
@@ -3304,6 +3305,17 @@ async function inspectActiveSelectionKeyframesViaUxp(): Promise<UxpInspectedClip
   }
 }
 
+/** The Tray without its sounds, when "With Audio" is off. A Tray that is only sound stays as it is. */
+export function trayForInsert(tray: TrayItem, withAudio: boolean): TrayItem {
+  const clips = tray.clips.filter((c) => !c.isAudio);
+  return withAudio || clips.length === 0 || clips.length === tray.clips.length ? tray : { ...tray, clips, audioClipCount: 0 };
+}
+
+/** The timeline takes placeholders by either route: the Bricks option, or the native module. */
+function canDragPlaceholders(get: () => AlbertStoreState): boolean {
+  return Boolean(get().config.bricksEnabled) || isNativeAssetDragReady();
+}
+
 async function executeTrayHostAction(
   set: (partial: Partial<AlbertStoreState>) => void,
   get: () => AlbertStoreState,
@@ -3318,11 +3330,13 @@ async function executeTrayHostAction(
   },
 ): Promise<void> {
   const lang = get().config.language;
+  const tray =
+    opts.insertOpts.action === 'apply' ? opts.tray : trayForInsert(opts.tray, get().config.includeAudioOnInsert);
   const cacheDir = resolveTrayCacheDir();
   set({ traysBusy: true, traysError: null, traysWarning: null });
   try {
     const needsControlSurfaceAdj =
-      opts.insertOpts.action !== 'apply' && trayHasAdjustmentLayerMogrt(opts.tray);
+      opts.insertOpts.action !== 'apply' && trayHasAdjustmentLayerMogrt(tray);
 
     if (needsControlSurfaceAdj) {
       const ping = await pingControlSurface(600);
@@ -3367,11 +3381,11 @@ async function executeTrayHostAction(
     const prep =
       opts.insertOpts.action === 'apply'
         ? { syntheticPathsByKey: {}, packagedMogrtPathsByKey: {}, warnings: [] }
-        : await prepareTrayInsertResources(opts.tray, cacheDir, lang);
+        : await prepareTrayInsertResources(tray, cacheDir, lang);
     const mergedPrepWarnings = [...prep.warnings];
 
     const res = await opts.invoke({
-      tray: opts.tray,
+      tray,
       options: opts.insertOpts,
       ...(Object.keys(prep.syntheticPathsByKey).length > 0
         ? { syntheticPathsByKey: prep.syntheticPathsByKey }
@@ -3379,7 +3393,7 @@ async function executeTrayHostAction(
       ...(Object.keys(prep.packagedMogrtPathsByKey).length > 0
         ? { packagedMogrtPathsByKey: prep.packagedMogrtPathsByKey }
         : {}),
-      ...(opts.isDrop ? { isDropContext: true } : {}),
+      ...(opts.isDrop ? { isDropContext: true, fullLengthBlock: true } : {}),
       ...(needsControlSurfaceAdj ? { allowPendingAdjustmentLayer: true } : {}),
       exactCurve: get().config.conciergeExactCurve,
     });
@@ -3420,7 +3434,7 @@ async function executeTrayHostAction(
     }
 
     const action = res.mode ?? opts.insertOpts.action;
-    const feedback = summarizeTrayFeedback(opts.tray.name, action, res, mergedPrepWarnings, lang);
+    const feedback = summarizeTrayFeedback(tray.name, action, res, mergedPrepWarnings, lang);
     set({
       traysStatus: feedback.traysStatus,
       traysError: feedback.traysError,
@@ -6836,8 +6850,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
   setTransitionEdge: (transitionEdge) => set({ transitionEdge }),
 
   prepareEffectBricksDrag: ({ label, hasVideo, hasAudio }) => {
-    const { config } = get();
-    if (!config.bricksEnabled) return null;
+    if (!canDragPlaceholders(get)) return null;
     const backend = getBackend();
     if (!backend) return null;
     return createBricksTempFile({
@@ -9033,9 +9046,10 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     });
   },
 
-  prepareTrayBricksDrag: (tray) => {
+  prepareTrayBricksDrag: (source) => {
     const { config } = get();
-    if (!config.bricksEnabled) return null;
+    if (!canDragPlaceholders(get)) return null;
+    const tray = trayForInsert(source, config.includeAudioOnInsert);
     const backend = getBackend();
     if (!backend) return null;
     const hasVideo = tray.videoClipCount > 0 || tray.clips.some((c) => !c.isAudio);
@@ -9044,7 +9058,7 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
     return createBricksTempFile({
       tempDir: backend.cfg.getTempDir(),
       label: tray.name || 'AlbertTray',
-      durationSeconds: 0.034,
+      durationSeconds: Math.max(0.034, Number(tray.totalDurationTicks) / TICKS_PER_SECOND || 0),
       hasVideo,
       hasAudio,
     });

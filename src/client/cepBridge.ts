@@ -881,6 +881,8 @@ export interface TrayInsertHostPayload {
   forcedDropTracks?: { videoTrack?: number; audioTrack?: number };
   isDropContext?: boolean;
   isDrop?: boolean;
+  /** The dropped placeholder had the length of the Tray: the clips go exactly where it was. */
+  fullLengthBlock?: boolean;
   uxpWarnings?: string[];
   exactCurve?: boolean;
   allowPendingAdjustmentLayer?: boolean;
@@ -920,6 +922,7 @@ async function callTrayHostWithTempFallback<T>(
         forcedDropTracks: payload.forcedDropTracks,
         isDropContext: payload.isDropContext,
         isDrop: payload.isDrop,
+        fullLengthBlock: payload.fullLengthBlock,
         uxpWarnings: payload.uxpWarnings,
         exactCurve: payload.exactCurve,
         allowPendingAdjustmentLayer: payload.allowPendingAdjustmentLayer,
@@ -941,6 +944,7 @@ async function callTrayHostWithTempFallback<T>(
             forcedDropTracks: payload.forcedDropTracks,
             isDropContext: payload.isDropContext,
             isDrop: payload.isDrop,
+            fullLengthBlock: payload.fullLengthBlock,
             uxpWarnings: payload.uxpWarnings,
             exactCurve: payload.exactCurve,
             allowPendingAdjustmentLayer: payload.allowPendingAdjustmentLayer,
@@ -957,6 +961,7 @@ async function callTrayHostWithTempFallback<T>(
                 forcedDropTracks: payload.forcedDropTracks,
                 isDropContext: payload.isDropContext,
                 isDrop: payload.isDrop,
+                fullLengthBlock: payload.fullLengthBlock,
                 exactCurve: payload.exactCurve,
                 allowPendingAdjustmentLayer: payload.allowPendingAdjustmentLayer,
               }
@@ -972,6 +977,7 @@ async function callTrayHostWithTempFallback<T>(
                 forcedDropTracks: payload.forcedDropTracks,
                 isDropContext: payload.isDropContext,
                 isDrop: payload.isDrop,
+                fullLengthBlock: payload.fullLengthBlock,
                 uxpWarnings: payload.uxpWarnings,
                 exactCurve: payload.exactCurve,
                 allowPendingAdjustmentLayer: payload.allowPendingAdjustmentLayer,

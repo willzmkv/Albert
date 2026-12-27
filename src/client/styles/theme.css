@@ -9833,6 +9833,11 @@ input[type='range'].pm-slider:focus-visible::-webkit-slider-thumb {
   margin-bottom: 6px;
 }
 
+.trays-with-audio {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
 .plates-section-title {
   font-weight: 600;
   flex-shrink: 0;

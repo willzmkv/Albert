@@ -70,3 +70,15 @@ export function writeAssetDrag(dt: DataTransfer, item: AssetItem, withAudio = tr
   dt.setData(ALBERT_ASSET_DND_MIME, `${item.kind === 'mogrt' ? 'template' : media}\n${item.path}`);
   return true;
 }
+
+/**
+ * Offers an Albert placeholder (.albertbricks) to the timeline, through the native module when it is there. Albert
+ * replaces the placeholder with the real clips after the drop.
+ */
+export function writePlaceholderDrag(dt: DataTransfer, path: string): void {
+  dt.setData('com.adobe.cep.dnd.file.0', path);
+  if (!isNativeAssetDragReady()) return;
+  dt.effectAllowed = 'copyMove';
+  hostApi.freeSourceTracks().catch(() => {});
+  dt.setData(ALBERT_ASSET_DND_MIME, `media\n${path}`);
+}

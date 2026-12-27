@@ -24,6 +24,7 @@ import {
   getActiveInternalEffectDrag,
   setActiveInternalEffectDrag,
 } from '../workspace/effectDragBridge';
+import { isNativeAssetDragReady, writePlaceholderDrag } from '../workspace/assetDragBridge';
 import {
   defaultPlateSelection,
   groupPlates,
@@ -62,7 +63,8 @@ export const PlatesPanel: React.FC<PlatesPanelProps> = ({ isVisibleInWorkspace =
   const applyingEffects = useAlbertStore((s) => s.applyingEffects);
   const effectsError = useAlbertStore((s) => s.effectsError);
   const effectsStatusNote = useAlbertStore((s) => s.effectsStatusNote);
-  const bricksEnabled = useAlbertStore((s) => s.config.bricksEnabled);
+  // Checked on each render: the native module may finish loading after the panel.
+  const canDrag = Boolean(useAlbertStore((s) => s.config.bricksEnabled)) || isNativeAssetDragReady();
   const clearEffectsError = useAlbertStore((s) => s.clearEffectsError);
   const registerClipEffectsSync = useAlbertStore((s) => s.registerClipEffectsSync);
   const refreshClipEffects = useAlbertStore((s) => s.refreshClipEffects);
@@ -191,10 +193,10 @@ export const PlatesPanel: React.FC<PlatesPanelProps> = ({ isVisibleInWorkspace =
       e.dataTransfer.effectAllowed = 'copy';
       e.dataTransfer.dropEffect = 'copy';
     }
-    const bricksPath = bricksEnabled
+    const bricksPath = canDrag
       ? prepareEffectBricksDrag({ label: payload.label, hasVideo: payload.hasVideo, hasAudio: payload.hasAudio })
       : null;
-    if (bricksPath && e.dataTransfer?.setData) e.dataTransfer.setData('com.adobe.cep.dnd.file.0', bricksPath);
+    if (bricksPath && e.dataTransfer) writePlaceholderDrag(e.dataTransfer, bricksPath);
     activeDragRef.current = { payload, tempBricksPath: bricksPath };
     if (dragGhostRef.current && e.dataTransfer?.setDragImage) {
       dragGhostRef.current.textContent = payload.label;
@@ -394,7 +396,7 @@ export const PlatesPanel: React.FC<PlatesPanelProps> = ({ isVisibleInWorkspace =
                         key={plate.id}
                         plate={plate}
                         busy={applyingEffects}
-                        bricksEnabled={Boolean(bricksEnabled)}
+                        bricksEnabled={canDrag}
                         editing={editing?.id === plate.id}
                         confirmingDelete={confirmDeleteId === plate.id}
                         onApply={() => void applyEffectStackPreset(plate)}

@@ -4730,6 +4730,18 @@ describe('traysHost pure helpers and Premiere host actions', () => {
     expect(directDrop.warnings).toEqual([]);
     expect(importedMogrts[2].startTicks).toBe(String(Math.round(25.017 * TICKS_PER_SEC)));
 
+    // 4a. A placeholder as long as the Tray: the cut goes to the cut it covers, or the clips start where it started
+    for (const [start, expected] of [[9.8, 9.6], [9.4, 9.6], [40, 40]]) {
+      v2Clips.push(makeBricksClip(v2Clips, start, start + 1));
+      const full = dropBricksTrayAction({
+        tray: { ...dndTray, clips: [dndTray.clips[0]] },
+        fullLengthBlock: true,
+        packagedMogrtPathsByKey: { 'd-mgt': 'C:\\Cache\\mogrts\\shape.mogrt' },
+      });
+      expect(full.warnings).toEqual([]);
+      expect(importedMogrts.pop()!.startTicks).toBe(String(Math.round(expected * TICKS_PER_SEC)));
+    }
+
     // 4b. Stale timeline selection on V0 must NOT override dropped track V2 under relative placement
     seq.getSelection = () => [v0Clips[0]];
     v2Clips.push(makeBricksClip(v2Clips, 27, 27.034));

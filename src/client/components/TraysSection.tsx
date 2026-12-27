@@ -27,6 +27,7 @@ import { useTrayImportMaintenance } from '../useTrayImportMaintenance';
 import { useI18n } from '../useI18n';
 import { PmSelect } from './PremiereMenu';
 import { TrayThumb } from './TrayThumb';
+import { isNativeAssetDragReady, writePlaceholderDrag } from '../workspace/assetDragBridge';
 import { blockHtml5DragProps, formatDurationFromTicks, trayKindLabel } from './TraysSubView';
 
 const NO_FOLDER_OVERRIDES: Record<string, string> = {};
@@ -56,7 +57,10 @@ export const TraysSection: React.FC<TraysSectionProps> = ({ query, isVisibleInWo
   const valetStatus = useAlbertStore((s) => s.valetStatus);
   const valetWarning = useAlbertStore((s) => s.valetWarning);
   const valetError = useAlbertStore((s) => s.valetError);
-  const bricksEnabled = Boolean(useAlbertStore((s) => s.config.bricksEnabled));
+  // Checked on each render: the native module may finish loading after the panel.
+  const canDrag = Boolean(useAlbertStore((s) => s.config.bricksEnabled)) || isNativeAssetDragReady();
+  const withAudio = useAlbertStore((s) => s.config.includeAudioOnInsert);
+  const updateConfig = useAlbertStore((s) => s.updateConfig);
   const folderOverrides = useAlbertStore((s) => s.config.trayEffectFolders) ?? NO_FOLDER_OVERRIDES;
   const assetWatch = useAlbertStore((s) => s.assetWatch);
 
@@ -242,7 +246,7 @@ export const TraysSection: React.FC<TraysSectionProps> = ({ query, isVisibleInWo
 
   const handleDragStart = (e: React.DragEvent, tray: TrayItem) => {
     e.stopPropagation();
-    if (!bricksEnabled || busy || editingTrayId === tray.id) {
+    if (!canDrag || busy || editingTrayId === tray.id) {
       e.preventDefault();
       return;
     }
@@ -251,9 +255,9 @@ export const TraysSection: React.FC<TraysSectionProps> = ({ query, isVisibleInWo
       e.preventDefault();
       return;
     }
-    if (e.dataTransfer?.setData) {
-      e.dataTransfer.setData('com.adobe.cep.dnd.file.0', tempBricksPath);
+    if (e.dataTransfer) {
       e.dataTransfer.effectAllowed = 'copy';
+      writePlaceholderDrag(e.dataTransfer, tempBricksPath);
       e.dataTransfer.dropEffect = 'copy';
     }
     if (dragGhostRef.current && e.dataTransfer?.setDragImage) {
@@ -309,6 +313,13 @@ export const TraysSection: React.FC<TraysSectionProps> = ({ query, isVisibleInWo
             {tx('Trays', 'Trays')} ({shown === total ? total : `${shown}/${total}`})
           </span>
         </button>
+        <label
+          className="toggle-label trays-with-audio"
+          title={tx('Insert and drag Trays with their sound', 'Inserir e arrastar os Trays com o som deles')}
+        >
+          <input type="checkbox" checked={withAudio} onChange={(e) => updateConfig({ includeAudioOnInsert: e.target.checked })} />
+          <span>{tx('With Audio', 'Com Áudio')}</span>
+        </label>
       </header>
 
       {!collapsedSection && (
@@ -519,7 +530,7 @@ export const TraysSection: React.FC<TraysSectionProps> = ({ query, isVisibleInWo
                                 <TrayCard
                                   entry={entry}
                                   busy={busy}
-                                  draggable={bricksEnabled && !busy && !editing}
+                                  draggable={canDrag && !busy && !editing}
                                   selected={selectedIds.includes(tray.id)}
                                   optionsOpen={expanded}
                                   lang={lang}
