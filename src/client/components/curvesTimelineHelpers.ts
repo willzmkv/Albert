@@ -678,6 +678,42 @@ export function clampSplitRatio(ratio: number): number {
   return Math.max(0.28, Math.min(0.8, Number(ratio.toFixed(4))));
 }
 
+/** The narrowest each pane can get side by side: the parameters with a sliver of timeline, and the curve graph. */
+const PANE_MIN_WIDTH: Record<CurvesPaneId, number> = { inspector: 240, editor: 180 };
+
+/**
+ * The fr values add up to 100, not 1: when one column stops at its minimum, a remaining value below 1fr would take only
+ * that fraction of the space and leave the rest of the panel empty.
+ */
+function frPair(ratio: number): [string, string] {
+  const first = Number((ratio * 100).toFixed(2));
+  return [`${first}fr`, `${Number((100 - first).toFixed(2))}fr`];
+}
+
+export function curvesColumnVars(prefs: CurvesLayoutPrefs): Record<string, string> {
+  const [a, b] = frPair(prefs.splitRatio);
+  return {
+    '--curves-col-a': a,
+    '--curves-col-b': b,
+    '--curves-min-a': `${PANE_MIN_WIDTH[prefs.paneOrder[0]]}px`,
+    '--curves-min-b': `${PANE_MIN_WIDTH[prefs.paneOrder[1]]}px`,
+  };
+}
+
+export function timelineColumnVars(prefs: CurvesLayoutPrefs): Record<string, string> {
+  const [inspector, timeline] = frPair(prefs.inspectorRatio);
+  return { '--curves-inspector-fr': inspector, '--curves-timeline-fr': timeline };
+}
+
+/** Swaps the panes; each one keeps its width. */
+export function swapCurvesPanes(prefs: CurvesLayoutPrefs): CurvesLayoutPrefs {
+  return {
+    ...prefs,
+    paneOrder: [prefs.paneOrder[1], prefs.paneOrder[0]],
+    splitRatio: clampSplitRatio(1 - prefs.splitRatio),
+  };
+}
+
 export function clampInspectorRatio(ratio: number): number {
   if (!Number.isFinite(ratio)) return DEFAULT_CURVES_LAYOUT_PREFS.inspectorRatio;
   return Math.max(0.26, Math.min(0.76, Number(ratio.toFixed(4))));

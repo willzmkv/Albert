@@ -9,6 +9,9 @@ import {
   canEraseControlCurve,
   clampInspectorRatio,
   clampSplitRatio,
+  curvesColumnVars,
+  swapCurvesPanes,
+  timelineColumnVars,
   clampTimelineZoom,
   computeAdaptiveCanvasSize,
   computeMarqueeSelectedAnchors,
@@ -1212,5 +1215,28 @@ describe('fitTimelineWindowToRatios', () => {
 
   it('ignores non-finite values', () => {
     expect(fitTimelineWindowToRatios([Number.NaN, 0.3, 0.4, Number.POSITIVE_INFINITY]).end).toBeLessThanOrEqual(1);
+  });
+});
+
+describe('Curves pane columns', () => {
+  const prefs = { ...DEFAULT_CURVES_LAYOUT_PREFS, splitRatio: 0.5044, inspectorRatio: 0.4828 };
+  const sum = (a: string, b: string) => parseFloat(a) + parseFloat(b);
+
+  it('uses fr values that fill the panel even when one column is at its minimum', () => {
+    const cols = curvesColumnVars(prefs);
+    const inner = timelineColumnVars(prefs);
+    expect(sum(cols['--curves-col-a'], cols['--curves-col-b'])).toBeCloseTo(100);
+    expect(sum(inner['--curves-inspector-fr'], inner['--curves-timeline-fr'])).toBeCloseTo(100);
+  });
+
+  it('keeps the width and the minimum of each pane when they are swapped', () => {
+    const before = curvesColumnVars(prefs);
+    const swapped = swapCurvesPanes(prefs);
+    const after = curvesColumnVars(swapped);
+    expect(swapped.paneOrder).toEqual(['editor', 'inspector']);
+    expect(after['--curves-col-a']).toBe(before['--curves-col-b']);
+    expect(after['--curves-min-a']).toBe(before['--curves-min-b']);
+    expect(after['--curves-min-b']).toBe(before['--curves-min-a']);
+    expect(swapCurvesPanes(swapped)).toEqual(prefs);
   });
 });

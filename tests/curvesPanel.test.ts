@@ -477,7 +477,7 @@ describe('CurvesPanel renderToStaticMarkup states', () => {
 
     const wideBlock = css.slice(min640Idx, max560Idx);
     expect(wideBlock).toContain('.curves-root:not(.curves-stacked):not(.curves-narrow) .curves-scroll-body');
-    expect(wideBlock).toContain('grid-template-columns: minmax(360px, var(--curves-col-a, 0.64fr)) 6px minmax(250px, var(--curves-col-b, 0.36fr))');
+    expect(wideBlock).toContain('grid-template-columns: minmax(var(--curves-min-a, 240px), var(--curves-col-a, 64fr)) 6px minmax(var(--curves-min-b, 180px), var(--curves-col-b, 36fr))');
     expect(wideBlock).toContain('.curves-pane-motion');
     expect(wideBlock).toContain('.curves-pane-divider');
     expect(wideBlock).toContain('display: flex');

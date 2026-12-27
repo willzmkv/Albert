@@ -45,6 +45,21 @@ interface MenuLayerProps {
   onCloseSelf?: () => void;
 }
 
+const stopHere = (e: React.SyntheticEvent) => e.stopPropagation();
+
+/**
+ * React sends the events of a portal on to the component that opened it. The menu of a workspace tab is opened from
+ * inside the tab, which starts a drag and captures the pointer on pointerdown: the item then never got its click.
+ */
+const keepPointerEvents = {
+  onPointerDown: stopHere,
+  onMouseDown: stopHere,
+  onClick: stopHere,
+  onAuxClick: stopHere,
+  onDoubleClick: stopHere,
+  onContextMenu: stopHere,
+};
+
 const MenuLayer: React.FC<MenuLayerProps> = ({
   entries,
   anchor,
@@ -134,6 +149,7 @@ const MenuLayer: React.FC<MenuLayerProps> = ({
         visibility: pos ? 'visible' : 'hidden',
       }}
       onKeyDown={handleKeyDown}
+      {...keepPointerEvents}
     >
       <div className="pm-scroll">
         {entries.map((entry, i) => {
@@ -177,7 +193,7 @@ const MenuLayer: React.FC<MenuLayerProps> = ({
               }}
             >
               {!plain && (
-                <span className="pm-check" aria-hidden="true">
+                <span className="pm-tick" aria-hidden="true">
                   {entry.checked ? <Check size={12} strokeWidth={2.5} /> : null}
                 </span>
               )}

@@ -72,6 +72,9 @@ import {
   revealRatioInTimelineWindow,
   zoomTimelineWindowAtAnchor,
   fitTimelineWindowToRatios,
+  curvesColumnVars,
+  swapCurvesPanes,
+  timelineColumnVars,
   type CurvesLayoutPrefs,
   type CurvesPaneId,
   type MarqueeLaneGeometry,
@@ -1330,10 +1333,7 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
   };
 
   const handleSwapPanes = () => {
-    setLayoutPrefs((prev) => ({
-      ...prev,
-      paneOrder: [prev.paneOrder[1], prev.paneOrder[0]],
-    }));
+    setLayoutPrefs(swapCurvesPanes);
   };
 
   const handleToggleLayoutMode = () => {
@@ -1427,9 +1427,14 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
     setActiveSplitter('main');
 
     const updateSplit = (clientX: number) => {
-      const rect = bodyEl.getBoundingClientRect();
-      if (rect.width <= 0) return;
-      const ratio = clampSplitRatio((clientX - rect.left) / rect.width);
+      // Measured between the outer edges of the panes, without the divider, so that it stays under the pointer.
+      const first = bodyEl.firstElementChild?.getBoundingClientRect();
+      const last = bodyEl.lastElementChild?.getBoundingClientRect();
+      if (!first || !last) return;
+      const between = last.left - first.right;
+      const width = last.right - first.left - between;
+      if (width <= 0) return;
+      const ratio = clampSplitRatio((clientX - first.left - between / 2) / width);
       setLayoutPrefs((prev) =>
         prev.splitRatio === ratio ? prev : { ...prev, splitRatio: ratio },
       );
@@ -2353,16 +2358,10 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
 
   const scrollBodyStyle =
     isWideLayout && layoutPrefs.layoutMode === 'split'
-      ? ({
-          '--curves-col-a': `${layoutPrefs.splitRatio}fr`,
-          '--curves-col-b': `${Number((1 - layoutPrefs.splitRatio).toFixed(4))}fr`,
-        } as React.CSSProperties)
+      ? (curvesColumnVars(layoutPrefs) as React.CSSProperties)
       : undefined;
 
-  const timelineGridStyle = {
-    '--curves-inspector-fr': `${layoutPrefs.inspectorRatio}fr`,
-    '--curves-timeline-fr': `${Number((1 - layoutPrefs.inspectorRatio).toFixed(4))}fr`,
-  } as React.CSSProperties;
+  const timelineGridStyle = timelineColumnVars(layoutPrefs) as React.CSSProperties;
 
   const rootClassName = [
     'curves-root',
@@ -3829,7 +3828,10 @@ export const CurvesPanel: React.FC<CurvesPanelProps> = ({
             onDoubleClick={() =>
               setLayoutPrefs((prev) => ({
                 ...prev,
-                splitRatio: DEFAULT_CURVES_LAYOUT_PREFS.splitRatio,
+                splitRatio:
+                  prev.paneOrder[0] === 'inspector'
+                    ? DEFAULT_CURVES_LAYOUT_PREFS.splitRatio
+                    : clampSplitRatio(1 - DEFAULT_CURVES_LAYOUT_PREFS.splitRatio),
               }))
             }
             {...blockHtml5DragProps}

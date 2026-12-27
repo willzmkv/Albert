@@ -1088,7 +1088,7 @@ textarea {
 
 .curves-timeline-grid {
   display: grid;
-  grid-template-columns: minmax(198px, var(--curves-inspector-fr, 1.25fr)) 5px minmax(140px, var(--curves-timeline-fr, 1fr));
+  grid-template-columns: minmax(198px, var(--curves-inspector-fr, 1.25fr)) 5px minmax(36px, var(--curves-timeline-fr, 1fr));
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background: var(--bg-panel);
@@ -3234,7 +3234,7 @@ textarea {
   cursor: default;
 }
 
-.pm-check {
+.pm-tick {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -3602,7 +3602,7 @@ textarea {
 /* Native class + @media fallback so CEP 11 (Chromium 88 without CSS @container) renders side-by-side */
 .curves-root.curves-wide:not(.curves-stacked) .curves-scroll-body {
   display: grid;
-  grid-template-columns: minmax(360px, var(--curves-col-a, 0.64fr)) 6px minmax(250px, var(--curves-col-b, 0.36fr));
+  grid-template-columns: minmax(var(--curves-min-a, 240px), var(--curves-col-a, 64fr)) 6px minmax(var(--curves-min-b, 180px), var(--curves-col-b, 36fr));
   gap: 0 6px;
   align-items: stretch;
   overflow: hidden;
@@ -3653,7 +3653,7 @@ textarea {
 @media (min-width: 640px) {
   .curves-root:not(.curves-stacked):not(.curves-narrow) .curves-scroll-body {
     display: grid;
-    grid-template-columns: minmax(360px, var(--curves-col-a, 0.64fr)) 6px minmax(250px, var(--curves-col-b, 0.36fr));
+    grid-template-columns: minmax(var(--curves-min-a, 240px), var(--curves-col-a, 64fr)) 6px minmax(var(--curves-min-b, 180px), var(--curves-col-b, 36fr));
     gap: 0 6px;
     align-items: stretch;
     overflow: hidden;
@@ -3705,7 +3705,7 @@ textarea {
 @container albert-shell (min-width: 640px) {
   .curves-root:not(.curves-stacked):not(.curves-narrow) .curves-scroll-body {
     display: grid;
-    grid-template-columns: minmax(360px, var(--curves-col-a, 0.64fr)) 6px minmax(250px, var(--curves-col-b, 0.36fr));
+    grid-template-columns: minmax(var(--curves-min-a, 240px), var(--curves-col-a, 64fr)) 6px minmax(var(--curves-min-b, 180px), var(--curves-col-b, 36fr));
     gap: 0 6px;
     align-items: stretch;
     overflow: hidden;
