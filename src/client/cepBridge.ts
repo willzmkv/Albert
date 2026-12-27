@@ -1142,6 +1142,7 @@ export const hostApi = {
     ticksList?: string[];
     clearRangeStartTicks?: string;
     clearRangeEndTicks?: string;
+    clearRanges?: Array<{ startTicks: string; endTicks: string }>;
     turnOffIfEmpty?: boolean;
   }) =>
     callJsx<{ ok: boolean; removedCount: number; remainingKeys: number }>(

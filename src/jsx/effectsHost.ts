@@ -2734,7 +2734,7 @@ export function findExistingKeyNearTicks(
   return null;
 }
 
-function pickKeyNearTicks(keys: any[], targetTicks: number, toleranceTicks: number, exactTicksStr?: string): any {
+export function pickKeyNearTicks(keys: any[], targetTicks: number, toleranceTicks: number, exactTicksStr?: string): any {
   try {
     var bestKey: any = null;
     var bestDist = toleranceTicks + 1;
@@ -3388,6 +3388,7 @@ export function removeClipEffectKeyframeAction(opts: {
   ticksList?: string[];
   clearRangeStartTicks?: string;
   clearRangeEndTicks?: string;
+  clearRanges?: Array<{ startTicks: string; endTicks: string }>;
   turnOffIfEmpty?: boolean;
 }): {
   ok: boolean;
@@ -3472,29 +3473,29 @@ export function removeClipEffectKeyframeAction(opts: {
   }
   var removedCount = keysToRemove.length;
 
-  var startStr = trimSpaces(
-    String(safeOpts.clearRangeStartTicks == null ? '' : safeOpts.clearRangeStartTicks),
-  );
-  var endStr = trimSpaces(
-    String(safeOpts.clearRangeEndTicks == null ? '' : safeOpts.clearRangeEndTicks),
-  );
-  if (startStr && endStr) {
+  var clearRanges: any[] = isArrayLike(safeOpts.clearRanges) ? (safeOpts.clearRanges as any[]) : [];
+  if (clearRanges.length === 0) {
+    clearRanges = [{ startTicks: safeOpts.clearRangeStartTicks, endTicks: safeOpts.clearRangeEndTicks }];
+  }
+  for (var cr = 0; cr < clearRanges.length; cr++) {
+    var startStr = trimSpaces(String(clearRanges[cr].startTicks == null ? '' : clearRanges[cr].startTicks));
+    var endStr = trimSpaces(String(clearRanges[cr].endTicks == null ? '' : clearRanges[cr].endTicks));
+    if (!startStr || !endStr) continue;
     var startNum = Number(startStr);
     var endNum = Number(endStr);
-    if (isFinite(startNum) && isFinite(endNum) && endNum > startNum) {
-      var endpointTol = endNum - startNum >= 1000 ? 100 : 0;
-      var innerMin = startNum + endpointTol;
-      var innerMax = endNum - endpointTol;
-      var currentKeys = prop.getKeys ? prop.getKeys() || [] : [];
-      for (var i = currentKeys.length - 1; i >= 0; i--) {
-        var k = currentKeys[i];
-        if (!k || k.ticks == null) continue;
-        var kt = Number(k.ticks);
-        if (!isFinite(kt)) continue;
-        if (kt > innerMin && kt < innerMax) {
-          prop.removeKey(k);
-          removedCount++;
-        }
+    if (!isFinite(startNum) || !isFinite(endNum) || endNum <= startNum) continue;
+    var endpointTol = endNum - startNum >= 1000 ? 100 : 0;
+    var innerMin = startNum + endpointTol;
+    var innerMax = endNum - endpointTol;
+    var currentKeys = prop.getKeys ? prop.getKeys() || [] : [];
+    for (var i = currentKeys.length - 1; i >= 0; i--) {
+      var k = currentKeys[i];
+      if (!k || k.ticks == null) continue;
+      var kt = Number(k.ticks);
+      if (!isFinite(kt)) continue;
+      if (kt > innerMin && kt < innerMax) {
+        prop.removeKey(k);
+        removedCount++;
       }
     }
   }

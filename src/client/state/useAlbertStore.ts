@@ -1240,8 +1240,7 @@ async function deleteKeyframesBatch(
         : null;
       const existingMeta = metaKey ? get().curveMetaByClip[metaKey] : undefined;
 
-      let clearRangeStartTicks: string | undefined;
-      let clearRangeEndTicks: string | undefined;
+      const clearRanges: Array<{ startTicks: string; endTicks: string }> = [];
 
       if (targetClipId) {
         const { rawKeys, ticksPerFrame } = findParamKeyframesForClip(
@@ -1270,14 +1269,21 @@ async function deleteKeyframesBatch(
           const touchingForClear =
             validatedTouching.length > 0 ? validatedTouching : fallbackTouching;
           if (touchingForClear.length > 0) {
-            let minStart = touchingForClear[0].startTicks;
-            let maxEnd = touchingForClear[0].endTicks;
-            for (const seg of touchingForClear) {
-              if (Number(seg.startTicks) < Number(minStart)) minStart = seg.startTicks;
-              if (Number(seg.endTicks) > Number(maxEnd)) maxEnd = seg.endTicks;
+            // Curves on both sides of a deleted key are cleared as one range. A key that stays ends its range, so
+            // that it is not cleared with the frames of the curves around it.
+            const sorted = [...touchingForClear].sort((a, b) => Number(a.startTicks) - Number(b.startTicks));
+            for (const seg of sorted) {
+              const last = clearRanges[clearRanges.length - 1];
+              if (
+                last &&
+                ticksMatch(last.endTicks, seg.startTicks) &&
+                group.ticksList.some((t) => ticksMatch(t, seg.startTicks))
+              ) {
+                last.endTicks = seg.endTicks;
+              } else {
+                clearRanges.push({ startTicks: seg.startTicks, endTicks: seg.endTicks });
+              }
             }
-            clearRangeStartTicks = minStart;
-            clearRangeEndTicks = maxEnd;
           }
         }
       }
@@ -1290,9 +1296,10 @@ async function deleteKeyframesBatch(
           ...(group.ticksList.length === 1
             ? { ticks: group.ticksList[0] }
             : { ticksList: group.ticksList }),
-          ...(clearRangeStartTicks && clearRangeEndTicks
-            ? { clearRangeStartTicks, clearRangeEndTicks }
+          ...(clearRanges.length === 1
+            ? { clearRangeStartTicks: clearRanges[0].startTicks, clearRangeEndTicks: clearRanges[0].endTicks }
             : {}),
+          ...(clearRanges.length > 1 ? { clearRanges } : {}),
         });
       } else {
         set((s) => {
@@ -1310,15 +1317,10 @@ async function deleteKeyframesBatch(
                     const nextKfs = p.keyframes.filter((kf) => {
                       const kt = String(kf.ticks ?? '');
                       if (group.ticksList.some((t) => ticksMatch(kt, t))) return false;
-                      if (clearRangeStartTicks && clearRangeEndTicks) {
-                        const n = Number(kt);
-                        const sNum = Number(clearRangeStartTicks);
-                        const eNum = Number(clearRangeEndTicks);
-                        if (Number.isFinite(n) && n > sNum + 100 && n < eNum - 100) {
-                          return false;
-                        }
-                      }
-                      return true;
+                      const n = Number(kt);
+                      return !clearRanges.some(
+                        (r) => n > Number(r.startTicks) + 100 && n < Number(r.endTicks) - 100,
+                      );
                     });
                     return {
                       ...p,
@@ -1371,6 +1373,8 @@ async function deleteKeyframesBatch(
     return totalDeletedKeys;
   } catch (err) {
     set({ errorMessage: err instanceof Error ? err.message : String(err) });
+    // Some of the parameters may be done already.
+    await get().refreshClipEffects({ fromPoll: true });
     return 0;
   }
 }

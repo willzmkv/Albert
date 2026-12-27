@@ -2353,6 +2353,30 @@ describe('useAlbertStore Etapa 3 Transform, Curve Meta, Presets & Preview', () =
       expect(useAlbertStore.getState().curveMetaByClip[metaKey]).toBeUndefined();
       expect(env.tmpCfg.getCurveSegmentMetaMap()[metaKey]).toBeUndefined();
 
+      // 2b. Deleting t0 and t2 keeps t1: each curve is cleared by itself, up to the key that stays
+      env.tmpCfg.upsertCurveSegmentMeta(initialMeta);
+      useAlbertStore.setState({
+        curveMetaByClip: { [metaKey]: initialMeta },
+        clipEffectsState: {
+          ...useAlbertStore.getState().clipEffectsState!,
+          components: [createTransformComponent(1, { scaleKeyframes: fullKeys })],
+        },
+      });
+      removeSpy.mockClear();
+      await useAlbertStore.getState().removeCurvesTransformKeyframes(
+        [t0, t2].map((t) => ({ clipNodeId: 'clip-clean', componentIndex: 1, paramIndex: 3, ticks: String(t) })),
+      );
+      expect(removeSpy).toHaveBeenCalledWith({
+        clipNodeId: 'clip-clean',
+        componentIndex: 1,
+        paramIndex: 3,
+        ticksList: [String(t0), String(t2)],
+        clearRanges: [
+          { startTicks: String(t0), endTicks: String(t1) },
+          { startTicks: String(t1), endTicks: String(t2) },
+        ],
+      });
+
       // 3. moveCurvesTransformKeyframe on middle anchor t1 cleans interior samples BEFORE moving, then prunes invalidated segments
       callOrder.length = 0;
       resetSpy.mockClear();
