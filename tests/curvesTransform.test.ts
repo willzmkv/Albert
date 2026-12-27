@@ -229,7 +229,7 @@ describe('curvesTransform', () => {
 
     // External Premiere edit introducing a non-linear Bezier key inside segment -> fallback to raw DOM keys
     const editedMidInterp = validDomKeys.slice();
-    editedMidInterp[3] = { ...editedMidInterp[3], interp: 5 };
+    editedMidInterp[3] = { ...editedMidInterp[3], interp: 4 };
     const fallbackInterp = reconcileParamKeyframesWithCurveMeta(editedMidInterp, meta);
     expect(fallbackInterp.anchors).toHaveLength(validDomKeys.length);
     expect(fallbackInterp.segments.every((s) => s.appliedCurve === undefined)).toBe(true);
@@ -554,7 +554,7 @@ describe('curvesTransform', () => {
     });
   });
 
-  it('shows no extra keyframe when the last frame of a Position curve reads as Bezier', () => {
+  it('shows no extra keyframes when frames near the ends of a Position curve read as Bezier', () => {
     const tpf = Math.round(TICKS_PER_SECOND / 30);
     const curve = CURVE_PRESETS.snappy.curve;
     const bake = (from: number, to: number, a: number[], b: number[]) => {
@@ -567,7 +567,7 @@ describe('curvesTransform', () => {
         samples: 30,
         ticksPerFrame: tpf,
       }).map((s) => ({ ticks: String(s.ticks), value: s.value, interp: 0 }));
-      inner[inner.length - 1].interp = 5;
+      for (const n of [0, 1, 2, inner.length - 2, inner.length - 1]) inner[n].interp = 5;
       return inner;
     };
     const key = (f: number, value: number[]) => ({ ticks: String(tpf * f), value, interp: 0 });
