@@ -204,6 +204,8 @@ function isLinearSampleKey(interp: number | undefined): boolean {
   return interp === undefined || interp === 0;
 }
 
+const BEZIER_INTERP = 5;
+
 interface NormalizedEntry<T extends ReconcilableKeyframe> {
   kf: T;
   originalIndex: number;
@@ -279,8 +281,10 @@ function findValidatedSegmentEndIndex<T extends ReconcilableKeyframe>(
         );
         for (let m = startIdx + 1; m < j; m++) {
           const midEntry = sorted[m];
+          // Position leaves its last frame along a bend that Premiere puts on the end key, so that frame reads as Bezier.
+          const isBentLastFrame = m === j - 1 && midEntry.kf.interp === BEZIER_INTERP;
           if (
-            !isLinearSampleKey(midEntry.kf.interp) ||
+            (!isLinearSampleKey(midEntry.kf.interp) && !isBentLastFrame) ||
             !Number.isFinite(midEntry.ticksNum) ||
             midEntry.ticksNum <= startNum ||
             midEntry.ticksNum >= endNum
@@ -529,13 +533,19 @@ export function reconcileWithExternalDenseCollapse<T extends ReconcilableKeyfram
     };
   });
 
-  const canMergeEdge = (segIdx: number, runStartIdx: number): boolean => {
+  const isTightEdge = (segIdx: number): boolean => {
     const seg = baseSegments[segIdx];
     if (!seg || seg.appliedCurve !== undefined) return false;
     const a = anchorEntries[segIdx];
     const b = anchorEntries[segIdx + 1];
     if (!Number.isFinite(a.ticksNum) || !Number.isFinite(b.ticksNum)) return false;
-    if (b.ticksNum <= a.ticksNum || b.ticksNum - a.ticksNum > tightGapTicks) return false;
+    return b.ticksNum > a.ticksNum && b.ticksNum - a.ticksNum <= tightGapTicks;
+  };
+
+  const canMergeEdge = (segIdx: number, runStartIdx: number): boolean => {
+    if (!isTightEdge(segIdx)) return false;
+    const a = anchorEntries[segIdx];
+    const b = anchorEntries[segIdx + 1];
     // Allow start anchor (segIdx === runStartIdx) to hold Bezier interp while requiring interior points to be linear
     return segIdx === runStartIdx ? isLinearSampleKey(b.kf.interp) : isLinearSampleKey(a.kf.interp);
   };
@@ -548,6 +558,10 @@ export function reconcileWithExternalDenseCollapse<T extends ReconcilableKeyfram
     // Check if an untracked dense run starts at index i
     let runEnd = i;
     while (runEnd < baseSegments.length && canMergeEdge(runEnd, i)) {
+      runEnd++;
+    }
+    // The last frame of a curve on Position reads as Bezier (see isBentLastFrame): the end key is one further.
+    if (runEnd - i + 1 >= 5 && anchors[runEnd].interp === BEZIER_INTERP && isTightEdge(runEnd)) {
       runEnd++;
     }
     const runKeyCount = runEnd - i + 1;
@@ -567,14 +581,8 @@ export function reconcileWithExternalDenseCollapse<T extends ReconcilableKeyfram
         isExternalDense: true,
       });
 
-      if (runEnd < baseSegments.length) {
-        const nextSeg = baseSegments[runEnd];
-        outSegments.push({
-          ...nextSeg,
-          index: outSegments.length,
-        });
-      }
-      i = runEnd + 1;
+      // The end key may start another run.
+      i = runEnd;
       continue;
     }
 

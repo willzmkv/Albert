@@ -554,6 +554,54 @@ describe('curvesTransform', () => {
     });
   });
 
+  it('shows no extra keyframe when the last frame of a Position curve reads as Bezier', () => {
+    const tpf = Math.round(TICKS_PER_SECOND / 30);
+    const curve = CURVE_PRESETS.snappy.curve;
+    const bake = (from: number, to: number, a: number[], b: number[]) => {
+      const inner = bakeCurveSegment({
+        startTicks: tpf * from,
+        endTicks: tpf * to,
+        startValue: a,
+        endValue: b,
+        curve,
+        samples: 30,
+        ticksPerFrame: tpf,
+      }).map((s) => ({ ticks: String(s.ticks), value: s.value, interp: 0 }));
+      inner[inner.length - 1].interp = 5;
+      return inner;
+    };
+    const key = (f: number, value: number[]) => ({ ticks: String(tpf * f), value, interp: 0 });
+    const [A, B] = [[0.5, 0.5], [0.6, 0.6]];
+    const first = bake(30, 60, A, B);
+    const keys = [key(30, A), ...first, key(60, B), ...bake(60, 90, B, A), key(90, A), key(120, B)];
+    const wanted = [30, 60, 90, 120].map((f) => String(tpf * f));
+    const seg = {
+      startTicks: wanted[0],
+      endTicks: wanted[1],
+      curve,
+      samples: 30,
+      bakedSampleCount: first.length,
+      startValue: A,
+      endValue: B,
+    };
+    const meta: CurveSegmentMetaRecord = {
+      key: 'c:1:1',
+      clipNodeId: 'c',
+      componentIndex: 1,
+      paramIndex: 1,
+      anchors: [],
+      segments: { [makeCurveSegmentKey(wanted[0], wanted[1])]: seg },
+      updatedAt: '2026-12-27T00:00:00.000Z',
+    };
+    const tracked = reconcileWithExternalDenseCollapse(keys, meta, tpf);
+    expect(tracked.anchors.map((k) => k.ticks)).toEqual(wanted);
+    expect(tracked.segments[0].appliedCurve).toEqual(curve);
+    // Clips that lost the record of their curves because of the extra keyframe.
+    const untracked = reconcileWithExternalDenseCollapse(keys, undefined, tpf);
+    expect(untracked.anchors.map((k) => k.ticks)).toEqual(wanted);
+    expect(untracked.segments.map((s) => Boolean(s.isExternalDense))).toEqual([true, true, false]);
+  });
+
   it('collapses untracked >=5-key dense external/Smoothify runs into 2 endpoint anchors without disturbing tracked or <=4-key runs', () => {
     const tpf = Math.round(TICKS_PER_SECOND / 30);
 
