@@ -229,6 +229,7 @@ import {
   type WorkspacePresetId,
 } from '../workspace/workspaceTree';
 import type { WorkspaceCommand } from '../workspace/workspaceCommands';
+import { coalesce } from '../coalesce';
 import {
   buildComponentResetParams,
   inferEffectParamResetSpec,
@@ -3914,20 +3915,20 @@ export const useAlbertStore = create<AlbertStoreState>((set, get) => ({
         hostJsxStamp: null,
       });
     }
-    subscribeHostEvent('com.albert.selectionChanged', () => {
-      get().refreshSelection().catch(() => {});
-      get().refreshAnimatedProperties().catch(() => {});
-      get().refreshClipEffects().catch(() => {});
-      get().refreshEtiquetteState().catch(() => {});
-    });
+    const syncSelection = coalesce(() =>
+      Promise.allSettled([
+        get().refreshSelection(),
+        get().refreshAnimatedProperties(),
+        get().refreshClipEffects(),
+        get().refreshEtiquetteState(),
+      ]),
+    );
+    subscribeHostEvent('com.albert.selectionChanged', syncSelection);
     subscribeHostEvent('com.albert.sequenceActivated', () => {
       if (get().previewingCurveSegment) {
         void stopPreviewLoop(set, get, { restorePlayhead: false });
       }
-      get().refreshSelection().catch(() => {});
-      get().refreshAnimatedProperties().catch(() => {});
-      get().refreshClipEffects().catch(() => {});
-      get().refreshEtiquetteState().catch(() => {});
+      syncSelection();
       get().refreshFolioWorkspace().catch(() => {});
       if (get().traysScope === 'project') {
         get().refreshTrays({ scope: 'project', preserveActive: true }).catch(() => {});

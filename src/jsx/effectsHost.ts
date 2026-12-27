@@ -2729,7 +2729,13 @@ export function findExistingKeyNearTicks(
 ): any {
   if (!prop || !prop.getKeys) return null;
   try {
-    var keys = prop.getKeys() || [];
+    return pickKeyNearTicks(prop.getKeys() || [], targetTicks, toleranceTicks, exactTicksStr);
+  } catch (e) {}
+  return null;
+}
+
+function pickKeyNearTicks(keys: any[], targetTicks: number, toleranceTicks: number, exactTicksStr?: string): any {
+  try {
     var bestKey: any = null;
     var bestDist = toleranceTicks + 1;
     for (var i = 0; i < keys.length; i++) {
@@ -4298,6 +4304,24 @@ function applyKeyframeSpecListToProp(
   });
 
   var writtenTicks: Record<string, boolean> = {};
+  // Listing the keys of a parameter is slow, so they get their modes together, once all of them are written. Only the
+  // first hold key is set at once, to find out whether this parameter takes hold keys.
+  var modeByTick: Record<string, number> = {};
+  var holdWorks = false;
+  function setKeyModes(): void {
+    if (!prop.setInterpolationTypeAtKey) return;
+    var keys: any[] = [];
+    try {
+      keys = (prop.getKeys && prop.getKeys()) || [];
+    } catch (eKeys) {}
+    for (var tk in modeByTick) {
+      if (!Object.prototype.hasOwnProperty.call(modeByTick, tk)) continue;
+      try {
+        var modeKey = pickKeyNearTicks(keys, Number(tk), 100, tk) || makePresetKeyTime(Number(tk));
+        prop.setInterpolationTypeAtKey(modeKey, modeByTick[tk], true);
+      } catch (eMode) {}
+    }
+  }
   function writeKeyAtTick(tickNum: number, val: unknown, interpMode: number): boolean {
     var roundedTick = Math.round(tickNum);
     var tickKey = String(roundedTick);
@@ -4310,11 +4334,14 @@ function applyKeyframeSpecListToProp(
     var safeInterp = isFiniteNumber(interpMode) ? Math.round(interpMode) : 0;
     if (safeInterp < 0 || safeInterp > 5) safeInterp = 0;
     writePropKeyValueSafe(prop, tObj, kind, val, colorArr);
+    modeByTick[tickKey] = safeInterp;
+    if (safeInterp === 0 || (safeInterp === 4 && holdWorks)) return Boolean(prop.setInterpolationTypeAtKey);
     if (prop.setInterpolationTypeAtKey) {
       try {
         var keyForInterp = findExistingKeyNearTicks(prop, roundedTick, 100, tickKey) || tObj;
         var setRes = prop.setInterpolationTypeAtKey(keyForInterp, safeInterp, true);
         if (setRes !== false) {
+          if (safeInterp === 4) holdWorks = true;
           return true;
         }
       } catch (eSetInterp) {}
@@ -4326,6 +4353,7 @@ function applyKeyframeSpecListToProp(
     var singleRawInterp = isFiniteNumber(items[0].kf.interp) ? (items[0].kf.interp as number) : 0;
     var singleWriteInterp = singleRawInterp === 4 ? 4 : 0;
     writeKeyAtTick(items[0].targetTicks, items[0].kf.value, singleWriteInterp);
+    setKeyModes();
     return;
   }
 
@@ -4497,20 +4525,10 @@ function applyKeyframeSpecListToProp(
     }
   }
 
-  if (prop.setInterpolationTypeAtKey) {
-    for (var fpIdx = 0; fpIdx < items.length; fpIdx++) {
-      var fpRaw = isFiniteNumber(items[fpIdx].kf.interp) ? (items[fpIdx].kf.interp as number) : 0;
-      if (fpRaw === 4) {
-        var fpRounded = Math.round(items[fpIdx].targetTicks);
-        try {
-          var fpKey =
-            findExistingKeyNearTicks(prop, fpRounded, 100, String(fpRounded)) ||
-            makePresetKeyTime(fpRounded);
-          prop.setInterpolationTypeAtKey(fpKey, 4, true);
-        } catch (eFp) {}
-      }
-    }
+  for (var fpIdx = 0; fpIdx < items.length; fpIdx++) {
+    if (items[fpIdx].kf.interp === 4) modeByTick[String(Math.round(items[fpIdx].targetTicks))] = 4;
   }
+  setKeyModes();
 }
 
 function isUniformScaleParamSpec(
@@ -4768,15 +4786,21 @@ function addQeEffectAndFindDomTarget(
     qeItem.addVideoEffect(qeFx);
   }
 
+  // The clip objects normally show the new effect at once. Only when they do not are they searched for again, which
+  // reads every clip of the sequence.
   var domClip = domClipIn;
-  var refreshed = findDomClipWithTrack(seq, String(domClipIn.nodeId || ''), domClipIn);
-  if (refreshed && refreshed.clip) {
-    domClip = refreshed.clip;
-  }
-
-  var refreshedQeItem = qeSeq ? findMatchingQeClip(qeSeq, domClip, trackType, trackIndex) : qeItem;
   var afterDom = snapshotNonIntrinsicDomList(domClip);
-  var afterQe = snapshotNonIntrinsicQeList(refreshedQeItem);
+  if (afterDom.length <= beforeDom.length) {
+    var refreshed = findDomClipWithTrack(seq, String(domClipIn.nodeId || ''), domClipIn);
+    if (refreshed && refreshed.clip) {
+      domClip = refreshed.clip;
+    }
+    afterDom = snapshotNonIntrinsicDomList(domClip);
+  }
+  var afterQe = snapshotNonIntrinsicQeList(qeItem);
+  if (afterQe.length <= beforeQe.length) {
+    afterQe = snapshotNonIntrinsicQeList(qeSeq ? findMatchingQeClip(qeSeq, domClip, trackType, trackIndex) : qeItem);
+  }
 
   var domMode = calibrateOrderFromInsertDiff('dom', trackType, beforeDom, afterDom, matchName, displayName);
   calibrateOrderFromInsertDiff('qe', trackType, beforeQe, afterQe, matchName, displayName);
