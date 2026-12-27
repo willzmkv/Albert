@@ -143,9 +143,8 @@ void* volatile gEnter = nullptr;
 void* volatile gLeave = nullptr;
 void* volatile gDrop = nullptr;
 
-// The drag now over Premiere: the object Premiere sees, which we keep alive.
+// Our object for the drag now over Premiere, if it is one of Albert's.
 IDataObject* gCurrent = nullptr;
-bool gCurrentIsOurs = false;
 // Premiere may still read the lists after a drop, so they last until the next drag.
 std::shared_ptr<const Offer> gLastOffer;
 
@@ -199,30 +198,26 @@ std::shared_ptr<const Offer> MakeOffer(const AssetDrag& drag) {
 void Forget() {
   IDataObject* old = gCurrent;
   gCurrent = nullptr;
-  gCurrentIsOurs = false;
   if (old) old->Release();
 }
 
 // Premiere keeps the object from DragEnter for every later DragOver without
 // taking a reference. Wine frees it as soon as DragEnter returns when the drag
 // comes from another process, so each DragOver then fails and nothing can be
-// dropped. The reference held here is what makes those drags work at all.
-IDataObject* Adopt(IDataObject* data) {
-  Forget();
-  const AssetDrag drag = ReadAssetDrag(data);
-  if (drag.kind != DragKind::kNone) {
-    gLastOffer = MakeOffer(drag);
-    gCurrent = new HostData(gLastOffer);
-    gCurrentIsOurs = true;
-  } else {
-    data->AddRef();
-    gCurrent = data;
-  }
-  return gCurrent;
-}
-
+// dropped. Ours lives until the drag ends.
+//
+// Every other drag passes through untouched. Holding the object of a file from
+// another program is not enough: the timeline then shows it but never finishes
+// the drop, and the next drag places that file instead of its own.
 HRESULT __stdcall HookedEnter(void* target, IDataObject* data, DWORD keys, POINTL at, DWORD* effect) {
-  if (data && GetCurrentThreadId() == gThread) data = Adopt(data);
+  if (data && GetCurrentThreadId() == gThread) {
+    Forget();
+    const AssetDrag drag = ReadAssetDrag(data);
+    if (drag.kind != DragKind::kNone) {
+      gLastOffer = MakeOffer(drag);
+      data = gCurrent = new HostData(gLastOffer);
+    }
+  }
   return reinterpret_cast<EnterCall>(gEnter)(target, data, keys, at, effect);
 }
 
@@ -235,7 +230,7 @@ HRESULT __stdcall HookedLeave(void* target) {
 HRESULT __stdcall HookedDrop(void* target, IDataObject* data, DWORD keys, POINTL at, DWORD* effect) {
   const bool mainThread = GetCurrentThreadId() == gThread;
   // A drop can run a nested message loop, and with it another drag.
-  IDataObject* ours = mainThread && gCurrentIsOurs ? gCurrent : nullptr;
+  IDataObject* ours = mainThread ? gCurrent : nullptr;
   if (ours) ours->AddRef();
   const HRESULT result = reinterpret_cast<EnterCall>(gDrop)(target, ours ? ours : data, keys, at, effect);
   if (ours) ours->Release();
