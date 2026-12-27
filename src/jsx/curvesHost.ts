@@ -1,7 +1,7 @@
 import {
   clearPropKeysSafe,
-  findExistingKeyNearTicks,
   formatTicksToTimecode,
+  pickKeyNearTicks,
   resolveClipTimeFrame,
   resolveSequenceTicksPerFrame,
   writePropKeyValueSafe,
@@ -470,7 +470,6 @@ export function restoreCurvesTransformSnapshotAction(opts: {
       if (sortedKfs.length > 0) {
         for (var kIdx = 0; kIdx < sortedKfs.length; kIdx++) {
           var kf = sortedKfs[kIdx];
-          var isLast = kIdx === sortedKfs.length - 1;
           var tObj = new Time();
           tObj.ticks = String(kf.ticks);
           if (typeof prop.addKey === 'function') {
@@ -479,13 +478,18 @@ export function restoreCurvesTransformSnapshotAction(opts: {
           var kfColor =
             kf.colorValue && typeof kf.colorValue.length === 'number' ? kf.colorValue : null;
           writePropKeyValueSafe(prop, tObj, paramKind, kf.value, kfColor);
-          var keyHandle =
-            findExistingKeyNearTicks(prop, Number(kf.ticks), 100, String(kf.ticks)) || tObj;
+        }
+        // Listing the keys is slow, so their modes are set together, once all of them are written.
+        var writtenKeys = (prop.getKeys && prop.getKeys()) || [];
+        for (var mIdx = 0; mIdx < sortedKfs.length; mIdx++) {
+          var mKf = sortedKfs[mIdx];
+          var mTime = new Time();
+          mTime.ticks = String(mKf.ticks);
           setInterpSafe(
             prop,
-            keyHandle,
-            typeof kf.interp === 'number' ? kf.interp : KF_INTERP_LINEAR,
-            isLast,
+            pickKeyNearTicks(writtenKeys, Number(mKf.ticks), 100, String(mKf.ticks)) || mTime,
+            typeof mKf.interp === 'number' ? mKf.interp : KF_INTERP_LINEAR,
+            mIdx === sortedKfs.length - 1,
           );
         }
       } else {
