@@ -44,12 +44,23 @@ export function resetNativeAssetDragForTests(): void {
   checkedAt = -Infinity;
 }
 
+/**
+ * The definition.json of a template, saying that it has no sound, in the same words as one that never had any.
+ * Edited as text: it holds 64-bit numbers that JSON.parse would round.
+ */
+export function silentDefinition(definition: string): string {
+  return definition
+    .replace(/("hasaudio"\s*:\s*)true/g, '$1false')
+    .replace(/("audiochannellayout"\s*:\s*)\[[^\]]*\]/g, '$1[]')
+    .replace(/("audiosamplerate"\s*:\s*\{\s*"ticksperframe"\s*:\s*)\d+/g, (_, start: string) => `${start}9223372036854775807`);
+}
+
 /** False when the file cannot be offered to the native module: the drag then carries nothing for it. */
-export function writeAssetDrag(dt: DataTransfer, item: AssetItem): boolean {
+export function writeAssetDrag(dt: DataTransfer, item: AssetItem, templateAudio = true): boolean {
   if (item.kind === 'mogrt') {
     const definition = readZipEntrySync(item.path, 'definition.json');
     if (!definition) return false;
-    dt.setData(ALBERT_DEFINITION_DND_MIME, definition);
+    dt.setData(ALBERT_DEFINITION_DND_MIME, templateAudio ? definition : silentDefinition(definition));
   }
   // The timeline may answer with "move" or "copy"; refusing either would cancel the drop.
   dt.effectAllowed = 'copyMove';

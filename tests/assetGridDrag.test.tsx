@@ -7,7 +7,7 @@ import { AssetGrid } from '../src/client/components/AssetGrid';
 import { useAlbertStore } from '../src/client/state/useAlbertStore';
 import { albertCreatedClipsSince } from '../src/client/hostActivity';
 import { hostApi } from '../src/client/cepBridge';
-import { resetNativeAssetDragForTests } from '../src/client/workspace/assetDragBridge';
+import { resetNativeAssetDragForTests, silentDefinition } from '../src/client/workspace/assetDragBridge';
 import type { AssetItem } from '../src/shared/types';
 
 // B-04: a MOGRT dragged inside Albert (dropped on a tray, a Valet slot, the search box...) must never be placed on the
@@ -19,7 +19,7 @@ vi.mock('../src/node/controlSurfaceClient', async (original) => ({
   readControlSurfaceStatus: () => nativeStatus.current,
 }));
 
-vi.mock('../src/node/zipEntry', () => ({ readZipEntrySync: (file: string) => (file.includes('Lower Third') ? '{"def":1}' : null) }));
+vi.mock('../src/node/zipEntry', () => ({ readZipEntrySync: (file: string) => (file.includes('Lower Third') ? '{"def":1,"hasaudio":true}' : null) }));
 
 const mogrt = { id: 'm1', kind: 'mogrt', name: 'Lower Third', path: 'C:\\lib\\Lower Third.mogrt', durationSeconds: 5 } as unknown as AssetItem;
 const video = { id: 'v1', kind: 'video', name: 'Clip', path: 'C:\\lib\\clip.mp4' } as unknown as AssetItem;
@@ -153,7 +153,7 @@ describe('AssetGrid drag and drop', () => {
       const m = start(card('Lower Third'));
       expect(m.prevented).toBe(false);
       expect(m.data.setData.mock.calls).toEqual([
-        ['application/x-albert-definition', '{"def":1}'],
+        ['application/x-albert-definition', '{"def":1,"hasaudio":true}'],
         ['application/x-albert-asset', 'template\nC:\\lib\\Lower Third.mogrt'],
       ]);
       fireEvent.dragEnd(card('Lower Third'));
@@ -166,6 +166,24 @@ describe('AssetGrid drag and drop', () => {
     // Premiere placed the clip by itself: the Bricks route would insert it a second time.
     expect(prepare).not.toHaveBeenCalled();
     expect(finish).not.toHaveBeenCalled();
+  });
+
+  it('leaves the sound of a MOGRT out when "With Audio" is off', () => {
+    nativeStatus.current = { native: 'ready, library drag', pid: process.pid };
+    vi.spyOn(hostApi, 'freeSourceTracks').mockResolvedValue({ ok: true });
+    useAlbertStore.setState({ config: { ...useAlbertStore.getState().config, includeAudioOnInsert: false } });
+    render(<AssetGrid filteredItemsOverride={[mogrt]} />);
+    const { data } = start(card('Lower Third'));
+    expect(data.setData).toHaveBeenCalledWith('application/x-albert-definition', '{"def":1,"hasaudio":false}');
+  });
+
+  it('changes only the sound in the definition of a silent MOGRT', () => {
+    const rest = '"duration":{"scale":25,"value":9007199254740993},"text":"é \\"x\\""';
+    expect(
+      silentDefinition(
+        `{"audiochannellayout":[{"channellabel":100},{"channellabel":101}],"audiosamplerate":{"ticksperframe":5292000},"hasaudio" : true,${rest}}`,
+      ),
+    ).toBe(`{"audiochannellayout":[],"audiosamplerate":{"ticksperframe":9223372036854775807},"hasaudio" : false,${rest}}`);
   });
 
   it('tells the import watch that the clip of a drag is Albert\'s own, also when the card goes away', () => {

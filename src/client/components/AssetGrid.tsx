@@ -110,7 +110,8 @@ const AssetCard: React.FC<{ item: AssetItem; selected: boolean; onSelect: (id: s
 
   const handleDragStart = (e: React.DragEvent) => {
     e.stopPropagation();
-    if (item.kind === 'mogrt' && isNativeAssetDragReady() && writeAssetDrag(e.dataTransfer, item)) {
+    const { includeAudioOnInsert } = useAlbertStore.getState().config;
+    if (item.kind === 'mogrt' && isNativeAssetDragReady() && writeAssetDrag(e.dataTransfer, item, includeAudioOnInsert)) {
       endNativeDragRef.current = trackOwnInsert(); // Premiere places the clip by itself.
     } else if (item.kind === 'mogrt') {
       const bricksPath = prepareBricksDrag(item);
